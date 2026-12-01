@@ -2880,6 +2880,10 @@ class PlaybackService : MediaLibraryService() {
             Log.i("PlaybackService", "Activity task removed during a playback transition")
             return
         }
+        if (isServiceStarted && canRecoverPlayback(SystemClock.elapsedRealtime()) && recoveryTrack() != null) {
+            Log.i("PlaybackService", "Activity task removed during a playback recovery")
+            return
+        }
         Log.d("PlaybackService", "onTaskRemoved")
         PlaybackStateManager.saveServiceResumeIntent(this, false)
         isServiceStarted = false

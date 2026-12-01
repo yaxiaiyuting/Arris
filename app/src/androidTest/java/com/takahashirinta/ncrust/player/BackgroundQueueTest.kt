@@ -58,6 +58,41 @@ class BackgroundQueueTest {
     fun removalStillAdvancesAtNaturalEndWithoutPreload() = runQueue(gapless = false)
 
     @Test
+    fun removingTaskWhileWaitingForRecoveryKeepsThePlaybackServiceAlive() {
+        val song = prepareTracks(gapless = false).first()
+        val requested = LinkedBlockingQueue<Long>()
+        launchQueue(listOf(song)).use { scenario ->
+            awaitPlaying(song.id)
+            val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            try {
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by originalSource {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            requested.add(song.id)
+                            return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                        }
+                    })
+                    service.onStartCommand(PlaybackCommands.intent(app)
+                        .putExtra("action", "pause_failed")
+                        .putExtra("playRevision", playRequestGeneration.current), 0, 0)
+                    assertFalse(service.player.playWhenReady)
+                }
+                removeTask(scenario)
+                val recoveredId: Long? = requested.poll(25, TimeUnit.SECONDS)
+                assertEquals("The service should still request a recovery link", song.id, recoveredId)
+                awaitPlaying(song.id)
+                main { assertEquals(service, PlaybackService.instance) }
+            } finally {
+                main {
+                    SourceRouter.register(originalSource)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun serviceRecoversTheQqTrackAfterAPlaybackErrorClearsItsMediaItem() {
         val previous = prepareTracks(gapless = false).first()
         val failedId = 961_016L
