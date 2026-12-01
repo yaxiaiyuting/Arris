@@ -878,11 +878,11 @@ class PlaybackService : MediaLibraryService() {
                     mediaSongId?.let { PlaybackStateManager.clearSongPosition(this@PlaybackService, it) }
                 }
                 val itemUrl = mediaItem.localConfiguration?.uri?.toString()
-                val browseDetails = mediaItem.localConfiguration?.tag as? BrowseMediaDetails
-                val itemMetadata = mediaItem?.mediaMetadata
-                val itemTitle = itemMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
-                val itemArtist = itemMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
-                val itemArtwork = itemMetadata?.artworkUri?.toString()?.takeIf { it.isNotBlank() }
+                val browseDetails = mediaItem.browseDetails
+                val itemMetadata = browseDetails?.catalogMetadata ?: mediaItem.mediaMetadata
+                val itemTitle = itemMetadata.title?.toString()?.takeIf { it.isNotBlank() }
+                val itemArtist = itemMetadata.artist?.toString()?.takeIf { it.isNotBlank() }
+                val itemArtwork = itemMetadata.artworkUri?.toString()?.takeIf { it.isNotBlank() }
                 // v1.5.2 串台守卫：只有「ExoPlayer 真正起播的那一项」就是待播槽位里那一首，
                 // 才允许把槽位元数据写进通知栏 / 歌词 / ViewModel。重复入队的年代，这里会把
                 // 「下下首」的标题写到正在播的「上一首」上 —— 就是用户听到的串台。
@@ -1472,7 +1472,15 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private data class BrowseResolution(val track: TrackKey, val link: SongUrlResult)
-    private data class BrowseMediaDetails(val track: TrackKey, val content: OfflineContent?, val account: Long)
+    private data class BrowseMediaDetails(
+        val track: TrackKey,
+        val content: OfflineContent?,
+        val account: Long,
+        val catalogMetadata: MediaMetadata,
+    )
+
+    private val MediaItem.browseDetails: BrowseMediaDetails?
+        get() = localConfiguration?.tag as? BrowseMediaDetails
 
     internal suspend fun resolveBrowseMediaItems(
         mediaItems: List<MediaItem>,
@@ -1536,7 +1544,7 @@ class PlaybackService : MediaLibraryService() {
         // The source payload and file evidence follow the actual item, including unkeyed URLs.
         return item.buildUpon()
             .setUri(result.url)
-            .setTag(BrowseMediaDetails(resolution.track, content.takeIf { it.known }, account))
+            .setTag(BrowseMediaDetails(resolution.track, content.takeIf { it.known }, account, item.mediaMetadata))
             .build()
     }
 
@@ -1789,9 +1797,14 @@ class PlaybackService : MediaLibraryService() {
 
     private fun restoreControllerPlaylist(playlist: ControllerPlaylist, url: String, positionMs: Long, content: OfflineContent?) {
         val track = playlist.track.copy(sourceId = mediaSourceId, mediaId = mediaMediaId)
-        val replacement = playlist.items[playlist.index].buildUpon()
+        val selected = playlist.items[playlist.index]
+        val details = BrowseMediaDetails(
+            track, content?.takeIf { it.known }, track.source.playbackAccountRevision(),
+            selected.browseDetails?.catalogMetadata ?: selected.mediaMetadata,
+        )
+        val replacement = selected.buildUpon()
             .setUri(url)
-            .setTag(BrowseMediaDetails(track, content?.takeIf { it.known }, track.source.playbackAccountRevision()))
+            .setTag(details)
             .build()
         val restored = reusableControllerItems(playlist, replacement)
         val index = restored.indexOfFirst { it.index == playlist.index }

@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.session.MediaController
@@ -606,6 +607,64 @@ class BackgroundQueueTest {
             } finally {
                 main {
                     PlaybackService.onPlaybackEnded = originalEnded
+                    MediaController.releaseFuture(controllerFuture)
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun returningToAnEarlierControllerItemRestoresItsCatalogMetadata() {
+        val active = prepareTracks(gapless = false).first()
+        val ids = listOf(961_048L, 961_049L)
+        val items = ids.mapIndexed { index, id ->
+            val metadata = MediaMetadata.Builder().setTitle("曲目 $index").setArtist("艺人 $index").build()
+            MediaItem.Builder().setMediaId("song:$id").setMediaMetadata(metadata).build()
+        }
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = settings.getBoolean("session_metadata_lyrics", true)
+        settings.edit().putBoolean("session_metadata_lyrics", false).apply()
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val controllerFuture = onMain {
+                val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                MediaController.Builder(app, token).buildAsync()
+            }
+            try {
+                val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrl(song: SongItem, level: String) =
+                            SongUrlResult("asset:///playback-regression-silence.wav", level)
+                    })
+                    controller.setMediaItems(items)
+                    controller.prepare()
+                }
+                awaitPlaying(ids[0])
+                main {
+                    PlaybackService.mediaLyricFrame = MediaLyricFrame(original = "夹具歌词")
+                    settings.edit().putBoolean("session_metadata_lyrics", true).apply()
+                    assertEquals("夹具歌词", service.player.currentMediaItem?.mediaMetadata?.title)
+                    service.player.seekToNextMediaItem()
+                }
+                awaitPlaying(ids[1])
+                main {
+                    assertEquals("夹具歌词", service.player.getMediaItemAt(0).mediaMetadata.title)
+                    settings.edit().putBoolean("session_metadata_lyrics", false).apply()
+                    controller.seekToPreviousMediaItem()
+                }
+                awaitPlaying(ids[0])
+                main {
+                    assertEquals("Returning to an item restores its title", "曲目 0", PlaybackService.mediaTitle)
+                    assertEquals("艺人 0", PlaybackService.mediaArtist)
+                }
+            } finally {
+                main {
+                    settings.edit().putBoolean("session_metadata_lyrics", previous).apply()
                     MediaController.releaseFuture(controllerFuture)
                     SourceRouter.register(original)
                     app.playback.stopService()
