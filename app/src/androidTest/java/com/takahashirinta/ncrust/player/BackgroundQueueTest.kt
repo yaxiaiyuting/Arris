@@ -615,6 +615,110 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun playbackErrorRecoveryKeepsTheMediaControllerPlaylistAndItsIndex() =
+        withFailedControllerPlaylist { service, controller, tracks, requested ->
+            val selected = tracks[1]
+            main {
+                service.onStartCommand(PlaybackCommands.intent(app)
+                    .putExtra("action", "pause_failed")
+                    .putExtra("playRevision", playRequestGeneration.current), 0, 0)
+            }
+            assertEquals(selected, requested.poll(23, TimeUnit.SECONDS))
+            awaitPlaying(selected)
+            main {
+                assertEquals("Recovery preserves the controller's three items", 3, service.player.mediaItemCount)
+                assertEquals(1, service.player.currentMediaItemIndex)
+                assertTrue(service.player.currentPosition in 4_000L..7_000L)
+                assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app)
+                    .putExtra("songId", selected)
+                    .putExtra("startPositionMs", 6_000L)
+                    .putExtra("url", "asset:///playback-regression-silence.wav?retry=app")))
+                assertEquals(3, service.player.mediaItemCount)
+                assertEquals(1, service.player.currentMediaItemIndex)
+                controller.seekToPreviousMediaItem()
+            }
+            awaitPlaying(tracks[0])
+            main { controller.seekToNextMediaItem() }
+            awaitPlaying(selected)
+            main { controller.seekToNextMediaItem() }
+            awaitPlaying(tracks[2])
+        }
+
+    @Test
+    fun appRetryOfTheDetachedControllerPlaylistDoesNotReattachOldLoginLinks() =
+        withFailedControllerPlaylist { service, _, tracks, _ ->
+            val selected = tracks[1]
+            main {
+                CookieManager.advanceGeneration(app)
+                assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app)
+                    .putExtra("songId", selected)
+                    .putExtra("startPositionMs", 4_000L)
+                    .putExtra("url", "asset:///playback-regression-silence.wav?retry=new-login")))
+            }
+            awaitPlaying(selected)
+            main {
+                assertTrue(service.controllerOwnsQueue)
+                assertEquals(1, service.player.mediaItemCount)
+                assertEquals(0, service.player.currentMediaItemIndex)
+            }
+        }
+
+    private fun withFailedControllerPlaylist(
+        check: (PlaybackService, MediaController, List<Long>, LinkedBlockingQueue<Long>) -> Unit,
+    ) {
+        val active = prepareTracks(gapless = false).first()
+        val tracks = listOf(961_045L, 961_046L, 961_047L)
+        val selected = tracks[1]
+        val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val failed = LinkedBlockingQueue<Long>()
+        val requested = LinkedBlockingQueue<Long>()
+        val silence = "asset:///playback-regression-silence.wav"
+        val missing = app.cacheDir.resolve("missing-controller-recovery.wav").toURI().toString()
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val originalError = onMain { PlaybackService.onPlaybackError }
+            val controllerFuture = onMain {
+                val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                MediaController.Builder(app, token).buildAsync()
+            }
+            try {
+                val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by originalSource {
+                        private var selectedRequested = false
+
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            if (song.id == selected) {
+                                if (!selectedRequested) {
+                                    selectedRequested = true
+                                    return SongUrlResult(missing, level)
+                                }
+                                requested.add(song.id)
+                            }
+                            return SongUrlResult(silence, level)
+                        }
+                    })
+                    PlaybackService.onPlaybackError = { songId, _, _ -> failed.add(songId) }
+                    controller.setMediaItems(items, 1, 4_000L)
+                    controller.prepare()
+                }
+                assertEquals(selected, failed.poll(8, TimeUnit.SECONDS))
+                main { assertFalse("The error detached the timeline", service.hasPlayableItem()) }
+                check(service, controller, tracks, requested)
+            } finally {
+                main {
+                    PlaybackService.onPlaybackError = originalError
+                    SourceRouter.register(originalSource)
+                    MediaController.releaseFuture(controllerFuture)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun recoveryPlaysAPreviewFromItsOwnBeginningAndRecordsItsContent() {
         withRecoveredPreview(playPreview = true) { tracks, previewUrl ->
             await("The recovered preview starts at its own beginning with the preview label") {

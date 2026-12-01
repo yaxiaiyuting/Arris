@@ -166,7 +166,13 @@ class PlaybackService : MediaLibraryService() {
     private var lastStallTickAtMs = 0L
     private var notifyPostsSinceTick = 0
     private val playbackRecovery = PlaybackRecovery()
-    private data class FailedPlayback(val track: TrackKey, val positionMs: Long, val content: OfflineContent?)
+    private data class ControllerPlaylist(val track: TrackKey, val items: List<MediaItem>, val index: Int)
+    private data class FailedPlayback(
+        val track: TrackKey,
+        val positionMs: Long,
+        val content: OfflineContent?,
+        val controllerPlaylist: ControllerPlaylist?,
+    )
     private var failedPlayback: FailedPlayback? = null
     private var playbackRecoveryJob: Job? = null
 
@@ -1280,6 +1286,7 @@ class PlaybackService : MediaLibraryService() {
             intent.getStringExtra("sourceId"),
             intent.getStringExtra("mediaId"),
         ) ?: return false
+        val controllerPlaylist = if (room == null && recoveryTrack() == identity) controllerPlaylist() else null
         pendingSelection = null
         // 已取得新的链接，取消服务侧正在进行的取链。同曲自动重试沿用原窗口和退避。
         playbackRecoveryJob?.cancel()
@@ -1290,7 +1297,7 @@ class PlaybackService : MediaLibraryService() {
         val startPlaying = intent.getBooleanExtra("startPlaying", true)
         if (!startPlaying) resetPlaybackRecovery()
         persistPlaybackState(startPlaying)
-        playUrl(url, intent.getLongExtra("startPositionMs", 0L), startPlaying)
+        playUrl(url, intent.getLongExtra("startPositionMs", 0L), startPlaying, controllerPlaylist)
         persistServiceResumeIntent()
         if (!isServiceStarted) updateNotify()
         return true
@@ -1465,7 +1472,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private data class BrowseResolution(val track: TrackKey, val link: SongUrlResult)
-    private data class BrowseMediaDetails(val track: TrackKey, val content: OfflineContent?)
+    private data class BrowseMediaDetails(val track: TrackKey, val content: OfflineContent?, val account: Long)
 
     internal suspend fun resolveBrowseMediaItems(
         mediaItems: List<MediaItem>,
@@ -1488,17 +1495,18 @@ class PlaybackService : MediaLibraryService() {
         // A later item can suspend long enough for a login change. Publish as a batch.
         return mediaItems.mapIndexedNotNull { index, item ->
             item.localConfiguration?.let { configured ->
-                if (!playPreviews && configured.offlineContent()?.kind == OfflineContent.TRIAL) return@mapIndexedNotNull null
+                if (!canReuseBrowseLink(configured, playPreviews)) return@mapIndexedNotNull null
                 return@mapIndexedNotNull IndexedValue(index, item)
             }
             val resolution = resolved[index] ?: return@mapIndexedNotNull null
             val source = resolution.track.source
-            if (source.playbackAccountRevision() != accounts[source]) {
+            val account = accounts.getValue(source)
+            if (source.playbackAccountRevision() != account) {
                 return@mapIndexedNotNull null
             }
             val content = resolution.link.offlineContent()
             if (!playPreviews && content.kind == OfflineContent.TRIAL) return@mapIndexedNotNull null
-            runCatching { applyBrowseResolution(item, resolution, content) }.getOrNull()?.let {
+            runCatching { applyBrowseResolution(item, resolution, content, account) }.getOrNull()?.let {
                 IndexedValue(index, it)
             }
         }
@@ -1518,12 +1526,17 @@ class PlaybackService : MediaLibraryService() {
         return BrowseResolution(TrackKey.ofSong(ref), link)
     }
 
-    private fun applyBrowseResolution(item: MediaItem, resolution: BrowseResolution, content: OfflineContent): MediaItem {
+    private fun applyBrowseResolution(
+        item: MediaItem,
+        resolution: BrowseResolution,
+        content: OfflineContent,
+        account: Long,
+    ): MediaItem {
         val result = OfflineUrlStore.rememberResult(this, resolution.link)
         // The source payload and file evidence follow the actual item, including unkeyed URLs.
         return item.buildUpon()
             .setUri(result.url)
-            .setTag(BrowseMediaDetails(resolution.track, content.takeIf { it.known }))
+            .setTag(BrowseMediaDetails(resolution.track, content.takeIf { it.known }, account))
             .build()
     }
 
@@ -1614,6 +1627,12 @@ class PlaybackService : MediaLibraryService() {
     private fun MediaItem.LocalConfiguration.offlineContent(): OfflineContent? =
         (tag as? BrowseMediaDetails)?.content ?: OfflineUrlStore.contentForUrl(this@PlaybackService, uri.toString())
 
+    private fun canReuseBrowseLink(configured: MediaItem.LocalConfiguration, playPreviews: Boolean): Boolean {
+        val details = configured.tag as? BrowseMediaDetails
+        if (details != null && details.account != details.track.source.playbackAccountRevision()) return false
+        return playPreviews || configured.offlineContent()?.kind != OfflineContent.TRIAL
+    }
+
     fun currentOfflineContent(): OfflineContent? = player.currentMediaItem?.localConfiguration?.offlineContent()
 
     /** An empty timeline can only recover an item that was explicitly detached by an error. */
@@ -1629,9 +1648,18 @@ class PlaybackService : MediaLibraryService() {
         if (player.currentMediaItem != null) player.currentPosition.coerceAtLeast(0L)
         else failedPlayback?.positionMs ?: 0L
 
+    private fun controllerPlaylist(): ControllerPlaylist? {
+        if (!controllerOwnsQueue) return null
+        if (player.currentMediaItem == null) return failedPlayback?.controllerPlaylist
+        val track = recoveryTrack() ?: return null
+        return ControllerPlaylist(track, List(player.mediaItemCount, player::getMediaItemAt), player.currentMediaItemIndex)
+    }
+
     private fun clearFailedMedia() {
         if (player.currentMediaItem != null) {
-            failedPlayback = recoveryTrack()?.let { FailedPlayback(it, recoveryPositionMs(), currentOfflineContent()) }
+            failedPlayback = recoveryTrack()?.let {
+                FailedPlayback(it, recoveryPositionMs(), currentOfflineContent(), controllerPlaylist())
+            }
             if (failedPlayback != null && player.playWhenReady &&
                 player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
             ) {
@@ -1714,18 +1742,25 @@ class PlaybackService : MediaLibraryService() {
                 // The full track's offset does not belong to the preview file.
                 0L
             } else recoveryPositionMs()
+            val controllerPlaylist = controllerPlaylist()
             val playable = OfflineUrlStore.rememberResult(this@PlaybackService, result)
             Log.i(
                 "PlaybackService",
                 "Resurrect ok track=${track.tag} level=${result.actualLevel} from=$positionMs attempt=${attempt.number}",
             )
             onPlaybackRecoveryResolved?.invoke(PlaybackRecoveryResult(track, revision, level, playable, positionMs))
-            playUrl(playable.url, positionMs, startPlaying = true)
+            playUrl(playable.url, positionMs, controllerPlaylist = controllerPlaylist, content = content)
         }
     }
 
-    private fun playUrl(url: String, startPositionMs: Long = 0L, startPlaying: Boolean = true) {
-        controllerOwnsQueue = false
+    private fun playUrl(
+        url: String,
+        startPositionMs: Long = 0L,
+        startPlaying: Boolean = true,
+        controllerPlaylist: ControllerPlaylist? = null,
+        content: OfflineContent? = null,
+    ) {
+        controllerOwnsQueue = controllerPlaylist != null
         // 只记 songId/标题：取链 URL 带签名参数与 authSecret，不能进 logcat（release 也会打）。
         Log.d(
             "PlaybackService",
@@ -1733,18 +1768,36 @@ class PlaybackService : MediaLibraryService() {
         )
         // v1.6.0 · D1：记下这首歌「最后一次成功播放的 URL」。断网时客户端必须先有一个 URL
         // 才会去问 CacheDataSource，而网易的 URL 20 分钟就过期 —— 这份清单就是离线回放的入口。
-        runCatching { OfflineUrlStore.rememberFromUrl(this, url) }
+        runCatching { OfflineUrlStore.rememberFromUrl(this, url, content) }
         playbackRecovery.mediaPrepared()
         failedPlayback = null
         // Clear any stale preload metadata; setMediaItem replaces the entire playlist.
         clearPendingNext()
-        val mediaItem = buildCurrentMediaItem(url)
-        player.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
+        val position = startPositionMs.coerceAtLeast(0L)
+        if (controllerPlaylist == null) {
+            player.setMediaItem(buildCurrentMediaItem(url), position)
+        } else {
+            restoreControllerPlaylist(controllerPlaylist, url, position, content)
+        }
         player.playWhenReady = startPlaying
         player.prepare()
         // 手动起播（点歌 / 下一首 / 上一首 / 降档重试）的「开始播放」时点。
         // 重复上报由 PlayerViewModel 按 songId 去重，这里不做业务判断。
         mediaSongId?.takeIf { it > 0L }?.let { onTrackStarted?.invoke(it) }
+    }
+
+    private fun restoreControllerPlaylist(playlist: ControllerPlaylist, url: String, positionMs: Long, content: OfflineContent?) {
+        val playPreviews = TrialPlaybackSetting.read(settings)
+        val track = playlist.track.copy(sourceId = mediaSourceId, mediaId = mediaMediaId)
+        val replacement = playlist.items[playlist.index].buildUpon()
+            .setUri(url)
+            .setTag(BrowseMediaDetails(track, content?.takeIf { it.known }, track.source.playbackAccountRevision()))
+            .build()
+        val restored = playlist.items.withIndex().filter { (index, item) ->
+            index == playlist.index || item.localConfiguration?.let { canReuseBrowseLink(it, playPreviews) } == true
+        }
+        val index = restored.indexOfFirst { it.index == playlist.index }
+        player.setMediaItems(restored.map { if (it.index == playlist.index) replacement else it.value }, index, positionMs)
     }
 
     /**
