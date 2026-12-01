@@ -828,6 +828,18 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             invalidatePlaybackIntent()
         }
         PlaybackService.onPlaybackResumeRequested = { resumeUnpreparedSelection() }
+        PlaybackService.onRecoveryUrlAccepted = recoveryAccepted@{ track, revision, positionMs ->
+            val request = latestRetryRequest?.takeIf {
+                it.track == track && it.track == currentTrack && it.revision == revision &&
+                    playGate.isCurrent(revision) && it.stillOwnsRoom()
+            } ?: return@recoveryAccepted
+            // Revoke queued failure commands and take over this track's retry state.
+            val acceptedRevision = playGate.next()
+            playbackRetries.cancel()
+            playJob?.cancel()
+            latestRetryRequest = request.copy(revision = acceptedRevision, positionMs = positionMs, startPlaying = true)
+            recovery.resolved(wanted = true)
+        }
         PlaybackService.onIsPlayingChanged = { playing ->
             listeningClock.setPlaying(playing)
             isPlaying.value = playing
@@ -3018,6 +3030,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         PlaybackService.onPlaybackNext = null
         PlaybackService.onPlaybackInterrupted = null
         PlaybackService.onPlaybackResumeRequested = null
+        PlaybackService.onRecoveryUrlAccepted = null
         PlaybackService.onIsPlayingChanged = null
         PlaybackService.onSongTransitioned = null
         PlaybackService.onTrackStarted = null

@@ -242,6 +242,7 @@ class PlaybackService : MediaLibraryService() {
         var onPlaybackNext: (() -> Unit)? = null
         var onPlaybackInterrupted: (() -> Unit)? = null
         var onPlaybackResumeRequested: (() -> Boolean)? = null
+        internal var onRecoveryUrlAccepted: ((TrackKey, Int, Long) -> Unit)? = null
         var onIsPlayingChanged: ((Boolean) -> Unit)? = null
         // Fired on the main thread when ExoPlayer reports a playback error (decode/source
         // failure). Carries the song id ExoPlayer was on; the ViewModel downgrades quality
@@ -1604,6 +1605,7 @@ class PlaybackService : MediaLibraryService() {
                 "Resurrect ok track=${track.tag} level=${result.actualLevel} from=$positionMs attempt=${attempt.number}",
             )
             playbackRecoveryJob = null
+            onRecoveryUrlAccepted?.invoke(track, revision, positionMs)
             playUrl(url, positionMs, startPlaying = true)
         }
     }

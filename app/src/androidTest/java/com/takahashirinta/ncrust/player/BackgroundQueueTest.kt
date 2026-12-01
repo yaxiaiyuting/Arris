@@ -160,6 +160,58 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun recoveredTrackUpdatesAppProgressAndAdvancesTheQueue() {
+        val tracks = prepareTracks(gapless = false).take(2)
+        val first = tracks[0]
+        PlaybackStateManager.clearSongPosition(app, first.id)
+        val recoveryRevision = LinkedBlockingQueue<Int>()
+        launchQueue(tracks).use {
+            awaitPlaying(first.id)
+            val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by originalSource {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            assertEquals(first.id, song.id)
+                            recoveryRevision.add(playRequestGeneration.current)
+                            return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                        }
+                    })
+                    val missingFile = app.cacheDir.resolve("missing-retry-handoff.wav").toURI().toString()
+                    val service = requireNotNull(PlaybackService.instance)
+                    assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app)
+                        .putExtra("playRevision", playRequestGeneration.current)
+                        .putExtra("songId", first.id)
+                        .putExtra("title", first.name)
+                        .putExtra("startPositionMs", 4_000L)
+                        .putExtra("url", missingFile)))
+                    // The app's retries find no local URL. The service resolver supplies the recovery URL.
+                    assertTrue(OfflineAudioCache.removeSong(app, first.id))
+                }
+                val oldRevision = requireNotNull(recoveryRevision.poll(25, TimeUnit.SECONDS)) {
+                    "The app was waiting for a network retry but the service never resolved the track"
+                }
+                awaitPlaying(first.id)
+                await("App progress advances for the recovered track") { app.playback.currentPosition.value > 5_000L }
+                main {
+                    val service = requireNotNull(PlaybackService.instance)
+                    service.onStartCommand(PlaybackCommands.intent(app)
+                        .putExtra("action", "pause_failed")
+                        .putExtra("playRevision", oldRevision), 0, 0)
+                    assertTrue("A delayed failure must leave the recovered track playing", service.player.playWhenReady)
+                }
+                finishCurrentTrack()
+                awaitPlaying(tracks[1].id)
+            } finally {
+                main {
+                    SourceRouter.register(originalSource)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun explicitDownloadWritesACompleteTrackAndReusesItForOfflinePlayback() {
         val song = SongItem(961_015L, "本地下载夹具", null, null, 24_000L)
         val payload = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }

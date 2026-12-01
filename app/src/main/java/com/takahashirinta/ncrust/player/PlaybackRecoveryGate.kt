@@ -19,7 +19,11 @@ internal class PlaybackRecoveryGate(initialRoute: PlaybackNetworkRoute) {
         resolving = true
         waiting = false
     }
-    fun resolved() { resolving = false; waiting = false }
+    fun resolved(wanted: Boolean = this.wanted) {
+        this.wanted = wanted
+        resolving = false
+        waiting = false
+    }
     fun failed(network: Boolean) { resolving = false; waiting = network; if (!network) wanted = false }
     fun cancel() { wanted = false; resolving = false; waiting = false }
     fun shouldResolveBeforePlay(hasPlayableItem: Boolean, playerFailed: Boolean) =
