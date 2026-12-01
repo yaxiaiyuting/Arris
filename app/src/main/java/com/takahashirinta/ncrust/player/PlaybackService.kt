@@ -113,6 +113,7 @@ import com.takahashirinta.ncrust.ui.player.WaveformStore
 import com.takahashirinta.ncrust.ui.player.motion.MotionPrefs
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
@@ -1169,7 +1170,7 @@ class PlaybackService : MediaLibraryService() {
             return START_NOT_STICKY
         }
 
-        // Consume the restart once. Successful preparation arms it again for the new item.
+        // Consume a lookup attempt. A confirmed offline wait can rearm the same checkpoint.
         PlaybackStateManager.saveServiceResumeIntent(this, false)
         mediaTitle = saved.songName
         mediaArtist = saved.songArtist
@@ -1229,14 +1230,22 @@ class PlaybackService : MediaLibraryService() {
                 return true
             }
             if (online && routes.snapshot().online) return false
-            routes.changes().first { it.online }
+            PlaybackStateManager.saveServiceResumeIntent(this, true)
+            routes.changes().combine(TogetherSession.memberPlayback) { route, member ->
+                route.online || member.generation != null
+            }.first { it }
+            PlaybackStateManager.saveServiceResumeIntent(this, false)
         }
         return false
     }
 
     private fun cancelServiceRestart() {
-        restartJob?.cancel()
+        val pending = restartJob
         restartJob = null
+        if (pending?.isActive == true) {
+            pending.cancel()
+            PlaybackStateManager.saveServiceResumeIntent(this, false)
+        }
     }
 
     private fun persistServiceResumeIntent() {

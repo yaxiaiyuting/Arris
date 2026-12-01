@@ -1149,8 +1149,17 @@ class BackgroundQueueTest {
     fun systemRestartDoesNotSkipUnconfirmedUnavailabilityInTheControllerPlaylist() =
         verifyControllerRestart(ControllerRestart.MISSING_CURRENT)
 
+    @Test
+    fun consecutiveSystemRestartsStillReopenTheControllerPlaylistAfterAnOfflineWait() =
+        verifyControllerRestart(ControllerRestart.RECREATED_OFFLINE)
+
+    @Test
+    fun mediaControllerPauseCancelsAnOfflinePlaylistRestart() =
+        verifyControllerRestart(ControllerRestart.PAUSED_OFFLINE)
+
     private enum class ControllerRestart(val firstId: Long) {
         FRESH(961_050L), CACHED(961_054L), SLOW_HISTORY(961_058L), SKIP_PREVIEW(961_062L), MISSING_CURRENT(961_066L),
+        RECREATED_OFFLINE(961_074L), PAUSED_OFFLINE(961_078L),
     }
 
     private fun verifyControllerRestart(mode: ControllerRestart) {
@@ -1213,7 +1222,7 @@ class BackgroundQueueTest {
             removeTask(scenario)
             main { service.stopSelf() }
             await("The original service was released") { PlaybackService.instance == null }
-            val fresh = startServiceForSystemCallback(Service.START_STICKY)
+            var fresh = startServiceForSystemCallback(Service.START_STICKY)
             if (!fromCache) {
                 SystemClock.sleep(400L)
                 main {
@@ -1221,7 +1230,25 @@ class BackgroundQueueTest {
                     assertTrue(requestedAfterRestart.isEmpty())
                     fresh.onTaskRemoved(null)
                 }
+                if (mode == ControllerRestart.RECREATED_OFFLINE) {
+                    main { fresh.stopSelf() }
+                    await("The waiting service was released before a connection was restored") {
+                        PlaybackService.instance == null
+                    }
+                    fresh = startServiceForSystemCallback(Service.START_STICKY)
+                }
+                if (mode == ControllerRestart.PAUSED_OFFLINE) pauseControllerRestart(fresh)
                 setFixtureWifi(true)
+            }
+            if (mode == ControllerRestart.PAUSED_OFFLINE) {
+                main {
+                    assertEquals(Service.START_NOT_STICKY, fresh.onStartCommand(null, 0, 0))
+                    assertFalse(fresh.hasPlayableItem())
+                    assertFalse(fresh.player.playWhenReady)
+                    assertTrue(requestedAfterRestart.isEmpty())
+                    fresh.stopSelf()
+                }
+                return
             }
             val expectedRequests = if (fromCache) emptyList() else tracks.drop(1) + tracks.first()
             if (mode == ControllerRestart.MISSING_CURRENT) {
@@ -1264,6 +1291,22 @@ class BackgroundQueueTest {
                     app.playback.stopService()
                 }
             }
+        }
+    }
+
+    private fun pauseControllerRestart(service: PlaybackService) {
+        val future = onMain {
+            val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+            MediaController.Builder(app, token).buildAsync()
+        }
+        try {
+            val controller = future.get(8, TimeUnit.SECONDS)
+            main { controller.pause() }
+            await("The media controller pause cancels the waiting restart") {
+                service.onStartCommand(PlaybackCommands.intent(app), 0, 0) == Service.START_NOT_STICKY
+            }
+        } finally {
+            main { MediaController.releaseFuture(future) }
         }
     }
 
