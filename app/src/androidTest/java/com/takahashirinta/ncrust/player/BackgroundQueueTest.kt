@@ -279,6 +279,7 @@ class BackgroundQueueTest {
     fun browseBatchDiscardsEarlierLinksWhenTheSourceLoginChanges() = runBlocking {
         val active = prepareTracks(gapless = false).first()
         val browseIds = listOf(961_026L, 961_027L)
+        browseIds.forEach { assertTrue(OfflineAudioCache.removeSong(app, it)) }
         val items = browseIds.map { MediaItem.Builder().setMediaId("song:$it").build() }
         val secondStarted = CompletableDeferred<Unit>()
         val releaseSecond = CompletableDeferred<Unit>()
