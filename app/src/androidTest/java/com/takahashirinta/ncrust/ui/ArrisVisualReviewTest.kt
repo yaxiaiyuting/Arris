@@ -82,13 +82,13 @@ class ArrisVisualReviewTest {
         finally { bitmap.recycle() }
     }
     @Test fun recognitionIdleAndLoginHint() {
-        show { RecognizeScreen {} }
+        show { RecognizeScreen(onBack = {}) }
         compose.onNodeWithText("开始识别").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("请先登录网易云音乐，再开始识别。").assertExists()
         screenshot("recognition-light")
     }
     @Test fun recognitionDarkLargeFont() {
-        show(dark = true, scale = 1.5f) { RecognizeScreen {} }
+        show(dark = true, scale = 1.5f) { RecognizeScreen(onBack = {}) }
         compose.onNodeWithText("听歌识曲").assertIsDisplayed()
         compose.onNodeWithText("开始识别").performScrollTo().assertIsDisplayed()
         screenshot("recognition-dark-large-font")
