@@ -585,7 +585,11 @@ class BackgroundQueueTest {
                     controller.prepare()
                 }
                 await("The external playlist is installed") { service.player.mediaItemCount == 3 }
-                main { controller.seekToNextMediaItem() }
+                main {
+                    app.playback.invalidatePreload()
+                    assertEquals("Revoking app preloads keeps the controller playlist", 3, service.player.mediaItemCount)
+                    controller.seekToNextMediaItem()
+                }
                 awaitPlaying(remoteMiddle)
                 main { controller.seekToPreviousMediaItem() }
                 awaitPlaying(local[0].id)

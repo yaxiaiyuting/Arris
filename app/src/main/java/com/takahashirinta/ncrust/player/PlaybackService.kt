@@ -1861,7 +1861,7 @@ class PlaybackService : MediaLibraryService() {
      * 这里顺手把任何多余项一并清掉，恢复不变量。
      */
     fun discardPreload() {
-        removePendingItems()
+        if (!controllerOwnsQueue) removePendingItems()
         clearPendingNext()
     }
 
