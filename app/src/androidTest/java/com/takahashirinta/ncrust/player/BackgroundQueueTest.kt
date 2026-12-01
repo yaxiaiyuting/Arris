@@ -40,6 +40,7 @@ import com.takahashirinta.ncrust.source.SourceRouter
 import com.takahashirinta.ncrust.source.TrackKey
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -542,11 +543,12 @@ class BackgroundQueueTest {
     @Test
     fun explicitDownloadWritesACompleteTrackAndReusesItForOfflinePlayback() {
         val song = SongItem(961_015L, "本地下载夹具", null, null, 24_000L)
+        assertTrue(OfflineAudioCache.removeSong(app, song.id))
         val payload = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
         val completed = LinkedBlockingQueue<Boolean>()
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 5_000
-            val serving = Thread {
+            val responseSent = FutureTask {
                 server.accept().use { socket ->
                     socket.soTimeout = 5_000
                     val reader = socket.getInputStream().bufferedReader()
@@ -555,7 +557,8 @@ class BackgroundQueueTest {
                         "Content-Type: audio/wav\r\nConnection: close\r\n\r\n"
                     socket.getOutputStream().apply { write(response.toByteArray()); write(payload); flush() }
                 }
-            }.apply { isDaemon = true; start() }
+            }
+            val serving = Thread(responseSent).apply { isDaemon = true; start() }
             val level = "higher"
             val url = OfflineKeys.withKey("http://127.0.0.1:${server.localPort}/song.wav", song.id, level)
             try {
@@ -563,6 +566,7 @@ class BackgroundQueueTest {
                     SongUrlResult(url, level, cachedContent = OfflineContent(OfflineContent.FULL))
                 }, resolvedIsCurrent = { true }, onFinished = { completed.add(it) }))
                 assertEquals(true, completed.poll(12, TimeUnit.SECONDS))
+                responseSent.get(5, TimeUnit.SECONDS)
                 val snapshot = OfflineAudioCache.librarySnapshot(app)
                 assertEquals(song.name, snapshot.tracks.single { it.songId == song.id }.name)
                 assertEquals(payload.size.toLong(), snapshot.bytesBySong[song.id])
@@ -1089,7 +1093,7 @@ class BackgroundQueueTest {
     }
 
     private fun <T> onMain(action: () -> T): T {
-        val result = java.util.concurrent.FutureTask(action)
+        val result = FutureTask(action)
         instrumentation.runOnMainSync(result)
         return result.get()
     }
