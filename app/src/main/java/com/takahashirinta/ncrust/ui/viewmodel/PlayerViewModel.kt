@@ -35,7 +35,6 @@ import com.takahashirinta.ncrust.account.trialSeconds
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.auth.NeteaseSessionChangedException
 import com.takahashirinta.ncrust.listen.TogetherSession
-import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineCacheDownload
 import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.OfflineKeys
@@ -1967,39 +1966,6 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     }
 
     /**
-     * v1.6.0 · D1：离线兜底取链。
-     *
-     * 只有「离线 URL 清单里有这首歌」**且**「本地音频缓存里确实有对应片段」时才返回结果 ——
-     * 两个条件缺一不可：只满足前者会拿一个指向空缓存的过期 URL 去起播，退化成网络
-     * 403/404 的无限缓冲（正是 v1.3.0 明确禁止的那类坏链接）。
-     *
-     * [OfflineUrlStore.recallRecord] 会退化成同一首歌的其他可用档位。
-     */
-    private fun recallOfflineCache(songId: Long, level: String): SongUrlResult? {
-        val app = getApplication<Application>()
-        val hit = OfflineUrlStore.recallRecord(app, songId, level) { key ->
-            OfflineAudioCache.coversStart(app, key)
-        } ?: return null
-        val storedLevel = OfflineKeys.levelOf(hit.first)
-        val actualLevel = storedLevel ?: level
-        Log.i("PlayerViewModel", "offline cache hit songId=$songId key=" + hit.first)
-        // v2.2.1 · P0：离线兜底拿到的档位**不一定等于请求档位**（recall 会退化成任意档位）。
-        // 把这个事实如实带出去：levelFromFile=true 表示这个档位是从离线 key 反推的、
-        // 不是服务端标签，QualityAssessment 据此可以给出诚实的「已降级」而不是沉默。
-        return SongUrlResult(
-            url = hit.second.url,
-            actualLevel = actualLevel,
-            br = 0L,
-            type = "",
-            songMaxLevel = null,
-            levelFromFile = true,
-            fallbackFromLevel = level.takeIf { storedLevel != level },
-            cachedContent = hit.second.content,
-            playbackItem = hit.second.content.playbackItem(hit.second.url, actualLevel),
-        )
-    }
-
-    /**
      * v2.0.0 · T3：离线优先取链。**在线路径与 v1.9.3 逐字一致**，只在「明确离线」时换个顺序：
      *
      * | 网络 | 顺序 | 结果 |
@@ -2021,7 +1987,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         return com.takahashirinta.ncrust.player.resolveOfflineFirst(
             online = NetworkAvailability.isOnline(app),
             source = TrackKey.of(ref.source, ref.id).source,
-            offline = { recallOfflineCache(songId, level) },
+            offline = { OfflineUrlStore.recallPlaybackResult(app, songId, level) },
             network = {
                 val outcome = SourceRouter.resolveUrlOutcome(ref, level)
                 currentCoroutineContext().ensureActive()

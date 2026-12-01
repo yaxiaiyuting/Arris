@@ -9,8 +9,10 @@
 package com.takahashirinta.ncrust.cache
 
 import android.content.Context
+import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import com.takahashirinta.ncrust.player.SongUrlResult
 
 /**
  * 播放 URL 的有界索引（v1.6.0 · D1）。**纯逻辑**，JVM 可单测。
@@ -288,7 +290,7 @@ object OfflineUrlStore {
         synchronized(this) { index?.clearFailures() }
     }
 
-    fun rememberResult(context: Context, result: com.takahashirinta.ncrust.player.SongUrlResult): com.takahashirinta.ncrust.player.SongUrlResult {
+    fun rememberResult(context: Context, result: SongUrlResult): SongUrlResult {
         val key = OfflineKeys.keyOf(result.url) ?: return result
         return mutate(context) { idx ->
             val content = result.offlineContent()
@@ -314,6 +316,23 @@ object OfflineUrlStore {
         usable: (String) -> Boolean,
     ): Pair<String, OfflineUrlRecord>? =
         synchronized(this) { indexLocked(context).recallRecord(songId, level, usable) }
+
+    /** Reopen the recorded variant only if Media3 can find bytes for it. */
+    internal fun recallPlaybackResult(context: Context, songId: Long, level: String): SongUrlResult? {
+        val (key, record) = recallRecord(context, songId, level) { OfflineAudioCache.coversStart(context, it) }
+            ?: return null
+        val storedLevel = OfflineKeys.levelOf(key)
+        val actualLevel = storedLevel ?: level
+        Log.i("OfflineUrlStore", "offline cache hit songId=$songId key=$key")
+        return SongUrlResult(
+            url = record.url,
+            actualLevel = actualLevel,
+            levelFromFile = true,
+            fallbackFromLevel = level.takeIf { storedLevel != level },
+            cachedContent = record.content,
+            playbackItem = record.content.playbackItem(record.url, actualLevel),
+        )
+    }
 
     fun clear(context: Context) {
         mutate(context) { it.clear() }

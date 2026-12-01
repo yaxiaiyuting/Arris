@@ -91,6 +91,7 @@ import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.DefaultNetworkObserver
+import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
@@ -113,6 +114,7 @@ import com.takahashirinta.ncrust.ui.player.motion.MotionPrefs
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
 import com.takahashirinta.ncrust.ui.theme.CoverThemeExtractor
 // v3.3.0 · 桌面播放卡片：只用到它的两个推送入口（push / pushFromPersistedState），
@@ -1100,15 +1102,12 @@ class PlaybackService : MediaLibraryService() {
                 return START_NOT_STICKY
             }
             "pause" -> {
-                restartJob?.cancel()
-                restartJob = null
                 PlaybackStateManager.saveServiceResumeIntent(this, false)
                 interruptPlayback()
                 player.pause()
             }
             "resume" -> { resumePlayback() }
             "stop" -> {
-                restartJob?.cancel()
                 interruptPlayback()
                 PlaybackStateManager.clearState(this)
                 isServiceStarted = false
@@ -1194,22 +1193,34 @@ class PlaybackService : MediaLibraryService() {
 
     private suspend fun resumeControllerPlaylist(queue: PlaybackStateManager.ControllerResumeQueue, revision: Int): Boolean {
         fun ownsRestart() = playRequestGeneration.isCurrent(revision) && TogetherSession.memberPlayback.value.generation == null
-        if (!ownsRestart()) return false
-        val resolved = withTimeoutOrNull(15_000L) {
-            resolveBrowseMediaItems(queue.tracks.map(::songItem), ::ownsRestart, queue.tracks)
-        } ?: return false
-        if (!ownsRestart()) return false
-        val index = resolved.indexOfFirst { it.index == queue.index }
-        if (index < 0) return false
-        val item = resolved[index].value
-        val content = item.localConfiguration?.offlineContent()
-        val position = if (content?.kind == OfflineContent.TRIAL && content.variant != queue.content?.variant) 0L
-            else PlaybackStateManager.getSongPosition(this, queue.tracks[queue.index].id)
-        acceptBrowseSelection(ownsQueue = true)
-        player.setMediaItems(resolved.map { it.value }, index, position)
-        player.playWhenReady = true
-        player.prepare()
-        return true
+        val routes = DefaultNetworkObserver(this)
+        val requestedItems = queue.tracks.map(::songItem)
+        while (ownsRestart()) {
+            val online = routes.snapshot().online
+            val resolved = withTimeoutOrNull(15_000L) {
+                resolveBrowseMediaItems(requestedItems, ::ownsRestart, queue.tracks)
+            }.orEmpty()
+            if (!ownsRestart()) return false
+            val index = resolved.indexOfFirst { it.index == queue.index }
+            if (index >= 0) {
+                val content = resolved[index].value.localConfiguration?.offlineContent()
+                val position = if (content?.kind == OfflineContent.TRIAL && content.variant != queue.content?.variant) 0L
+                    else PlaybackStateManager.getSongPosition(this, queue.tracks[queue.index].id)
+                acceptBrowseSelection(ownsQueue = true)
+                player.setMediaItems(resolved.map { it.value }, index, position)
+                player.playWhenReady = true
+                player.prepare()
+                return true
+            }
+            if (online && routes.snapshot().online) return false
+            routes.changes().first { it.online }
+        }
+        return false
+    }
+
+    private fun cancelServiceRestart() {
+        restartJob?.cancel()
+        restartJob = null
     }
 
     private fun persistServiceResumeIntent() {
@@ -1222,6 +1233,7 @@ class PlaybackService : MediaLibraryService() {
         if (!playRequestGeneration.isCurrent(revision) ||
             room != null && !TogetherSession.isCurrentFollow(room)
         ) return
+        cancelServiceRestart()
         controllerOwnsQueue = false
         resetPlaybackRecovery()
         clearPendingNext()
@@ -1231,6 +1243,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun stagePausedSelection(track: TrackKey, title: String, artist: String, artwork: String) {
+        cancelServiceRestart()
         controllerOwnsQueue = false
         resetPlaybackRecovery()
         PlaybackStateManager.saveServiceResumeIntent(this, false)
@@ -1319,6 +1332,7 @@ class PlaybackService : MediaLibraryService() {
             intent.getStringExtra("sourceId"),
             intent.getStringExtra("mediaId"),
         ) ?: return false
+        cancelServiceRestart()
         val controllerPlaylist = if (room == null && recoveryTrack() == identity) controllerPlaylist() else null
         pendingSelection = null
         // 已取得新的链接，取消服务侧正在进行的取链。同曲自动重试沿用原窗口和退避。
@@ -1433,6 +1447,7 @@ class PlaybackService : MediaLibraryService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<M3MediaSession.MediaItemsWithStartPosition> {
+            cancelServiceRestart()
             val selection = ++browseSelectionRevision
             val playback = playRequestGeneration.current
             return resolveBrowseRequest(mediaItems, ownsRequest = {
@@ -1601,9 +1616,21 @@ class PlaybackService : MediaLibraryService() {
             ?: withContext(Dispatchers.IO) { recoverPayload(applicationContext, source, songId) }
             ?: songRefOf(source, songId)
         if (source.playbackAccountRevision() != account) return null
-        val link = SourceRouter.resolveUrl(ref, currentQualityLevel()) ?: return null
+        val level = currentQualityLevel()
+        val link = (if (reference == null) SourceRouter.resolveUrl(ref, level) else resolveSavedBrowseSong(ref, source, level))
+            ?: return null
         return BrowseResolution(TrackKey.ofSong(ref), link)
     }
+
+    private suspend fun resolveSavedBrowseSong(song: SongItem, source: MusicSource, level: String): SongUrlResult? = resolveOfflineFirst(
+        online = NetworkAvailability.isOnline(this),
+        source = source,
+        offline = { withContext(Dispatchers.IO) { OfflineUrlStore.recallPlaybackResult(this@PlaybackService, song.id, level) } },
+        network = {
+            SourceRouter.resolveUrl(song, level)?.let(ResolveOutcome::ok)
+                ?: ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, source)
+        },
+    ).result
 
     private fun applyBrowseResolution(
         item: MediaItem,
@@ -1757,6 +1784,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun interruptPlayback() {
+        cancelServiceRestart()
         resetPlaybackRecovery()
         onPlaybackInterrupted?.invoke()
     }
@@ -2482,6 +2510,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun resumePlayback() {
+        if (restartJob?.isActive == true) return
         resetPlaybackRecovery()
         if (onPlaybackResumeRequested?.invoke() == true) return
         // **空播放列表绝不能 play()**（v3.8.1 修）。
@@ -3135,7 +3164,7 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
         }
-        if (isServiceStarted && hasPendingPlayback()) {
+        if (isServiceStarted && (hasPendingPlayback() || restartJob?.isActive == true)) {
             Log.i("PlaybackService", "Activity task removed during a playback transition")
             return
         }

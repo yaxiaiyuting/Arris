@@ -5,6 +5,7 @@ import android.Manifest
 import android.app.Service
 import android.content.ComponentName
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.MediaItem
@@ -1020,15 +1021,21 @@ class BackgroundQueueTest {
     }
 
     @Test
-    fun systemRestartReopensTheActiveControllerPlaylistWithFreshLinks() {
+    fun systemRestartReopensTheActiveControllerPlaylistWithFreshLinks() = verifyControllerRestart(fromCache = false)
+
+    @Test
+    fun systemRestartReopensTheControllerPlaylistFromCacheWhileOffline() = verifyControllerRestart(fromCache = true)
+
+    private fun verifyControllerRestart(fromCache: Boolean) {
         val active = prepareTracks(gapless = false).first()
-        val tracks = listOf(961_050L, 961_051L, 961_052L, 961_053L)
+        val firstId = if (fromCache) 961_054L else 961_050L
+        val tracks = (firstId..firstId + 3).toList()
         val selected = tracks[1]
         val items = tracks.map { id ->
             val metadata = MediaMetadata.Builder().setTitle("恢复曲目 $id").setArtist("车机夹具").build()
             MediaItem.Builder().setMediaId("song:$id").setMediaMetadata(metadata).build()
         }
-        cacheSilence(selected)
+        if (fromCache) tracks.forEach(::cacheSilence) else assertTrue(OfflineAudioCache.removeSong(app, selected))
         val requestedAfterRestart = mutableListOf<Long>()
         var restarted = false
         val silent = "asset:///playback-regression-silence.wav"
@@ -1070,13 +1077,23 @@ class BackgroundQueueTest {
             main { service.stopSelf() }
             await("The original service was released") { PlaybackService.instance == null }
             val fresh = startServiceForSystemCallback(Service.START_STICKY)
+            if (!fromCache) {
+                SystemClock.sleep(400L)
+                main {
+                    assertFalse(fresh.hasPlayableItem())
+                    assertTrue(requestedAfterRestart.isEmpty())
+                    fresh.onTaskRemoved(null)
+                }
+                setFixtureWifi(true)
+            }
             awaitPlaying(selected)
             main {
                 assertEquals("The new service restores the entire controller queue", tracks.map { "song:$it" },
                     List(fresh.player.mediaItemCount) { fresh.player.getMediaItemAt(it).mediaId })
                 assertEquals(1, fresh.player.currentMediaItemIndex)
                 assertTrue(fresh.player.currentPosition >= 8_000L)
-                assertEquals(tracks, requestedAfterRestart)
+                val expectedRequests = if (fromCache) emptyList() else tracks
+                assertEquals("An offline restart must use cache instead of sending lookup requests", expectedRequests, requestedAfterRestart)
                 fresh.onStartCommand(PlaybackCommands.intent(app).putExtra("action", "pause"), 0, 0)
                 fresh.stopSelf()
             }
@@ -1084,6 +1101,7 @@ class BackgroundQueueTest {
             val paused = startServiceForSystemCallback(Service.START_NOT_STICKY)
             main { assertFalse(paused.hasPlayableItem()) }
         } finally {
+            if (!fromCache) setFixtureWifi(false)
             scenario.close()
             ActivityScenario.launch(MainActivity::class.java).use {
                 it.onActivity {
@@ -1092,6 +1110,13 @@ class BackgroundQueueTest {
                 }
             }
         }
+    }
+
+    private fun setFixtureWifi(enabled: Boolean) {
+        val action = if (enabled) "enable" else "disable"
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("svc wifi $action"))
+            .use { it.readBytes() }
+        await("Wi-Fi state $enabled is visible to the app") { NetworkAvailability.isOnline(app) == enabled }
     }
 
     private fun startServiceForSystemCallback(expectedMode: Int): PlaybackService {
