@@ -1206,15 +1206,18 @@ class PlaybackService : MediaLibraryService() {
         val requestedItems = tracks.map(::songItem)
         while (ownsRestart()) {
             val online = routes.snapshot().online
-            val resolved = resolveBrowseMediaItems(requestedItems, ::ownsRestart, tracks, lookupBudgetMs = 15_000L)
-                .map { IndexedValue(order[it.index], it.value) }
+            val batch = resolveBrowseBatch(requestedItems, ::ownsRestart, tracks, lookupBudgetMs = 15_000L)
+            val resolved = batch.items.map { IndexedValue(order[it.index], it.value) }
                 .sortedBy { it.index }
             if (!ownsRestart()) return false
-            val index = resolved.indexOfFirst { it.index == queue.index }
+            val index = if (0 in batch.blockedPreviews) resolved.indexOfFirst { it.index > queue.index }
+                else resolved.indexOfFirst { it.index == queue.index }
             if (index >= 0) {
-                val content = resolved[index].value.localConfiguration?.offlineContent()
-                val position = if (content?.kind == OfflineContent.TRIAL && content.variant != queue.content?.variant) 0L
-                    else PlaybackStateManager.getSongPosition(this, queue.tracks[queue.index].id)
+                val selected = resolved[index]
+                val content = selected.value.localConfiguration?.offlineContent()
+                val samePosition = selected.index == queue.index &&
+                    (content?.kind != OfflineContent.TRIAL || content.variant == queue.content?.variant)
+                val position = if (samePosition) PlaybackStateManager.getSongPosition(this, queue.tracks[queue.index].id) else 0L
                 acceptBrowseSelection(ownsQueue = true)
                 player.setMediaItems(resolved.map { it.value }, index, position)
                 player.playWhenReady = true
@@ -1567,6 +1570,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private data class BrowseResolution(val track: TrackKey, val link: SongUrlResult)
+    private data class BrowseBatch(val items: List<IndexedValue<MediaItem>>, val blockedPreviews: Set<Int>)
     private data class BrowseMediaDetails(
         val track: TrackKey,
         val content: OfflineContent?,
@@ -1580,9 +1584,14 @@ class PlaybackService : MediaLibraryService() {
     internal suspend fun resolveBrowseMediaItems(
         mediaItems: List<MediaItem>,
         ownsRequest: () -> Boolean = { true },
+    ): List<IndexedValue<MediaItem>> = resolveBrowseBatch(mediaItems, ownsRequest).items
+
+    private suspend fun resolveBrowseBatch(
+        mediaItems: List<MediaItem>,
+        ownsRequest: () -> Boolean,
         references: List<SongItem>? = null,
         lookupBudgetMs: Long? = null,
-    ): List<IndexedValue<MediaItem>> {
+    ): BrowseBatch {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
         val resolved = arrayOfNulls<BrowseResolution>(mediaItems.size)
         suspend fun lookup() {
@@ -1600,10 +1609,11 @@ class PlaybackService : MediaLibraryService() {
         // A slow link cannot discard the links already resolved within the restart budget.
         if (lookupBudgetMs == null) lookup() else withTimeoutOrNull(lookupBudgetMs) { lookup() }
         currentCoroutineContext().ensureActive()
-        if (!ownsRequest()) return emptyList()
+        if (!ownsRequest()) return BrowseBatch(emptyList(), emptySet())
         val playPreviews = TrialPlaybackSetting.read(settings)
+        val blockedPreviews = mutableSetOf<Int>()
         // A later item can suspend long enough for a login change. Publish as a batch.
-        return mediaItems.mapIndexedNotNull { index, item ->
+        val playable = mediaItems.mapIndexedNotNull { index, item ->
             item.localConfiguration?.let { configured ->
                 if (!canReuseBrowseLink(configured, playPreviews)) return@mapIndexedNotNull null
                 return@mapIndexedNotNull IndexedValue(index, item)
@@ -1615,11 +1625,15 @@ class PlaybackService : MediaLibraryService() {
                 return@mapIndexedNotNull null
             }
             val content = resolution.link.offlineContent()
-            if (!playPreviews && content.kind == OfflineContent.TRIAL) return@mapIndexedNotNull null
+            if (!playPreviews && content.kind == OfflineContent.TRIAL) {
+                blockedPreviews.add(index)
+                return@mapIndexedNotNull null
+            }
             runCatching { applyBrowseResolution(item, resolution, content, account) }.getOrNull()?.let {
                 IndexedValue(index, it)
             }
         }
+        return BrowseBatch(playable, blockedPreviews)
     }
 
     /** 车机点播：把 song:<id> 解析成当前音质档的可播放 URL。 */

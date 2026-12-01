@@ -1090,23 +1090,33 @@ class BackgroundQueueTest {
     }
 
     @Test
-    fun systemRestartReopensTheActiveControllerPlaylistWithFreshLinks() = verifyControllerRestart(fromCache = false)
+    fun systemRestartReopensTheActiveControllerPlaylistWithFreshLinks() = verifyControllerRestart(ControllerRestart.FRESH)
 
     @Test
-    fun systemRestartReopensTheControllerPlaylistFromCacheWhileOffline() = verifyControllerRestart(fromCache = true)
+    fun systemRestartReopensTheControllerPlaylistFromCacheWhileOffline() = verifyControllerRestart(ControllerRestart.CACHED)
 
     @Test
     fun systemRestartKeepsTheReadyControllerItemsWhenAnotherLookupTimesOut() =
-        verifyControllerRestart(fromCache = false, slowEarlierItem = true)
+        verifyControllerRestart(ControllerRestart.SLOW_HISTORY)
 
-    private fun verifyControllerRestart(fromCache: Boolean, slowEarlierItem: Boolean = false) {
+    @Test
+    fun systemRestartSkipsAConfirmedDisabledPreviewWithinTheControllerPlaylist() =
+        verifyControllerRestart(ControllerRestart.SKIP_PREVIEW)
+
+    @Test
+    fun systemRestartDoesNotSkipUnconfirmedUnavailabilityInTheControllerPlaylist() =
+        verifyControllerRestart(ControllerRestart.MISSING_CURRENT)
+
+    private enum class ControllerRestart(val firstId: Long) {
+        FRESH(961_050L), CACHED(961_054L), SLOW_HISTORY(961_058L), SKIP_PREVIEW(961_062L), MISSING_CURRENT(961_066L),
+    }
+
+    private fun verifyControllerRestart(mode: ControllerRestart) {
         val active = prepareTracks(gapless = false).first()
-        val firstId = when {
-            fromCache -> 961_054L
-            slowEarlierItem -> 961_058L
-            else -> 961_050L
-        }
-        val tracks = (firstId..firstId + 3).toList()
+        val fromCache = mode == ControllerRestart.CACHED
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previousPreviews = TrialPlaybackSetting.read(settings)
+        val tracks = (mode.firstId..mode.firstId + 3).toList()
         val selected = tracks[1]
         val items = tracks.map { id ->
             val metadata = MediaMetadata.Builder().setTitle("恢复曲目 $id").setArtist("车机夹具").build()
@@ -1128,14 +1138,19 @@ class BackgroundQueueTest {
             try {
                 val controller = controllerFuture.get(8, TimeUnit.SECONDS)
                 main {
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
                     SourceRouter.register(object : MusicSourceProvider by original {
-                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
                             if (restarted) {
                                 requestedAfterRestart.add(song.id)
-                                if (slowEarlierItem && song.id == tracks.first()) awaitCancellation()
+                                if (mode == ControllerRestart.SLOW_HISTORY && song.id == tracks.first()) awaitCancellation()
+                                if (mode == ControllerRestart.MISSING_CURRENT && song.id == selected) return null
                             }
                             val url = if (restarted) "$silent?run=restart" else silent
-                            return SongUrlResult(url, level)
+                            val preview = restarted && mode == ControllerRestart.SKIP_PREVIEW && song.id == selected
+                            return SongUrlResult(url, level, playbackItem = PlaybackItem(
+                                url = url, code = 200, freeTrialInfo = FreeTrialInfo(0, 15).takeIf { preview },
+                            ))
                         }
                     })
                     controller.setMediaItems(items.take(3), 1, 8_000L)
@@ -1166,15 +1181,31 @@ class BackgroundQueueTest {
                 }
                 setFixtureWifi(true)
             }
-            awaitPlaying(selected, timeoutMs = 20_000L)
+            val expectedRequests = if (fromCache) emptyList() else tracks.drop(1) + tracks.first()
+            if (mode == ControllerRestart.MISSING_CURRENT) {
+                await("The unavailable selection and its siblings were resolved") { requestedAfterRestart == expectedRequests }
+                main {
+                    assertFalse(fresh.hasPlayableItem())
+                    assertFalse(fresh.player.playWhenReady)
+                    fresh.stopSelf()
+                }
+                return
+            }
+            val skippedPreview = mode == ControllerRestart.SKIP_PREVIEW
+            val resumedId = if (skippedPreview) tracks[2] else selected
+            awaitPlaying(resumedId, timeoutMs = if (mode == ControllerRestart.SLOW_HISTORY) 20_000L else 8_000L)
             main {
-                val restoredTracks = if (slowEarlierItem) tracks.drop(1) else tracks
+                val restoredTracks = when (mode) {
+                    ControllerRestart.SLOW_HISTORY -> tracks.drop(1)
+                    ControllerRestart.SKIP_PREVIEW -> tracks - selected
+                    else -> tracks
+                }
                 assertEquals("The new service restores its ready items in queue order", restoredTracks.map { "song:$it" },
                     List(fresh.player.mediaItemCount) { fresh.player.getMediaItemAt(it).mediaId })
-                assertEquals(restoredTracks.indexOf(selected), fresh.player.currentMediaItemIndex)
-                assertTrue(fresh.player.currentPosition >= 8_000L)
-                val expectedRequests = if (fromCache) emptyList() else tracks.drop(1) + tracks.first()
-                assertEquals("An offline restart must use cache instead of sending lookup requests", expectedRequests, requestedAfterRestart)
+                assertEquals(restoredTracks.indexOf(resumedId), fresh.player.currentMediaItemIndex)
+                if (skippedPreview) assertTrue(fresh.player.currentPosition < 3_000L)
+                else assertTrue(fresh.player.currentPosition >= 8_000L)
+                assertEquals("Restart lookups should have the expected order or use the cache", expectedRequests, requestedAfterRestart)
                 fresh.onStartCommand(PlaybackCommands.intent(app).putExtra("action", "pause"), 0, 0)
                 fresh.stopSelf()
             }
@@ -1187,6 +1218,7 @@ class BackgroundQueueTest {
             ActivityScenario.launch(MainActivity::class.java).use {
                 it.onActivity {
                     SourceRouter.register(original)
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, previousPreviews).apply()
                     app.playback.stopService()
                 }
             }
