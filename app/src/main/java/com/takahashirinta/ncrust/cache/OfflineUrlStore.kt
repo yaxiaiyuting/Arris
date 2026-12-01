@@ -289,7 +289,7 @@ object OfflineUrlStore {
     fun rememberResult(context: Context, result: com.takahashirinta.ncrust.player.SongUrlResult): com.takahashirinta.ncrust.player.SongUrlResult {
         val key = OfflineKeys.keyOf(result.url) ?: return result
         return mutate(context) { idx ->
-            val content = result.cachedContent ?: OfflineContent.from(result.playbackItem)
+            val content = result.offlineContent()
             val chosen = verifiedCacheKey(key, content, idx.record(key)?.content) {
                 OfflineAudioCache.contains(context, key)
             }

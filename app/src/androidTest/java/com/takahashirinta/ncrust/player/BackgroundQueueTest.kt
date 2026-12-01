@@ -17,6 +17,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.NcrustApplication
 import com.takahashirinta.ncrust.QueueModes
+import com.takahashirinta.ncrust.account.FreeTrialInfo
+import com.takahashirinta.ncrust.account.PlaybackItem
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineCacheDownload
@@ -200,6 +202,75 @@ class BackgroundQueueTest {
                 assertEquals(null, OfflineUrlStore.contentForUrl(app, staleUrl))
             } finally {
                 main {
+                    SourceRouter.register(originalSource)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun recoveryPlaysAPreviewFromItsOwnBeginningAndRecordsItsContent() {
+        withRecoveredPreview(playPreview = true) { tracks, previewUrl ->
+            await("The recovered preview starts at its own beginning with the preview label") {
+                PlaybackService.instance?.let { service ->
+                    service.player.isPlaying && service.playingTrackKey()?.id == tracks[0].id &&
+                        service.player.currentMediaItem?.localConfiguration?.uri?.toString() == previewUrl &&
+                        service.player.currentPosition < 5_000L && app.playback.currentIsTrial.value
+                } == true
+            }
+            val content = requireNotNull(OfflineUrlStore.contentForUrl(app, previewUrl))
+            assertEquals(OfflineContent.TRIAL, content.kind)
+            assertEquals(15, content.trialEnd)
+        }
+    }
+
+    @Test
+    fun recoverySkipsAPreviewWhenTheUserHasDisabledPreviewPlayback() {
+        withRecoveredPreview(playPreview = false) { tracks, previewUrl ->
+            awaitPlaying(tracks[1].id)
+            assertEquals(null, OfflineUrlStore.contentForUrl(app, previewUrl))
+        }
+    }
+
+    private fun withRecoveredPreview(playPreview: Boolean, check: (List<SongItem>, String) -> Unit) {
+        val tracks = prepareTracks(gapless = false).take(2)
+        val resolved = LinkedBlockingQueue<Unit>()
+        val prefs = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = prefs.getBoolean("vip_trial_playback", true)
+        val clipLength = if (playPreview) 15 else 12
+        val content = OfflineContent(OfflineContent.TRIAL, 0, clipLength)
+        val clipUrl = "asset:///playback-regression-silence.wav"
+        val previewUrl = OfflineKeys.withContentKey(clipUrl, tracks[0].id, "standard", content)
+        launchQueue(tracks).use {
+            awaitPlaying(tracks[0].id)
+            val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                main {
+                    prefs.edit().putBoolean("vip_trial_playback", playPreview).apply()
+                    SourceRouter.register(object : MusicSourceProvider by originalSource {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            resolved.add(Unit)
+                            return SongUrlResult(
+                                previewUrl, "standard",
+                                playbackItem = PlaybackItem(
+                                    url = clipUrl, code = 200, level = "standard", fee = 1,
+                                    freeTrialInfo = FreeTrialInfo(0, clipLength),
+                                ),
+                            )
+                        }
+                    })
+                    val service = requireNotNull(PlaybackService.instance)
+                    service.player.seekTo(9_000L)
+                    service.onStartCommand(PlaybackCommands.intent(app)
+                        .putExtra("action", "pause_failed")
+                        .putExtra("playRevision", playRequestGeneration.current), 0, 0)
+                }
+                assertEquals(Unit, resolved.poll(25, TimeUnit.SECONDS))
+                check(tracks, previewUrl)
+            } finally {
+                main {
+                    prefs.edit().putBoolean("vip_trial_playback", previous).apply()
                     SourceRouter.register(originalSource)
                     app.playback.stopService()
                 }

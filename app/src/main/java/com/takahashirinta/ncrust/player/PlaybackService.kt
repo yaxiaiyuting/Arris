@@ -57,15 +57,18 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.takahashirinta.ncrust.BuildConfig
 import com.takahashirinta.ncrust.NcrustApplication
+import com.takahashirinta.ncrust.account.TrialPlaybackSetting
 import com.takahashirinta.ncrust.auth.NeteaseTokenRefresher
 import com.takahashirinta.ncrust.qq.QqMusicSourceProvider
 import java.lang.ref.WeakReference
 import com.takahashirinta.ncrust.bili.BiliAuthStore
 import com.takahashirinta.ncrust.bili.BiliPrefs
 import com.takahashirinta.ncrust.cache.OfflineAudioCache
+import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.cache.OfflineLibrary
 import com.takahashirinta.ncrust.cache.OfflineUrlStore
+import com.takahashirinta.ncrust.cache.offlineContent
 import com.takahashirinta.ncrust.listen.TogetherSession
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.flac.FlacExtractor
@@ -163,7 +166,7 @@ class PlaybackService : MediaLibraryService() {
     private var lastStallTickAtMs = 0L
     private var notifyPostsSinceTick = 0
     private val playbackRecovery = PlaybackRecovery()
-    private data class FailedPlayback(val track: TrackKey, val positionMs: Long)
+    private data class FailedPlayback(val track: TrackKey, val positionMs: Long, val content: OfflineContent?)
     private var failedPlayback: FailedPlayback? = null
     private var playbackRecoveryJob: Job? = null
 
@@ -243,7 +246,7 @@ class PlaybackService : MediaLibraryService() {
         var onPlaybackNext: (() -> Unit)? = null
         var onPlaybackInterrupted: (() -> Unit)? = null
         var onPlaybackResumeRequested: (() -> Boolean)? = null
-        internal var onRecoveryUrlAccepted: ((TrackKey, Int, Long) -> Unit)? = null
+        internal var onPlaybackRecoveryResolved: ((PlaybackRecoveryResult) -> Unit)? = null
         var onIsPlayingChanged: ((Boolean) -> Unit)? = null
         // Fired on the main thread when ExoPlayer reports a playback error (decode/source
         // failure). Carries the song id ExoPlayer was on; the ViewModel downgrades quality
@@ -1519,7 +1522,7 @@ class PlaybackService : MediaLibraryService() {
         return true
     }
 
-    fun currentOfflineContent(): com.takahashirinta.ncrust.cache.OfflineContent? =
+    fun currentOfflineContent(): OfflineContent? =
         player.currentMediaItem?.localConfiguration?.uri?.toString()?.let { OfflineUrlStore.contentForUrl(this, it) }
 
     /** An empty timeline can only recover an item that was explicitly detached by an error. */
@@ -1537,7 +1540,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun clearFailedMedia() {
         if (player.currentMediaItem != null) {
-            failedPlayback = recoveryTrack()?.let { FailedPlayback(it, recoveryPositionMs()) }
+            failedPlayback = recoveryTrack()?.let { FailedPlayback(it, recoveryPositionMs(), currentOfflineContent()) }
             if (failedPlayback != null && player.playWhenReady &&
                 player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
             ) {
@@ -1603,19 +1606,30 @@ class PlaybackService : MediaLibraryService() {
                 Log.i("PlaybackService", "Resurrect abandoned after account change track=${track.tag}")
                 return@launch
             }
-            val url = result?.url
-            if (url.isNullOrBlank()) {
+            if (result == null || result.url.isBlank()) {
                 Log.w("PlaybackService", "Resurrect refetch empty track=${track.tag} level=$level，等下一档退避")
                 return@launch
             }
-            val positionMs = recoveryPositionMs()
+            playbackRecoveryJob = null
+            val content = result.offlineContent()
+            if (content.kind == OfflineContent.TRIAL && !TrialPlaybackSetting.read(settings)) {
+                resetPlaybackRecovery()
+                player.pause()
+                onPlaybackRecoveryResolved?.invoke(PlaybackRecoveryResult(track, revision, level, result, null))
+                return@launch
+            }
+            val previousContent = if (player.currentMediaItem != null) currentOfflineContent() else failedPlayback?.content
+            val positionMs = if (content.kind == OfflineContent.TRIAL && previousContent?.variant != content.variant) {
+                // The full track's offset does not belong to the preview file.
+                0L
+            } else recoveryPositionMs()
+            val playable = OfflineUrlStore.rememberResult(this@PlaybackService, result)
             Log.i(
                 "PlaybackService",
                 "Resurrect ok track=${track.tag} level=${result.actualLevel} from=$positionMs attempt=${attempt.number}",
             )
-            playbackRecoveryJob = null
-            onRecoveryUrlAccepted?.invoke(track, revision, positionMs)
-            playUrl(url, positionMs, startPlaying = true)
+            onPlaybackRecoveryResolved?.invoke(PlaybackRecoveryResult(track, revision, level, playable, positionMs))
+            playUrl(playable.url, positionMs, startPlaying = true)
         }
     }
 

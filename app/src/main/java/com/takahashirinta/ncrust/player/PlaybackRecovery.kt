@@ -7,6 +7,17 @@
  */
 package com.takahashirinta.ncrust.player
 
+import com.takahashirinta.ncrust.source.TrackKey
+
+internal data class PlaybackRecoveryResult(
+    val track: TrackKey,
+    val revision: Int,
+    val requestedLevel: String,
+    val result: SongUrlResult,
+    /** null when the user setting skips this preview. */
+    val positionMs: Long?,
+)
+
 /** Service-side retry timing. All calls are on the player thread with a monotonic clock. */
 internal class PlaybackRecovery {
     data class Attempt(val number: Int, val silentForMs: Long)

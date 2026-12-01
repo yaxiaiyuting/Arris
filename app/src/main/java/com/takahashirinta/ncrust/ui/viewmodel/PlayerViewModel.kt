@@ -29,12 +29,15 @@ import com.takahashirinta.ncrust.account.PlaybackNotice
 import com.takahashirinta.ncrust.account.PlaybackNoticeTracker
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
+import com.takahashirinta.ncrust.account.TrialPlaybackSetting
 import com.takahashirinta.ncrust.account.classifyPlayback
+import com.takahashirinta.ncrust.account.trialSeconds
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.auth.NeteaseSessionChangedException
 import com.takahashirinta.ncrust.listen.TogetherSession
 import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineCacheDownload
+import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.cache.OfflineUrlStore
 import com.takahashirinta.ncrust.network.NetworkAvailability
@@ -828,17 +831,32 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             invalidatePlaybackIntent()
         }
         PlaybackService.onPlaybackResumeRequested = { resumeUnpreparedSelection() }
-        PlaybackService.onRecoveryUrlAccepted = recoveryAccepted@{ track, revision, positionMs ->
+        PlaybackService.onPlaybackRecoveryResolved = recoveryResolved@{ (track, revision, level, result, positionMs) ->
             val request = latestRetryRequest?.takeIf {
                 it.track == track && it.track == currentTrack && it.revision == revision &&
                     playGate.isCurrent(revision) && it.stillOwnsRoom()
-            } ?: return@recoveryAccepted
+            } ?: return@recoveryResolved
+            val entitlement = classifyEntitlement(track.source, result, level, request.privilege)
+            if (positionMs == null) {
+                invalidatePlaybackIntent()
+                isPlaying.value = false
+                val reason = (entitlement as? PlaybackEntitlement.Trial)?.reason ?: EntitlementReason.UNKNOWN
+                emitTrialSkip(track.id, request.title, reason)
+                if (queue.canSkipUnplayable(request.roomGeneration) && autoSkipGuard.requestAutoSkip()) {
+                    queue.onUnplayable()
+                }
+                return@recoveryResolved
+            }
             // Revoke queued failure commands and take over this track's retry state.
             val acceptedRevision = playGate.next()
             playbackRetries.cancel()
             playJob?.cancel()
             latestRetryRequest = request.copy(revision = acceptedRevision, positionMs = positionMs, startPlaying = true)
             recovery.resolved(wanted = true)
+            lastRequestedLevel = level
+            applyQualityVerdict(level, result)
+            if (entitlement != null) applyPlayableEntitlement(track.id, entitlement, result.actualLevel)
+            else restoreTrialState(track.id, OfflineUrlStore.contentForUrl(getApplication(), result.url))
         }
         PlaybackService.onIsPlayingChanged = { playing ->
             listeningClock.setPlaying(playing)
@@ -1302,9 +1320,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
      * 设置项「非会员遇到 VIP 歌曲」：true = 播放试听片段（默认），false = 直接跳过。
      * 每次播放都现读：设置页改完立刻生效，不需要额外的状态同步。
      */
-    private fun trialPlaybackEnabled(): Boolean =
-        getApplication<Application>().getSharedPreferences("ncrust_settings", 0)
-            .getBoolean("vip_trial_playback", true)
+    private fun trialPlaybackEnabled(): Boolean = TrialPlaybackSetting.read(prefs())
 
     /** 判定输入里的 `sessionValid`：`Unknown`（尚未判定/网络失败）不算 Valid。 */
     private fun sessionValid(): Boolean = SessionMonitor.state.value is SessionState.Valid
@@ -1322,7 +1338,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         privilege: SongPrivilege?,
     ): PlaybackEntitlement? {
         if (source != MusicSource.NETEASE) return null
-        val item = result.playbackItem ?: return null
+        val item = result.playbackItem ?: result.cachedContent?.playbackItem(result.url, result.actualLevel) ?: return null
         return classifyPlayback(
             requestedLevel = result.requestedLevel ?: requestedLevel,
             sessionValid = sessionValid(),
@@ -1348,15 +1364,14 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
      * 无缝衔接到 [songId] 时还原试听状态：徽标显示「试听」，并在该歌**首次真正开始播**时提示一次。
      * 提示刻意放在这里而不是预载阶段——预载可以比实际起播早一分钟。
      */
-    private fun restoreTrialState(songId: Long) {
-        val content = PlaybackService.instance?.currentOfflineContent()
+    private fun restoreTrialState(songId: Long, content: OfflineContent? = PlaybackService.instance?.currentOfflineContent()) {
         // No record at all = an online stream, whose entitlement was classified when it was fetched.
         // A record with UNKNOWN content = a file cached before full/trial was persisted: playable,
         // but unproven, so it must not be reported as a full listen.
         currentContentKnown = content == null || content.known
-        if (content?.kind == com.takahashirinta.ncrust.cache.OfflineContent.TRIAL) {
-            noticeTracker.recordTrial(songId, (((content.trialEnd ?: 0) - (content.trialStart ?: 0))).coerceAtLeast(0), EntitlementReason.UNKNOWN)
-        } else if (content?.kind == com.takahashirinta.ncrust.cache.OfflineContent.FULL) noticeTracker.clearTrial(songId)
+        if (content?.kind == OfflineContent.TRIAL) {
+            noticeTracker.recordTrial(songId, trialSeconds(content.trialStart, content.trialEnd), EntitlementReason.UNKNOWN)
+        } else if (content?.kind == OfflineContent.FULL) noticeTracker.clearTrial(songId)
         currentIsTrial.value = noticeTracker.isTrial(songId)
         noticeTracker.trialNoticeOnStart(songId)?.let { _notice.value = it }
     }
@@ -3030,7 +3045,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         PlaybackService.onPlaybackNext = null
         PlaybackService.onPlaybackInterrupted = null
         PlaybackService.onPlaybackResumeRequested = null
-        PlaybackService.onRecoveryUrlAccepted = null
+        PlaybackService.onPlaybackRecoveryResolved = null
         PlaybackService.onIsPlayingChanged = null
         PlaybackService.onSongTransitioned = null
         PlaybackService.onTrackStarted = null
