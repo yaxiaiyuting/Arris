@@ -1731,10 +1731,12 @@ class PlaybackService : MediaLibraryService() {
             }
             playbackRecoveryJob = null
             val content = result.offlineContent()
+            val controllerPlaylist = controllerPlaylist()
             if (content.kind == OfflineContent.TRIAL && !TrialPlaybackSetting.read(settings)) {
                 resetPlaybackRecovery()
                 player.pause()
                 onPlaybackRecoveryResolved?.invoke(PlaybackRecoveryResult(track, revision, level, result, null))
+                if (room == null && controllerPlaylist != null) skipControllerTrial(controllerPlaylist)
                 return@launch
             }
             val previousContent = if (player.currentMediaItem != null) currentOfflineContent() else failedPlayback?.content
@@ -1742,7 +1744,6 @@ class PlaybackService : MediaLibraryService() {
                 // The full track's offset does not belong to the preview file.
                 0L
             } else recoveryPositionMs()
-            val controllerPlaylist = controllerPlaylist()
             val playable = OfflineUrlStore.rememberResult(this@PlaybackService, result)
             Log.i(
                 "PlaybackService",
@@ -1787,17 +1788,46 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun restoreControllerPlaylist(playlist: ControllerPlaylist, url: String, positionMs: Long, content: OfflineContent?) {
-        val playPreviews = TrialPlaybackSetting.read(settings)
         val track = playlist.track.copy(sourceId = mediaSourceId, mediaId = mediaMediaId)
         val replacement = playlist.items[playlist.index].buildUpon()
             .setUri(url)
             .setTag(BrowseMediaDetails(track, content?.takeIf { it.known }, track.source.playbackAccountRevision()))
             .build()
-        val restored = playlist.items.withIndex().filter { (index, item) ->
-            index == playlist.index || item.localConfiguration?.let { canReuseBrowseLink(it, playPreviews) } == true
-        }
+        val restored = reusableControllerItems(playlist, replacement)
         val index = restored.indexOfFirst { it.index == playlist.index }
-        player.setMediaItems(restored.map { if (it.index == playlist.index) replacement else it.value }, index, positionMs)
+        player.setMediaItems(restored.map { it.value }, index, positionMs)
+    }
+
+    private fun reusableControllerItems(playlist: ControllerPlaylist, replacement: MediaItem?): List<IndexedValue<MediaItem>> {
+        val playPreviews = TrialPlaybackSetting.read(settings)
+        return playlist.items.mapIndexedNotNull { index, item ->
+            val playable = if (index == playlist.index) replacement else item.takeIf {
+                it.localConfiguration?.let { config -> canReuseBrowseLink(config, playPreviews) } == true
+            }
+            playable?.let { IndexedValue(index, it) }
+        }
+    }
+
+    internal fun skipControllerTrial(track: TrackKey, beforeSkip: () -> Unit): Boolean {
+        if (TogetherSession.memberPlayback.value.generation != null) return false
+        val playlist = controllerPlaylist()?.takeIf { it.track == track } ?: return false
+        beforeSkip()
+        skipControllerTrial(playlist)
+        return true
+    }
+
+    private fun skipControllerTrial(playlist: ControllerPlaylist) {
+        resetPlaybackRecovery()
+        val items = reusableControllerItems(playlist, replacement = null)
+        val next = items.indexOfFirst { it.index > playlist.index }
+        if (next < 0) {
+            player.pause()
+            player.clearMediaItems()
+            return
+        }
+        player.setMediaItems(items.map { it.value }, next, 0L)
+        player.playWhenReady = true
+        player.prepare()
     }
 
     /**

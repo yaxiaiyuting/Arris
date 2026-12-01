@@ -854,7 +854,9 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 isPlaying.value = false
                 val reason = (entitlement as? PlaybackEntitlement.Trial)?.reason ?: EntitlementReason.UNKNOWN
                 emitTrialSkip(track.id, request.title, reason)
-                if (queue.canSkipUnplayable(request.roomGeneration) && autoSkipGuard.requestAutoSkip()) {
+                if (PlaybackService.instance?.controllerOwnsQueue != true &&
+                    queue.canSkipUnplayable(request.roomGeneration) && autoSkipGuard.requestAutoSkip()
+                ) {
                     queue.onUnplayable()
                 }
                 return@recoveryResolved
@@ -1423,6 +1425,18 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         _notice.value = noticeTracker.skipNotice(songId, songName, reason)
     }
 
+    private fun skipTrialForSelection(track: TrackKey, title: String, reason: EntitlementReason, roomGeneration: Long?) {
+        emitTrialSkip(track.id, title, reason)
+        if (roomGeneration == null &&
+            PlaybackService.instance?.skipControllerTrial(track, ::invalidatePlaybackIntent) == true
+        ) return
+        if (queue.canSkipUnplayable(roomGeneration) && autoSkipGuard.requestAutoSkip()) {
+            queue.onUnplayable()
+        } else {
+            stopForQualityFailure(track.id, "试听片段无法自动接续")
+        }
+    }
+
     /** 界面提示已展示：清掉当前提示，等待下一条。 */
     fun clearNotice() {
         _notice.value = null
@@ -1822,12 +1836,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             when (entitlement?.let(::actionFor)) {
                 EntitlementAction.SKIP_TRIAL -> {
                     val reason = (entitlement as PlaybackEntitlement.Trial).reason
-                    emitTrialSkip(songId, title, reason)
-                    if (queue.canSkipUnplayable(roomGeneration) && autoSkipGuard.requestAutoSkip()) {
-                        queue.onUnplayable()
-                    } else {
-                        stopForQualityFailure(songId, "试听片段无法自动接续")
-                    }
+                    skipTrialForSelection(track, title, reason, roomGeneration)
                     return
                 }
                 EntitlementAction.STOP -> {
@@ -1905,12 +1914,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     val entitlement = classifyEntitlement(track.source, result, selectedQuality, effectivePrivilege)
                     if (entitlement != null && actionFor(entitlement) == EntitlementAction.SKIP_TRIAL) {
                         val reason = (entitlement as PlaybackEntitlement.Trial).reason
-                        emitTrialSkip(songId, title, reason)
-                        if (queue.canSkipUnplayable(roomGeneration) && autoSkipGuard.requestAutoSkip()) {
-                            queue.onUnplayable()
-                        } else {
-                            stopForQualityFailure(songId, "试听片段无法自动接续")
-                        }
+                        skipTrialForSelection(track, title, reason, roomGeneration)
                         return@withContext
                     }
                     recovery.resolved()

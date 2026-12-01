@@ -663,7 +663,40 @@ class BackgroundQueueTest {
             }
         }
 
+    @Test
+    fun recoverySkipsADisallowedPreviewToTheNextControllerItem() {
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = TrialPlaybackSetting.read(settings)
+        val clip = "asset:///playback-regression-silence.wav?trial=controller"
+        val result = SongUrlResult(
+            clip, "standard", playbackItem = PlaybackItem(url = clip, code = 200, freeTrialInfo = FreeTrialInfo(0, 15)),
+        )
+        settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
+        try {
+            withFailedControllerPlaylist(result) { service, controller, tracks, requested ->
+                main {
+                    service.onStartCommand(PlaybackCommands.intent(app)
+                        .putExtra("action", "pause_failed")
+                        .putExtra("playRevision", playRequestGeneration.current), 0, 0)
+                }
+                assertEquals(tracks[1], requested.poll(23, TimeUnit.SECONDS))
+                awaitPlaying(tracks[2])
+                main {
+                    assertEquals(listOf("song:${tracks[0]}", "song:${tracks[2]}"),
+                        List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId })
+                    assertFalse(app.playback.currentIsTrial.value)
+                    assertTrue(service.player.currentPosition < 4_000L)
+                    controller.seekToPreviousMediaItem()
+                }
+                awaitPlaying(tracks[0])
+            }
+        } finally {
+            settings.edit().putBoolean(TrialPlaybackSetting.KEY, previous).apply()
+        }
+    }
+
     private fun withFailedControllerPlaylist(
+        recovered: SongUrlResult? = null,
         check: (PlaybackService, MediaController, List<Long>, LinkedBlockingQueue<Long>) -> Unit,
     ) {
         val active = prepareTracks(gapless = false).first()
@@ -696,6 +729,7 @@ class BackgroundQueueTest {
                                     return SongUrlResult(missing, level)
                                 }
                                 requested.add(song.id)
+                                if (recovered != null) return recovered
                             }
                             return SongUrlResult(silence, level)
                         }
