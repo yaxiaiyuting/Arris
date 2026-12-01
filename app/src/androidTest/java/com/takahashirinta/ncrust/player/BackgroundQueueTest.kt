@@ -31,6 +31,7 @@ import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.cache.OfflineLibrary
 import com.takahashirinta.ncrust.cache.OfflineUrlStore
 import com.takahashirinta.ncrust.listen.TogetherSession
+import com.takahashirinta.ncrust.local.LocalPlaylistRepository
 import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.source.MusicSource
@@ -416,6 +417,69 @@ class BackgroundQueueTest {
                     app.playback.stopService()
                 }
             }
+        }
+    }
+
+    @Test
+    fun mediaSessionKeepsRecoveredQqPayloadForTheAppAndSavedState() {
+        val active = prepareTracks(gapless = false).first()
+        val songMid = "local-browse-song-mid"
+        val fileMid = "local-browse-file-mid"
+        val song = active.copy(
+            id = SourceIds.qqId(961_034L, songMid), name = "QQ 车机测试",
+            source = MusicSource.QQMUSIC.key, sourceId = songMid, mediaId = fileMid,
+        )
+        val uri = "asset:///playback-regression-silence.wav"
+        val item = MediaItem.Builder().setMediaId(requireNotNull(SourceIds.mediaId(MusicSource.QQMUSIC, song.id))).build()
+        val playlist = requireNotNull(LocalPlaylistRepository.createLocalOnly(app, "车机载荷夹具"))
+        val requests = LinkedBlockingQueue<TrackKey>()
+        try {
+            requireNotNull(LocalPlaylistRepository.addTrack(app, playlist.key, song))
+            launchQueue(listOf(active)).use {
+                awaitPlaying(active.id)
+                val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.QQMUSIC)) }
+                val controllerFuture = onMain {
+                    val session = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                    MediaController.Builder(app, session).buildAsync()
+                }
+                try {
+                    val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                    main {
+                        val player = requireNotNull(PlaybackService.instance).player
+                        player.setMediaItem(item.buildUpon().setUri(uri).build())
+                        player.prepare()
+                    }
+                    awaitPlaying(song.id)
+                    main {
+                        assertEquals(null, app.playback.currentTrackKey?.sourceId)
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                requests.add(TrackKey.ofSong(song))
+                                return SongUrlResult(uri, "standard")
+                            }
+                        })
+                        controller.setMediaItem(item)
+                        controller.prepare()
+                    }
+                    val request = requireNotNull(requests.poll(5, TimeUnit.SECONDS))
+                    assertEquals(songMid, request.sourceId)
+                    assertEquals(fileMid, request.mediaId)
+                    await("The route recovered by media browsing reaches the current song") {
+                        app.playback.currentTrackKey?.sourceId == songMid &&
+                            app.playback.currentTrackKey?.mediaId == fileMid
+                    }
+                    assertEquals(songMid, PlaybackStateManager.getSourceId(app))
+                    assertEquals(fileMid, PlaybackStateManager.getMediaId(app))
+                } finally {
+                    main {
+                        MediaController.releaseFuture(controllerFuture)
+                        SourceRouter.register(original)
+                        app.playback.stopService()
+                    }
+                }
+            }
+        } finally {
+            assertTrue(LocalPlaylistRepository.deletePlaylist(app, playlist.key))
         }
     }
 

@@ -913,8 +913,13 @@ class PlaybackService : MediaLibraryService() {
                     // QQ 的 songmid / media_mid 抹成 null —— 那是取链/取词的路由载荷。
                     val sameAsConfigured = itemSongId != null && itemSongId > 0L &&
                         itemSongId == mediaSongId && itemSource?.key == mediaSourceKey
-                    val payloadSourceId = if (sameAsConfigured) mediaSourceId else null
-                    val payloadMediaId = if (sameAsConfigured) mediaMediaId else null
+                    val resolvedTrack = (mediaItem.localConfiguration?.tag as? BrowseMediaDetails)?.track
+                        ?.takeIf { it == itemIdentity && (it.sourceId != null || it.mediaId != null) }
+                    val payloadSourceId = if (resolvedTrack != null) resolvedTrack.sourceId
+                        else mediaSourceId.takeIf { sameAsConfigured }
+                    val payloadMediaId = if (resolvedTrack != null) resolvedTrack.mediaId
+                        else mediaMediaId.takeIf { sameAsConfigured }
+                    val payloadChanged = payloadSourceId != mediaSourceId || payloadMediaId != mediaMediaId
                     if (itemSource != null && itemSongId != null && itemSongId > 0L) {
                         mediaSourceKey = itemSource.key
                         mediaSourceId = payloadSourceId
@@ -932,7 +937,7 @@ class PlaybackService : MediaLibraryService() {
                             loadArtwork(itemArtwork)
                         }
                     }
-                    if (!sameAsConfigured && itemSource != null && itemSongId != null && itemSongId > 0L) {
+                    if ((!sameAsConfigured || payloadChanged) && itemSource != null && itemSongId != null && itemSongId > 0L) {
                         canRestoreCurrentItem = TogetherSession.memberPlayback.value.generation == null
                         persistPlaybackState(player.playWhenReady)
                     }
@@ -1431,7 +1436,8 @@ class PlaybackService : MediaLibraryService() {
         return songs.mediaBrowsePage(page, pageSize).map(::songItem)
     }
 
-    private data class BrowseResolution(val source: MusicSource, val link: SongUrlResult)
+    private data class BrowseResolution(val track: TrackKey, val link: SongUrlResult)
+    private data class BrowseMediaDetails(val track: TrackKey, val content: OfflineContent?)
 
     internal suspend fun resolveBrowseMediaItems(mediaItems: List<MediaItem>): List<IndexedValue<MediaItem>> {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
@@ -1452,13 +1458,14 @@ class PlaybackService : MediaLibraryService() {
                 if (!playPreviews && configured.offlineContent()?.kind == OfflineContent.TRIAL) return@mapIndexedNotNull null
                 return@mapIndexedNotNull IndexedValue(index, item)
             }
-            val resolution = resolved[index]
-            if (resolution == null || resolution.source.playbackAccountRevision() != accounts[resolution.source]) {
+            val resolution = resolved[index] ?: return@mapIndexedNotNull null
+            val source = resolution.track.source
+            if (source.playbackAccountRevision() != accounts[source]) {
                 return@mapIndexedNotNull null
             }
             val content = resolution.link.offlineContent()
             if (!playPreviews && content.kind == OfflineContent.TRIAL) return@mapIndexedNotNull null
-            runCatching { applyBrowseResolution(item, resolution.link, content) }.getOrNull()?.let {
+            runCatching { applyBrowseResolution(item, resolution, content) }.getOrNull()?.let {
                 IndexedValue(index, it)
             }
         }
@@ -1475,15 +1482,15 @@ class PlaybackService : MediaLibraryService() {
             ?: songRefOf(source, songId)
         if (source.playbackAccountRevision() != account) return null
         val link = SourceRouter.resolveUrl(ref, currentQualityLevel()) ?: return null
-        return BrowseResolution(source, link)
+        return BrowseResolution(TrackKey.ofSong(ref), link)
     }
 
-    private fun applyBrowseResolution(item: MediaItem, link: SongUrlResult, content: OfflineContent): MediaItem {
-        val result = OfflineUrlStore.rememberResult(this, link)
-        // The content proof follows the actual item, including URLs without an offline key.
+    private fun applyBrowseResolution(item: MediaItem, resolution: BrowseResolution, content: OfflineContent): MediaItem {
+        val result = OfflineUrlStore.rememberResult(this, resolution.link)
+        // The source payload and file evidence follow the actual item, including unkeyed URLs.
         return item.buildUpon()
             .setUri(result.url)
-            .setTag(content.takeIf { it.known })
+            .setTag(BrowseMediaDetails(resolution.track, content.takeIf { it.known }))
             .build()
     }
 
@@ -1572,7 +1579,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun MediaItem.LocalConfiguration.offlineContent(): OfflineContent? =
-        (tag as? OfflineContent) ?: OfflineUrlStore.contentForUrl(this@PlaybackService, uri.toString())
+        (tag as? BrowseMediaDetails)?.content ?: OfflineUrlStore.contentForUrl(this@PlaybackService, uri.toString())
 
     fun currentOfflineContent(): OfflineContent? = player.currentMediaItem?.localConfiguration?.offlineContent()
 

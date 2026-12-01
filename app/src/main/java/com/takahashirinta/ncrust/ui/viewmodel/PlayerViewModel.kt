@@ -927,7 +927,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             // 服务端上报的是**真正起播那一项**的身份/元数据；只有 AUTO 且没有身份时
             // 才退回本地预载槽位（老形状/无 id 项的兼容路径）。
             val prepared = preparedPreload
-            val nextTrack = transitionedTrack ?: if (auto) prepared?.request?.track else null
+            val incomingTrack = transitionedTrack ?: if (auto) prepared?.request?.track else null
+            val previousTrack = currentTrack
+            val nextTrack = if (incomingTrack != null && incomingTrack == previousTrack &&
+                incomingTrack.sourceId == null && incomingTrack.mediaId == null
+            ) previousTrack else incomingTrack
             val nextTitle = transitionedTitle.takeIf { it.isNotBlank() }
                 ?: if (auto) prepared?.title.orEmpty() else ""
             val nextArtist = transitionedArtist.takeIf { it.isNotBlank() }
@@ -944,16 +948,15 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 // 这条常规路径（以及慢网重复点同一首）根本不会刷新实际在播身份，
                 // 统计继续记在上一首头上。现在任何一次真实过渡都落定身份。
                 val changed = settlePlayingIdentity(nextTrack)
+                val payloadChanged = nextTrack.sourceId != previousTrack?.sourceId ||
+                    nextTrack.mediaId != previousTrack?.mediaId
+                if (changed || payloadChanged) currentTrack = nextTrack
                 if (changed) {
                     playbackRetries.cancel()
                     urlRetryGate.onNewSong(nextTrack.tag)
                     lastGoodLevel = ""
                     if (auto) lastPlayOrigin = PlayOrigin.AUTO_NEXT
                     resetLyricsForNewSong()
-                    // ① 身份必须在任何取词动作**之前**落到 currentTrack。
-                    currentTrack = nextTrack
-                    // ② 音频确实切到这一项了：这才是统计该用的身份。
-                    //    这一行现在由 settlePlayingIdentity 无条件写入（J07）。
                     currentSongId.value = nextTrack.id
                     currentSongName.value = nextTitle.ifBlank { currentSongName.value.orEmpty() }
                     currentSongArtist.value = nextArtist.ifBlank { currentSongArtist.value.orEmpty() }
@@ -964,23 +967,24 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                         lastRequestedLevel = usedPreload.request.level
                         applyQualityVerdict(lastRequestedLevel, usedPreload.result)
                     }
-                    // 作废上一首的在途歌词请求。
-                    lyricCoordinator.onTrackChanged(nextTrack)
                     Log.i(
                         TAG_TRACK,
                         "transition(auto=$auto) -> currentTrack=$nextTrack",
                     )
-                    viewModelScope.launch { fetchLyrics(nextTrack) }
                 } else {
-                    // 同一首歌的重播/seek：只刷新元数据，不重取歌词、不清进度。
+                    // 同一首歌的重播或拖动保留进度。
                     if (nextTitle.isNotBlank()) currentSongName.value = nextTitle
                     if (nextArtist.isNotBlank()) currentSongArtist.value = nextArtist
                     if (nextArtwork.isNotBlank()) currentSongArtwork.value = nextArtwork
                 }
+                if (changed || payloadChanged) {
+                    lyricCoordinator.onTrackChanged(nextTrack)
+                    viewModelScope.launch { fetchLyrics(nextTrack) }
+                }
                 // A controller may swap the full and preview files without changing the track ID.
                 val content = PlaybackService.instance?.currentOfflineContent()
                 if (changed || content != null) restoreTrialState(nextTrack.id, content)
-                if (auto || changed) {
+                if (auto || changed || payloadChanged) {
                     val livePlayer = PlaybackService.instance?.player
                     val start = livePlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
                     latestRetryRequest = RetryRequest(
@@ -2632,7 +2636,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     /** 加载当前曲目的歌词，每个挂起步骤后由请求代次校验发布归属。 */
     private suspend fun fetchLyrics(track: TrackKey) {
         // 迟到的旧辅助任务不得重新领号，把协调器的当前曲目切回旧歌。
-        if (track != currentTrack) return
+        val current = currentTrack ?: return
+        if (track != current || track.sourceId != current.sourceId || track.mediaId != current.mediaId) return
         // 先确认同曲请求仍有效，再决定是否领取新代次。
         activeLoad?.let { if (it.track == track && lyricCoordinator.isCurrent(it)) return }
         val load = lyricCoordinator.begin(track)
