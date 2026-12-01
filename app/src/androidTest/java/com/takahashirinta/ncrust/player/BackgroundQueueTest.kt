@@ -686,6 +686,59 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun addingToASingleControllerSelectionEstablishesItsOwnPlaylist() {
+        val appTracks = prepareTracks(gapless = true)
+        val first = appTracks.first().id
+        val added = 961_082L
+        val uri = "asset:///playback-regression-silence.wav"
+        launchQueue(appTracks).use {
+            awaitPlaying(first)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val controllerFuture = onMain {
+                val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                MediaController.Builder(app, token).buildAsync()
+            }
+            try {
+                val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrl(song: SongItem, level: String) = SongUrlResult(uri, level)
+                    })
+                    controller.setMediaItem(MediaItem.Builder().setMediaId("song:$first").build())
+                    controller.prepare()
+                }
+                await("The controller plays its single selection") {
+                    service.player.isPlaying && service.player.currentMediaItem?.localConfiguration?.uri.toString() == uri
+                }
+                main { app.playback.queue.preloadCurrentSuccessor() }
+                await("The app holds a preload while the controller has only selected one track") {
+                    service.player.mediaItemCount == 2 && service.player.getMediaItemAt(1).mediaId == "song:${appTracks[1].id}"
+                }
+                main { controller.addMediaItem(MediaItem.Builder().setMediaId("song:$added").build()) }
+                await("The controller append reaches the player") {
+                    (0 until service.player.mediaItemCount).any { service.player.getMediaItemAt(it).mediaId == "song:$added" }
+                }
+                main {
+                    app.playback.invalidatePreload()
+                    assertEquals(listOf("song:$first", "song:$added"),
+                        List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId })
+                    controller.seekToNextMediaItem()
+                }
+                awaitPlaying(added)
+                main { controller.seekToPreviousMediaItem() }
+                awaitPlaying(first)
+            } finally {
+                main {
+                    MediaController.releaseFuture(controllerFuture)
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun returningToAnEarlierControllerItemRestoresItsCatalogMetadata() {
         val active = prepareTracks(gapless = false).first()
         val ids = listOf(961_048L, 961_049L)
