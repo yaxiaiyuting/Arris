@@ -154,7 +154,11 @@ class PlaybackService : MediaLibraryService() {
             updatePlaybackState()
         }
         if ((key == TrialPlaybackSetting.KEY || key == null) && !TrialPlaybackSetting.read(prefs)) {
-            removeControllerItems { it.localConfiguration?.offlineContent()?.kind == OfflineContent.TRIAL }
+            if (controllerOwnsQueue) {
+                removeControllerItems { it.localConfiguration?.offlineContent()?.kind == OfflineContent.TRIAL }
+            } else if (removeQueuedItems { it.localConfiguration?.tag === PreviewPreload }) {
+                clearPendingNext()
+            }
         }
     }
     private val visualizationVolume by lazy { PlaybackVisualVolume(this) }
@@ -1275,12 +1279,21 @@ class PlaybackService : MediaLibraryService() {
         if (player.preloadConfiguration != config) player.preloadConfiguration = config
     }
 
+    private object PreviewPreload
+
+    internal fun hasPreload(track: TrackKey, url: String): Boolean = PreloadSlot.transitionMatches(
+        pendingNextSource, pendingNextSongId, pendingNextUrl, track.source, track.id, url,
+    )
+
     internal fun enqueuePreload(intent: Intent) {
         if (controllerOwnsQueue) return
         if (!TogetherSession.memberPlayback.value.allowsPreload(intent.playbackRoom())) return
         val owner = com.takahashirinta.ncrust.source.TrackKey.fromMediaId(intent.getStringExtra("preloadOwner"))
         if (!admitPreload(preloadGeneration.accepts(intent.getLongExtra("preloadRevision", -1L)), owner, playingTrackKey())) return
         val nextUrl = intent.getStringExtra("url") ?: return
+        val preview = if (intent.hasExtra("preloadPreview")) intent.getBooleanExtra("preloadPreview", false)
+            else OfflineUrlStore.contentForUrl(this, nextUrl)?.kind == OfflineContent.TRIAL
+        if (preview && !TrialPlaybackSetting.read(settings)) return
         val nextSongId = intent.getLongExtra("songId", -1L)
         // v1.5.2 串台修复：同一首下一曲会被预载两次（切歌瞬间 + 进入最后 60s 窗口），
         // 旧实现无条件 addMediaItem，播放列表累积成 [当前, 下一首, 下一首']；
@@ -1317,7 +1330,7 @@ class PlaybackService : MediaLibraryService() {
         // 不再出现"新歌标题 + 上一首封面"的过渡窗口
         pendingNextArtwork?.takeIf { it.isNotBlank() }?.let(::prepareNextArtwork)
             ?: discardPreparedArtwork()
-        player.addMediaItem(buildPreloadMediaItem(nextUrl, nextSongId))
+        player.addMediaItem(buildPreloadMediaItem(nextUrl, nextSongId, preview))
         Log.d(
             "PlaybackService",
             "Queued next: $pendingNextTitle songId=$nextSongId count=" + player.mediaItemCount
@@ -2063,13 +2076,14 @@ class PlaybackService : MediaLibraryService() {
      * 让元数据跟 item 走，UI 与音频就永远同源；mediaId=song:<id> 则让
      * onMediaItemTransition 能回答「这次起播的到底是哪一首」（见 PreloadSlot）。
      */
-    private fun buildPreloadMediaItem(url: String, songId: Long): androidx.media3.common.MediaItem {
-        val builder = androidx.media3.common.MediaItem.Builder()
+    private fun buildPreloadMediaItem(url: String, songId: Long, preview: Boolean): MediaItem {
+        val builder = MediaItem.Builder()
             .setUri(url)
             // v2.1.5：mediaId 带音源（`song:123` / `song:qqmusic:456`）。
             // 这样 onMediaItemTransition 能**只凭 item 自己**回答「起播的是哪首歌」，
             // 不必信任 last-write-wins 的旁路变量 —— 跨源接续的串台就断在这里。
             .setMediaId(PreloadSlot.mediaIdFor(pendingNextSource, songId, url))
+        if (preview) builder.setTag(PreviewPreload)
         val title = pendingNextTitle
         val artist = pendingNextArtist
         val artwork = pendingNextArtwork
@@ -2102,9 +2116,13 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** Keep the current item and remove contiguous groups from the end so indices stay valid. */
     private fun removeControllerItems(remove: (MediaItem) -> Boolean) {
-        if (!controllerOwnsQueue || player.currentMediaItem == null) return
+        if (controllerOwnsQueue && removeQueuedItems(remove)) persistPlaybackState(player.playWhenReady)
+    }
+
+    /** Keep the current item and remove contiguous groups from the end so indices stay valid. */
+    private fun removeQueuedItems(remove: (MediaItem) -> Boolean): Boolean {
+        if (player.currentMediaItem == null) return false
         val current = player.currentMediaItemIndex
         var end = -1
         var removed = false
@@ -2121,7 +2139,7 @@ class PlaybackService : MediaLibraryService() {
             player.removeMediaItems(0, end)
             removed = true
         }
-        if (removed) persistPlaybackState(player.playWhenReady)
+        return removed
     }
 
     private fun removePendingItems() {

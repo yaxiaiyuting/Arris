@@ -824,6 +824,48 @@ class BackgroundQueueTest {
         }
     }
 
+    @Test
+    fun disablingPreviewsWithdrawsTheAppPreloadBeforeGaplessTransition() {
+        val tracks = prepareTracks(gapless = true)
+        val current = tracks[0]
+        val successor = tracks[2]
+        val preview = SongItem(id = 961_070L, name = "试听预载夹具", artists = null, album = null, duration = 24_000L)
+        assertTrue(OfflineAudioCache.removeSong(app, preview.id))
+        cacheSilence(preview.id, OfflineContent(OfflineContent.TRIAL, 0, 15))
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = TrialPlaybackSetting.read(settings)
+        settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
+        val scenario = launchQueue(listOf(current, preview, successor))
+        try {
+            awaitPlaying(current.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            fun previewIsQueued() = service.player.mediaItemCount == 2 &&
+                service.player.getMediaItemAt(1).mediaId == "song:${preview.id}"
+            await("The offline preview is prepared for gapless playback") { previewIsQueued() }
+
+            main { settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply() }
+            await("Turning off previews withdraws the app preload", timeoutMs = 4_000L) {
+                service.player.mediaItemCount == 1 && service.playingTrackKey()?.id == current.id && service.player.isPlaying
+            }
+            main {
+                settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
+                app.playback.queue.preloadCurrentSuccessor()
+            }
+            await("Turning previews back on allows a new preload") { previewIsQueued() }
+
+            main { settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply() }
+            finishCurrentTrack()
+            awaitPlaying(successor.id)
+            main { assertEquals(2, app.playback.queue.index) }
+        } finally {
+            main {
+                settings.edit().putBoolean(TrialPlaybackSetting.KEY, previous).apply()
+                app.playback.stopService()
+            }
+            scenario.close()
+        }
+    }
+
     private fun withFailedControllerPlaylist(
         recovered: SongUrlResult? = null,
         check: (PlaybackService, MediaController, List<Long>, LinkedBlockingQueue<Long>) -> Unit,
@@ -1650,16 +1692,13 @@ class BackgroundQueueTest {
         assertEquals(Lifecycle.State.DESTROYED, scenario.state)
     }
 
-    private fun cacheSilence(songId: Long) {
+    private fun cacheSilence(songId: Long, content: OfflineContent = OfflineContent(OfflineContent.FULL)) {
         val silence = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
-        val key = OfflineKeys.key(songId, "higher")
+        val url = OfflineKeys.withContentKey("https://offline.invalid/$songId.wav", songId, "higher", content)
+        val key = requireNotNull(OfflineKeys.keyOf(url))
         val cache = OfflineAudioCache.get(app)
         cache.removeResource(key)
-        val url = OfflineKeys.withKey("https://offline.invalid/$songId.wav", songId, "higher")
-        OfflineUrlStore.rememberResult(app, SongUrlResult(
-            url, "higher", 0L, "wav", null,
-            cachedContent = OfflineContent(OfflineContent.FULL),
-        ))
+        OfflineUrlStore.rememberResult(app, SongUrlResult(url, "higher", 0L, "wav", null, cachedContent = content))
         writeCacheSpan(key, 0L, silence)
         cache.applyContentMetadataMutations(key, ContentMetadataMutations().also {
             ContentMetadataMutations.setContentLength(it, silence.size.toLong())

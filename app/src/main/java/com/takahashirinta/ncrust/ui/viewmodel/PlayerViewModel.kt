@@ -2415,10 +2415,10 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         val untilTransition = (duration.value - currentPosition.value).coerceIn(0L, PRELOAD_THRESHOLD_MS)
         val cached = freshPreload(nextTrack, quality, throughMs = untilTransition)
         val attached = preparedPreload
-        if (attached?.request == request && cached != null) return
+        val service = PlaybackService.instance
+        if (attached?.request == request && cached != null && service?.hasPreload(nextTrack, cached.url) == true) return
         if (attached != null) invalidatePreload()
 
-        val service = PlaybackService.instance
         if (service?.playingTrackKey() == owner && artworkUrl.isNotBlank()) service.prepareNextArtwork(artworkUrl)
 
         val effectivePrivilege = privilege ?: privilegeBySongId[songId]
@@ -2486,6 +2486,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     putExtra("action", "preload_next")
                     putExtra("preloadRevision", queueRevision)
                     putExtra("preloadOwner", com.takahashirinta.ncrust.source.SourceIds.mediaId(owner.source, owner.id))
+                    putExtra("preloadPreview", entitlement is PlaybackEntitlement.Trial)
                     putExtra("url", result.url)
                     putExtra("title", title)
                     putExtra("artist", artist)
