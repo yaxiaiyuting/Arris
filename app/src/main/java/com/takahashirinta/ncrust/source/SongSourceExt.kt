@@ -11,9 +11,19 @@
 package com.takahashirinta.ncrust.source
 
 import android.content.Context
+import com.takahashirinta.ncrust.auth.CookieManager
+import com.takahashirinta.ncrust.bili.BiliAuthStore
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.local.LocalPlaylistStore
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.qq.QqAuthStore
+
+/** Revision of the source credentials used for a playback request. */
+internal fun MusicSource.playbackAccountRevision(): Long = when (this) {
+    MusicSource.NETEASE -> CookieManager.snapshot().loginGeneration
+    MusicSource.QQMUSIC -> QqAuthStore.currentAuthRevision()
+    MusicSource.BILIBILI -> BiliAuthStore.currentGeneration()
+}
 
 /**
  * 该曲所属音源。null / 未知值 ⇒ [MusicSource.NETEASE]（v2.1.0 之前的数据）。

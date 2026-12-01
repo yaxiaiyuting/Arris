@@ -35,6 +35,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -152,6 +153,53 @@ class BackgroundQueueTest {
             } finally {
                 main {
                     MediaController.releaseFuture(controllerFuture)
+                    SourceRouter.register(originalSource)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun recoveryDiscardsTheLinkReturnedAfterTheSourceLoginChanges() {
+        val song = prepareTracks(gapless = false).first()
+        val attempts = LinkedBlockingQueue<Int>()
+        val firstResult = CompletableDeferred<SongUrlResult>()
+        val staleUrl = OfflineKeys.withKey("asset:///playback-regression-silence.wav", song.id, "standard")
+        val currentUrl = "asset:///playback-regression-silence.wav"
+        launchQueue(listOf(song)).use {
+            awaitPlaying(song.id)
+            val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by originalSource {
+                        private var requestCount = 0
+
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            val attempt = ++requestCount
+                            attempts.add(attempt)
+                            return if (attempt == 1) firstResult.await() else SongUrlResult(currentUrl, level)
+                        }
+                    })
+                    requireNotNull(PlaybackService.instance).onStartCommand(PlaybackCommands.intent(app)
+                        .putExtra("action", "pause_failed")
+                        .putExtra("playRevision", playRequestGeneration.current), 0, 0)
+                }
+                assertEquals(1, attempts.poll(25, TimeUnit.SECONDS))
+                main {
+                    CookieManager.advanceGeneration(app)
+                    firstResult.complete(SongUrlResult(staleUrl, "standard"))
+                }
+                assertEquals("The new login must get its own recovery attempt", 2, attempts.poll(8, TimeUnit.SECONDS))
+                await("Only the current login supplied the resumed media item") {
+                    PlaybackService.instance?.let { service ->
+                        service.player.isPlaying && service.playingTrackKey()?.id == song.id &&
+                            service.player.currentMediaItem?.localConfiguration?.uri?.toString() == currentUrl
+                    } == true
+                }
+                assertEquals(null, OfflineUrlStore.contentForUrl(app, staleUrl))
+            } finally {
+                main {
                     SourceRouter.register(originalSource)
                     app.playback.stopService()
                 }

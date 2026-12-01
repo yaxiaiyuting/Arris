@@ -97,6 +97,7 @@ import com.takahashirinta.ncrust.source.SourceRouter
 import com.takahashirinta.ncrust.source.TrackKey
 import com.takahashirinta.ncrust.source.isResolvable
 import com.takahashirinta.ncrust.source.musicSource
+import com.takahashirinta.ncrust.source.playbackAccountRevision
 import com.takahashirinta.ncrust.source.recoverPayload
 import com.takahashirinta.ncrust.source.songRefOf
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
@@ -1415,10 +1416,12 @@ class PlaybackService : MediaLibraryService() {
         if (item.localConfiguration != null) return item
         val parsed = SourceIds.parseMediaId(item.mediaId) ?: return item
         val (source, songId) = parsed
+        val account = source.playbackAccountRevision()
         // 浏览项只有身份，补全 QQ 取链需要的 songmid 和 media_mid。
         val ref = withContext(Dispatchers.IO) { recoverPayload(applicationContext, source, songId) }
             ?: songRefOf(source, songId)
         val resolved = SourceRouter.resolveUrl(ref, currentQualityLevel()) ?: return item
+        if (source.playbackAccountRevision() != account) return item
         val result = OfflineUrlStore.rememberResult(this, resolved)
         // 试听片段：通知 ViewModel 落「当前是试听」标记，避免车机路径把 45 秒片段
         // 当完整播放上报（startplay / 80% / 自然结束三道门共用 currentIsTrial）。
@@ -1571,6 +1574,7 @@ class PlaybackService : MediaLibraryService() {
         if (!song.isResolvable) return
         val revision = playRequestGeneration.current
         val room = TogetherSession.memberPlayback.value.generation
+        val account = track.source.playbackAccountRevision()
         val attempt = playbackRecovery.beginAttempt(nowMs)
         Log.w(
             "PlaybackService",
@@ -1592,6 +1596,11 @@ class PlaybackService : MediaLibraryService() {
                 !canRecoverPlayback(SystemClock.elapsedRealtime()) || recoveryTrack() != track
             ) {
                 Log.i("PlaybackService", "Resurrect abandoned track=${track.tag}")
+                return@launch
+            }
+            if (track.source.playbackAccountRevision() != account) {
+                playbackRecovery.resetBackoff()
+                Log.i("PlaybackService", "Resurrect abandoned after account change track=${track.tag}")
                 return@launch
             }
             val url = result?.url
