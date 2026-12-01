@@ -1442,8 +1442,14 @@ class PlaybackService : MediaLibraryService() {
             mediaSession: M3MediaSession,
             controller: M3MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>
-        ): ListenableFuture<MutableList<MediaItem>> = resolveBrowseRequest(mediaItems) { resolved ->
-            resolved.mapTo(ArrayList(resolved.size)) { it.value }
+        ): ListenableFuture<MutableList<MediaItem>> {
+            val selection = browseSelectionRevision
+            val playback = playRequestGeneration.current
+            return resolveBrowseRequest(mediaItems, ownsRequest = {
+                selection == browseSelectionRevision && playRequestGeneration.isCurrent(playback)
+            }) { resolved ->
+                resolved.mapTo(ArrayList(resolved.size)) { it.value }
+            }
         }
 
         override fun onSetMediaItems(
@@ -1495,7 +1501,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun <T : Any> resolveBrowseRequest(
         mediaItems: List<MediaItem>,
-        ownsRequest: () -> Boolean = { true },
+        ownsRequest: () -> Boolean,
         reply: (List<IndexedValue<MediaItem>>) -> T?,
     ): ListenableFuture<T> {
         val future = SettableFuture.create<T>()

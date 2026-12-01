@@ -14,6 +14,7 @@ import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.NcrustApplication
 import com.takahashirinta.ncrust.account.PlaybackItem
 import com.takahashirinta.ncrust.auth.CookieManager
+import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.cache.OfflineUrlStore
 import com.takahashirinta.ncrust.network.NetworkAvailability
@@ -27,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -91,12 +93,16 @@ class ForegroundPlaybackOwnershipTest {
         val oldCar = 961_039L
         val phone = 961_040L
         val added = 961_041L
+        val staleAppend = 961_062L
+        val nextPhone = 961_063L
+        assertTrue(OfflineAudioCache.removeSong(app, staleAppend))
         fun link(id: Long) = OfflineKeys.withKey(asset, id, "standard")
         fun browse(id: Long) = MediaItem.Builder().setMediaId("song:$id").build()
         val started = LinkedBlockingQueue<Long>()
         val oldAppFinished = LinkedBlockingQueue<Unit>()
         val releaseOldApp = CompletableDeferred<Unit>()
         val releaseOldCar = CompletableDeferred<Unit>()
+        val releaseAppend = CompletableDeferred<Unit>()
         val original = requireNotNull(SourceRouter.provider(MusicSource.NETEASE))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var controllerFuture: ListenableFuture<MediaController>
@@ -124,6 +130,10 @@ class ForegroundPlaybackOwnershipTest {
                             if (song.id == oldCar) {
                                 started.add(oldCar)
                                 releaseOldCar.await()
+                            }
+                            if (song.id == staleAppend) {
+                                started.add(staleAppend)
+                                releaseAppend.await()
                             }
                             return resolved(link(song.id), "standard").result
                         }
@@ -157,9 +167,24 @@ class ForegroundPlaybackOwnershipTest {
                         player.getMediaItemAt(1).mediaId == "song:$added"
                 }
                 assertNull(OfflineUrlStore.contentForUrl(app, link(oldCar)))
+
+                scenario.onActivity { controller.addMediaItem(browse(staleAppend)) }
+                assertEquals(staleAppend, started.poll(5, TimeUnit.SECONDS))
+                scenario.onActivity { app.playback.playSong(nextPhone, title = "追加期间的新点播") }
+                awaitPlayback(scenario, "The app starts a different queue during the append") {
+                    playingTrackKey()?.id == nextPhone && player.isPlaying
+                }
+                releaseAppend.complete(Unit)
+                scenario.onActivity { controller.addMediaItem(browse(added)) }
+                awaitPlayback(scenario, "An append from the old queue cannot attach to the new one") {
+                    playingTrackKey()?.id == nextPhone && player.mediaItemCount == 2 &&
+                        player.getMediaItemAt(1).mediaId == "song:$added"
+                }
+                assertNull(OfflineUrlStore.contentForUrl(app, link(staleAppend)))
             } finally {
                 releaseOldApp.cancel()
                 releaseOldCar.cancel()
+                releaseAppend.cancel()
                 scenario.onActivity {
                     MediaController.releaseFuture(controllerFuture)
                     SourceRouter.register(original)
