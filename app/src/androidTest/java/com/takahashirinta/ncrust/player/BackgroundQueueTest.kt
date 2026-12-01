@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.session.MediaController
@@ -38,7 +39,12 @@ import java.net.ServerSocket
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -235,6 +241,54 @@ class BackgroundQueueTest {
                     } == true
                 }
                 assertEquals(null, OfflineUrlStore.contentForUrl(app, staleUrl))
+            } finally {
+                main {
+                    SourceRouter.register(originalSource)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun browseBatchDiscardsEarlierLinksWhenTheSourceLoginChanges() = runBlocking {
+        val active = prepareTracks(gapless = false).first()
+        val browseIds = listOf(961_026L, 961_027L)
+        val items = browseIds.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val secondStarted = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        val firstUrl = OfflineKeys.withKey("asset:///playback-regression-silence.wav", browseIds[0], "standard")
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            try {
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by originalSource {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            if (song.id == browseIds[1]) {
+                                secondStarted.complete(Unit)
+                                releaseSecond.await()
+                            }
+                            val url = OfflineKeys.withKey("asset:///playback-regression-silence.wav", song.id, "standard")
+                            return SongUrlResult(url, "standard")
+                        }
+                    })
+                }
+                val resolved = async(Dispatchers.Main) { service.resolveBrowseMediaItems(items) }
+                try {
+                    withTimeout(5_000L) { secondStarted.await() }
+                    main { CookieManager.advanceGeneration(app) }
+                    releaseSecond.complete(Unit)
+                    val finished = withTimeout(5_000L) { resolved.await() }
+                    assertTrue(finished.all { it.localConfiguration == null })
+                    assertEquals(null, OfflineUrlStore.contentForUrl(app, firstUrl))
+                    val fresh = withContext(Dispatchers.Main) { service.resolveBrowseMediaItems(items) }
+                    assertTrue(fresh.all { it.localConfiguration != null })
+                    assertEquals(firstUrl, fresh.first().localConfiguration?.uri.toString())
+                } finally {
+                    releaseSecond.complete(Unit)
+                }
             } finally {
                 main {
                     SourceRouter.register(originalSource)

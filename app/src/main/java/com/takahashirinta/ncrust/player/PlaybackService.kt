@@ -1357,12 +1357,10 @@ class PlaybackService : MediaLibraryService() {
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> {
             val future = SettableFuture.create<MutableList<MediaItem>>()
-            scope.launch {
-                val resolved = mediaItems.mapTo(ArrayList(mediaItems.size)) {
-                    runCatching { resolveMediaItem(it) }.getOrDefault(it)
-                }
-                future.set(resolved)
+            val request = scope.launch {
+                future.set(resolveBrowseMediaItems(mediaItems))
             }
+            request.invokeOnCompletion { failure -> if (failure != null) future.setException(failure) }
             return future
         }
     }
@@ -1414,18 +1412,47 @@ class PlaybackService : MediaLibraryService() {
         return songs.mediaBrowsePage(page, pageSize).map(::songItem)
     }
 
+    private data class BrowseResolution(val source: MusicSource, val songId: Long, val link: SongUrlResult)
+
+    internal suspend fun resolveBrowseMediaItems(mediaItems: List<MediaItem>): MutableList<MediaItem> {
+        val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
+        val resolved = mediaItems.map { item ->
+            try {
+                resolveBrowseItem(item, accounts)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        // A later item can suspend long enough for a login change. Publish as a batch.
+        return mediaItems.mapIndexedTo(ArrayList(mediaItems.size)) { index, item ->
+            val resolution = resolved[index]
+            if (resolution == null || resolution.source.playbackAccountRevision() != accounts[resolution.source]) {
+                item
+            } else {
+                runCatching { applyBrowseResolution(item, resolution) }.getOrDefault(item)
+            }
+        }
+    }
+
     /** 车机点播：把 song:<id> 解析成当前音质档的可播放 URL。 */
-    private suspend fun resolveMediaItem(item: MediaItem): MediaItem {
-        if (item.localConfiguration != null) return item
-        val parsed = SourceIds.parseMediaId(item.mediaId) ?: return item
-        val (source, songId) = parsed
-        val account = source.playbackAccountRevision()
+    private suspend fun resolveBrowseItem(item: MediaItem, accounts: Map<MusicSource, Long>): BrowseResolution? {
+        if (item.localConfiguration != null) return null
+        val (source, songId) = SourceIds.parseMediaId(item.mediaId) ?: return null
+        val account = accounts.getValue(source)
+        if (source.playbackAccountRevision() != account) return null
         // 浏览项只有身份，补全 QQ 取链需要的 songmid 和 media_mid。
         val ref = withContext(Dispatchers.IO) { recoverPayload(applicationContext, source, songId) }
             ?: songRefOf(source, songId)
-        val resolved = SourceRouter.resolveUrl(ref, currentQualityLevel()) ?: return item
-        if (source.playbackAccountRevision() != account) return item
-        val result = OfflineUrlStore.rememberResult(this, resolved)
+        if (source.playbackAccountRevision() != account) return null
+        val link = SourceRouter.resolveUrl(ref, currentQualityLevel()) ?: return null
+        return BrowseResolution(source, songId, link)
+    }
+
+    private fun applyBrowseResolution(item: MediaItem, resolution: BrowseResolution): MediaItem {
+        val result = OfflineUrlStore.rememberResult(this, resolution.link)
         // 试听片段：通知 ViewModel 落「当前是试听」标记，避免车机路径把 45 秒片段
         // 当完整播放上报（startplay / 80% / 自然结束三道门共用 currentIsTrial）。
         result.playbackItem?.freeTrialInfo?.let { trial ->
@@ -1433,7 +1460,7 @@ class PlaybackService : MediaLibraryService() {
             // 这里旧代码又除以 1000，典型 start=0/end=45 会算成 0 秒。
             // 统一走同一个换算出口，别让两条路径各写一份单位。
             val seconds = com.takahashirinta.ncrust.account.trialSeconds(trial.start, trial.end)
-            onTrialResolved?.invoke(songId, seconds)
+            onTrialResolved?.invoke(resolution.songId, seconds)
         }
         return item.buildUpon().setUri(result.url).build()
     }
