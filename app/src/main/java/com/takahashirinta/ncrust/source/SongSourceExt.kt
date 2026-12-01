@@ -21,7 +21,7 @@ import com.takahashirinta.ncrust.qq.QqAuthStore
 /** Revision of the source credentials used for a playback request. */
 internal fun MusicSource.playbackAccountRevision(): Long = when (this) {
     MusicSource.NETEASE -> CookieManager.snapshot().loginGeneration
-    MusicSource.QQMUSIC -> QqAuthStore.currentAuthRevision()
+    MusicSource.QQMUSIC -> QqAuthStore.currentLoginGeneration()
     MusicSource.BILIBILI -> BiliAuthStore.currentGeneration()
 }
 

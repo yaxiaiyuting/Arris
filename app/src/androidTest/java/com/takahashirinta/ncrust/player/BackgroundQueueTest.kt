@@ -34,6 +34,9 @@ import com.takahashirinta.ncrust.listen.TogetherSession
 import com.takahashirinta.ncrust.local.LocalPlaylistRepository
 import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.qq.QqAuthStore
+import com.takahashirinta.ncrust.qq.QqRefreshCredential
+import com.takahashirinta.ncrust.qq.QqRefreshStore
 import com.takahashirinta.ncrust.source.MusicSource
 import com.takahashirinta.ncrust.source.MusicSourceProvider
 import com.takahashirinta.ncrust.source.SourceIds
@@ -116,10 +119,17 @@ class BackgroundQueueTest {
             val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.QQMUSIC)) }
             val originalError = onMain { PlaybackService.onPlaybackError }
             try {
+                val account = onMain {
+                    QqAuthStore.replaceCookie(app, "uin=961016; qqmusic_key=fixture-old")
+                    QqAuthStore.currentLoginGeneration()
+                }
+                val credential = QqAuthStore.currentAuthRevision()
                 main {
                     val service = requireNotNull(PlaybackService.instance)
                     SourceRouter.register(object : MusicSourceProvider by originalSource {
                         override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            check(QqAuthStore.saveRenewedCookie(app, "uin=961016; qqmusic_key=fixture-new"))
+                            QqRefreshStore.save(app, QqRefreshCredential(musicId = 961_016L, refreshKey = "fixture-renewed"))
                             requested.add(song)
                             return SongUrlResult(recoveredUrl, level)
                         }
@@ -150,17 +160,24 @@ class BackgroundQueueTest {
                 assertEquals(MusicSource.QQMUSIC.key, request.source)
                 assertEquals("fixtureSongMid", request.sourceId)
                 assertEquals("fixtureMediaMid", request.mediaId)
-                await("QQ fixture resumed from the same track's checkpoint") {
+                await("QQ fixture resumed from its checkpoint after renewing the same login") {
                     PlaybackService.instance?.let { service ->
                         service.playingTrackKey() == TrackKey(MusicSource.QQMUSIC, failedId) &&
                             service.player.isPlaying && service.player.currentPosition in 2_000L..5_000L
                     } == true
                 }
+                assertTrue(QqAuthStore.currentAuthRevision() > credential)
+                assertEquals(account, QqAuthStore.currentLoginGeneration())
+                assertFalse(QqAuthStore.saveRenewedCookie(app, "uin=961017; qqmusic_key=fixture-other"))
+                assertEquals(961_016L, QqAuthStore.uin(app))
+                QqAuthStore.replaceCookie(app, "uin=961017; qqmusic_key=fixture-other")
+                assertTrue(QqAuthStore.currentLoginGeneration() > account)
             } finally {
                 main {
                     PlaybackService.onPlaybackError = originalError
                     SourceRouter.register(originalSource)
                     app.playback.stopService()
+                    QqAuthStore.clear(app)
                 }
             }
         }

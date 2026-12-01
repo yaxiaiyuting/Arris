@@ -446,7 +446,11 @@ object QqTokenRefresher {
             }
             // 先落 cookie 再落凭证：万一第二步失败，下一次取链用的还是有效票据
             // （反过来的话，会出现「票据是旧的、凭证是新的」这种自相矛盾的状态）。
-            QqAuthStore.saveCookie(ctx, newCookie)
+            if (!QqAuthStore.saveRenewedCookie(ctx, newCookie)) {
+                markFailed()
+                Log.w(TAG, "refresh response does not match the active account")
+                return@withAuthLock RefreshResult.INVALID_RESPONSE
+            }
             val saved = QqRefreshStore.save(ctx, newCredential)
             lastFailedAtMs = 0L
             lastSuccessAtMs = android.os.SystemClock.elapsedRealtime()

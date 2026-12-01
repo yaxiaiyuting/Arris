@@ -695,7 +695,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             }
         }
         viewModelScope.launch(Dispatchers.Main) {
-            QqAuthStore.authRevisions.collect { revision ->
+            QqAuthStore.loginGenerations.collect { revision ->
                 revalidateAccountPreload(MusicSource.QQMUSIC, revision)
                 // 同上：QQ 音源也是独立的账号身份，换号同样要作废旧 URL 的失败结论。
                 OfflineUrlStore.clearPlaybackFailures()
@@ -1306,7 +1306,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     internal fun cacheSong(song: SongItem, onFinished: suspend (Boolean) -> Unit): Boolean {
         val app = getApplication<Application>()
         val track = TrackKey.ofSong(song)
-        val account = qualityAccountRevision(track.source)
+        val account = track.source.playbackAccountRevision()
         val level = effectivePreferredLevel(prefs())
         return OfflineCacheDownload.start(app, song, resolve = {
             val result = SourceRouter.resolveUrlOutcome(song, level).result ?: return@start null
@@ -1314,7 +1314,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             val trial = result.playbackItem?.freeTrialInfo != null ||
                 content?.kind == com.takahashirinta.ncrust.cache.OfflineContent.TRIAL
             result.takeUnless { trial }
-        }, resolvedIsCurrent = { qualityAccountRevision(track.source) == account }, onFinished = onFinished)
+        }, resolvedIsCurrent = { track.source.playbackAccountRevision() == account }, onFinished = onFinished)
     }
 
     /**
