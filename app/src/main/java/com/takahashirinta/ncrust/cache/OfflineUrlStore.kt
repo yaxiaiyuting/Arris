@@ -257,10 +257,12 @@ object OfflineUrlStore {
         result
     }
 
-    /** 从播放 URL 上取下 key 并记录（服务端收到 URL 时调用，URL 上已带 key）。 */
-    fun rememberFromUrl(context: Context, url: String) {
+    /** Record a playback URL under its attached key, preserving evidence carried by the item. */
+    fun rememberFromUrl(context: Context, url: String, content: OfflineContent? = null) {
         val key = OfflineKeys.keyOf(url) ?: return
-        mutate(context) { it.put(key, url) }
+        mutate(context) { index ->
+            if (content == null) index.put(key, url) else index.put(key, url, content)
+        }
     }
 
     /**

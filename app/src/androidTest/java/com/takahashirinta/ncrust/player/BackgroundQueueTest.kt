@@ -372,6 +372,51 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun startingTheFirstOfTwoBrowseLinksKeepsItsOwnOfflineContent() = runBlocking {
+        val active = prepareTracks(gapless = false).first()
+        val songId = 961_042L
+        val item = MediaItem.Builder().setMediaId("song:$songId").build()
+        val urls = (1..2).map { version ->
+            OfflineKeys.withKey("asset:///playback-regression-silence.wav?version=$version", songId, "standard")
+        }
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                val resolved = withContext(Dispatchers.Main) {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        private var next = 0
+
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            val url = urls[next++]
+                            return SongUrlResult(
+                                url, "standard",
+                                playbackItem = PlaybackItem(url = url, code = 200, level = "standard", fee = next),
+                            )
+                        }
+                    })
+                    service.resolveBrowseMediaItems(listOf(item, item)).map { it.value }
+                }
+                assertEquals(2, OfflineUrlStore.contentForUrl(app, urls[1])?.fee)
+                main {
+                    service.player.setMediaItems(resolved)
+                    service.player.prepare()
+                }
+                awaitPlaying(songId)
+                val content = OfflineUrlStore.contentForUrl(app, urls[0])
+                assertEquals("The playing file retains its full-content evidence", OfflineContent.FULL, content?.kind)
+                assertEquals(1, content?.fee)
+            } finally {
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun mediaSessionSkipsBrowsePreviewsAndKeepsTheRequestedFullTrackPosition() {
         val active = prepareTracks(gapless = false).first()
         val previewId = 961_030L

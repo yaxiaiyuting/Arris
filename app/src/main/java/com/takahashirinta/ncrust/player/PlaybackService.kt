@@ -869,7 +869,8 @@ class PlaybackService : MediaLibraryService() {
                 if (auto && itemSongId != null && itemSongId > 0L) {
                     mediaSongId?.let { PlaybackStateManager.clearSongPosition(this@PlaybackService, it) }
                 }
-                val itemUrl = mediaItem?.localConfiguration?.uri?.toString()
+                val itemUrl = mediaItem.localConfiguration?.uri?.toString()
+                val browseDetails = mediaItem.localConfiguration?.tag as? BrowseMediaDetails
                 val itemMetadata = mediaItem?.mediaMetadata
                 val itemTitle = itemMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
                 val itemArtist = itemMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
@@ -888,7 +889,7 @@ class PlaybackService : MediaLibraryService() {
                 // [playUrl]，旧实现只在 AUTO + 槽位匹配分支写清单；非 AUTO（系统/车机切歌）
                 // 同样需要，因为这份清单的语义是「最后一次**成功播放**的 URL」。
                 runCatching {
-                    itemUrl?.let { OfflineUrlStore.rememberFromUrl(this@PlaybackService, it) }
+                    itemUrl?.let { OfflineUrlStore.rememberFromUrl(this@PlaybackService, it, browseDetails?.content) }
                 }
 
                 if (!matchesSlot) {
@@ -915,7 +916,7 @@ class PlaybackService : MediaLibraryService() {
                     // QQ 的 songmid / media_mid 抹成 null —— 那是取链/取词的路由载荷。
                     val sameAsConfigured = itemSongId != null && itemSongId > 0L &&
                         itemSongId == mediaSongId && itemSource?.key == mediaSourceKey
-                    val resolvedTrack = (mediaItem.localConfiguration?.tag as? BrowseMediaDetails)?.track
+                    val resolvedTrack = browseDetails?.track
                         ?.takeIf { it == itemIdentity && (it.sourceId != null || it.mediaId != null) }
                     val payloadSourceId = if (resolvedTrack != null) resolvedTrack.sourceId
                         else mediaSourceId.takeIf { sameAsConfigured }
