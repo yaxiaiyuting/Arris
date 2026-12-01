@@ -464,12 +464,21 @@ class BackgroundQueueTest {
                     controller.prepare()
                 }
                 await("Selecting a preview starts the next full track at its own beginning") {
-                    player.currentMediaItem?.mediaId == "song:$secondFullId" && player.mediaItemCount == 1 &&
+                    player.currentMediaItem?.mediaId == "song:$secondFullId" &&
+                        player.mediaItemCount == 2 && player.currentMediaItemIndex == 1 &&
                         player.currentPosition < 5_000L
                 }
                 main { controller.addMediaItems(listOf(mediaItems.first(), mediaItems.last())) }
                 await("Adding items appends only the full track") {
-                    player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == "song:$lastFullId"
+                    player.mediaItemCount == 3 && player.getMediaItemAt(2).mediaId == "song:$lastFullId"
+                }
+                main {
+                    controller.setMediaItem(mediaItems.first())
+                    controller.addMediaItem(mediaItems.last())
+                }
+                await("Rejecting a preview-only playlist leaves the active playlist in place") {
+                    player.currentMediaItem?.mediaId == "song:$secondFullId" &&
+                        player.mediaItemCount == 4 && player.getMediaItemAt(3).mediaId == "song:$lastFullId"
                 }
             } finally {
                 main {
@@ -542,6 +551,62 @@ class BackgroundQueueTest {
             }
         } finally {
             assertTrue(LocalPlaylistRepository.deletePlaylist(app, playlist.key))
+        }
+    }
+
+    @Test
+    fun mediaControllerNavigatesItsOwnPlaylistWithoutFallingBackToTheAppQueue() {
+        val local = prepareTracks(gapless = false)
+        val remoteMiddle = 961_043L
+        val items = listOf(local[0].id, remoteMiddle, local[1].id)
+            .map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val uri = "asset:///playback-regression-silence.wav"
+        val ended = LinkedBlockingQueue<Unit>()
+        launchQueue(local).use {
+            awaitPlaying(local[0].id)
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val originalEnded = onMain { PlaybackService.onPlaybackEnded }
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val controllerFuture = onMain {
+                val session = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                MediaController.Builder(app, session).buildAsync()
+            }
+            try {
+                val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrl(song: SongItem, level: String) = SongUrlResult(uri, "standard")
+                    })
+                    PlaybackService.onPlaybackEnded = {
+                        originalEnded?.invoke()
+                        ended.add(Unit)
+                    }
+                    controller.setMediaItems(items)
+                    controller.prepare()
+                }
+                await("The external playlist is installed") { service.player.mediaItemCount == 3 }
+                main { controller.seekToNextMediaItem() }
+                awaitPlaying(remoteMiddle)
+                main { controller.seekToPreviousMediaItem() }
+                awaitPlaying(local[0].id)
+                main { service.player.seekTo(2, service.player.duration - 1_500L) }
+                assertEquals(Unit, ended.poll(8, TimeUnit.SECONDS))
+                main {
+                    assertEquals(Player.STATE_ENDED, service.player.playbackState)
+                    assertEquals(local[1].id, app.playback.currentTrackKey?.id)
+                    app.playback.queue.playAt(0)
+                }
+                awaitPlaying(local[0].id)
+                main { controller.seekToNextMediaItem() }
+                awaitPlaying(local[1].id)
+            } finally {
+                main {
+                    PlaybackService.onPlaybackEnded = originalEnded
+                    MediaController.releaseFuture(controllerFuture)
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
         }
     }
 

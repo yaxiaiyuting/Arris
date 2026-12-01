@@ -14,6 +14,7 @@ internal class QueueSessionPlayer(
     private val previousAction: () -> Unit,
     private val pauseOrStopAction: () -> Unit = {},
     private val resumeAction: () -> Boolean = { false },
+    private val usesControllerQueue: () -> Boolean = { false },
 ) : ForwardingSimpleBasePlayer(player) {
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         if (playWhenReady && resumeAction()) return Futures.immediateVoidFuture()
@@ -28,15 +29,18 @@ internal class QueueSessionPlayer(
 
     override fun getState(): State {
         val state = super.getState()
+        if (usesControllerQueue()) return state
         return state.buildUpon().setAvailableCommands(state.availableCommands.buildUpon()
             .add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
             .add(Player.COMMAND_SEEK_TO_PREVIOUS).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             .build()).build()
     }
-    override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> =
-        when (MediaSessionMerge.route(seekCommand)) {
+    override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+        if (usesControllerQueue()) return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
+        return when (MediaSessionMerge.route(seekCommand)) {
             MediaSessionMerge.Route.APP_NEXT -> { nextAction(); Futures.immediateVoidFuture() }
             MediaSessionMerge.Route.APP_PREVIOUS -> { previousAction(); Futures.immediateVoidFuture() }
             MediaSessionMerge.Route.MEDIA3_DEFAULT -> super.handleSeek(mediaItemIndex, positionMs, seekCommand)
         }
+    }
 }

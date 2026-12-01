@@ -183,6 +183,8 @@ class PlaybackService : MediaLibraryService() {
     private data class PendingCompletion(val revision: Int, val item: MediaItem)
     private var pendingSelection: PendingSelection? = null
     private var browseSelectionRevision = 0L
+    internal var controllerOwnsQueue = false
+        private set
     private var pendingCompletion: PendingCompletion? = null
     private var currentArtworkUrl: String? = null
     /** v2.1.0 · C：当前媒体项的音源身份（车机/通知路径按它路由取链）。 */
@@ -681,7 +683,7 @@ class PlaybackService : MediaLibraryService() {
         // | 声明「本应用是媒体应用」 | 清单里的 `androidx.media3.session.MediaButtonReceiver` |
         mediaSession = MediaLibrarySession.Builder(this,
             QueueSessionPlayer(player, { onPlaybackNext?.invoke() }, { onPlaybackPrevious?.invoke() },
-                ::interruptPlayback, { resumePlayback(); true }),
+                ::interruptPlayback, { resumePlayback(); true }, usesControllerQueue = { controllerOwnsQueue }),
             libraryCallback()).build()
 
         player.addListener(object : Player.Listener {
@@ -911,7 +913,7 @@ class PlaybackService : MediaLibraryService() {
                         )
                     }
                     val finishedItems = player.currentMediaItemIndex
-                    if (finishedItems > 0) player.removeMediaItems(0, finishedItems)
+                    if (!controllerOwnsQueue && finishedItems > 0) player.removeMediaItems(0, finishedItems)
                     // 同一首「已经配置过」的曲目（手动 playUrl 的 normal path）不能把
                     // QQ 的 songmid / media_mid 抹成 null —— 那是取链/取词的路由载荷。
                     val sameAsConfigured = itemSongId != null && itemSongId > 0L &&
@@ -1181,6 +1183,7 @@ class PlaybackService : MediaLibraryService() {
         if (!playRequestGeneration.isCurrent(revision) ||
             room != null && !TogetherSession.isCurrentFollow(room)
         ) return
+        controllerOwnsQueue = false
         resetPlaybackRecovery()
         clearPendingNext()
         player.stop()
@@ -1189,6 +1192,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun stagePausedSelection(track: TrackKey, title: String, artist: String, artwork: String) {
+        controllerOwnsQueue = false
         resetPlaybackRecovery()
         PlaybackStateManager.saveServiceResumeIntent(this, false)
         pendingSelection = null
@@ -1208,6 +1212,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun enqueuePreload(intent: Intent) {
+        if (controllerOwnsQueue) return
         if (!TogetherSession.memberPlayback.value.allowsPreload(intent.playbackRoom())) return
         val owner = com.takahashirinta.ncrust.source.TrackKey.fromMediaId(intent.getStringExtra("preloadOwner"))
         if (!admitPreload(preloadGeneration.accepts(intent.getLongExtra("preloadRevision", -1L)), owner, playingTrackKey())) return
@@ -1379,13 +1384,14 @@ class PlaybackService : MediaLibraryService() {
                 val position = if (index == C.INDEX_UNSET || resolved.getOrNull(index)?.index == startIndex) {
                     startPositionMs
                 } else C.TIME_UNSET
-                acceptBrowseSelection()
+                acceptBrowseSelection(ownsQueue = mediaItems.size > 1)
                 M3MediaSession.MediaItemsWithStartPosition(resolved.map { it.value }, index, position)
             }
         }
     }
 
-    private fun acceptBrowseSelection() {
+    private fun acceptBrowseSelection(ownsQueue: Boolean) {
+        controllerOwnsQueue = ownsQueue
         resetPlaybackRecovery()
         pendingSelection = null
         clearPendingNext()
@@ -1719,6 +1725,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun playUrl(url: String, startPositionMs: Long = 0L, startPlaying: Boolean = true) {
+        controllerOwnsQueue = false
         // 只记 songId/标题：取链 URL 带签名参数与 authSecret，不能进 logcat（release 也会打）。
         Log.d(
             "PlaybackService",

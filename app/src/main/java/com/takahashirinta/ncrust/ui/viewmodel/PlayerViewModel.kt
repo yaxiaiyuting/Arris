@@ -2430,7 +2430,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         privilege: SongPrivilege? = null,
         roomGeneration: Long? = null,
     ) {
-        if (!gaplessEnabled || songId <= 0L) return
+        if (!gaplessEnabled || songId <= 0L || PlaybackService.instance?.controllerOwnsQueue == true) return
         if (!TogetherSession.memberPlayback.value.allowsPreload(roomGeneration)) return
         val owner = currentTrack ?: return
         val nextTrack = TrackKey.of(sourceKey, songId, sourceId, mediaId)
