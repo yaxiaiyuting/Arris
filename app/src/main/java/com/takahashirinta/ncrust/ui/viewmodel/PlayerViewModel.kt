@@ -2364,6 +2364,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     }
 
     private fun revalidateAccountPreload(source: MusicSource, revision: Long) {
+        PlaybackService.instance?.discardControllerLinksForOldAccount(source, revision)
         val request = pendingPreloadRequest() ?: return
         if (request.track.source != source || request.account == revision) return
         invalidatePreload()

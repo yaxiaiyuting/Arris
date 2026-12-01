@@ -618,6 +618,74 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun controllerPlaylistRevokesItemsAfterTheSourceLoginOrPreviewSettingChanges() {
+        val active = prepareTracks(gapless = false).first()
+        val preview = 961_064L
+        val oldLink = 961_065L
+        val auId = 961_066L
+        val other = active.copy(id = SourceIds.biliId(auId), source = MusicSource.BILIBILI.key, sourceId = "au:$auId")
+        val initial = listOf("song:${active.id}", "song:$preview", "song:$oldLink",
+            requireNotNull(SourceIds.mediaId(MusicSource.BILIBILI, other.id)))
+        val items = initial.map { MediaItem.Builder().setMediaId(it).build() }
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = TrialPlaybackSetting.read(settings)
+        val playlist = requireNotNull(LocalPlaylistRepository.createLocalOnly(app, "车机跨源夹具"))
+        val uri = "asset:///playback-regression-silence.wav"
+        try {
+            settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
+            requireNotNull(LocalPlaylistRepository.addTrack(app, playlist.key, other))
+            launchQueue(listOf(active)).use {
+                awaitPlaying(active.id)
+                val originals = onMain {
+                    listOf(MusicSource.NETEASE, MusicSource.BILIBILI).map { requireNotNull(SourceRouter.provider(it)) }
+                }
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                val controllerFuture = onMain {
+                    val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                    MediaController.Builder(app, token).buildAsync()
+                }
+                try {
+                    val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                    main {
+                        for (source in originals) {
+                            SourceRouter.register(object : MusicSourceProvider by source {
+                                override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult = SongUrlResult(
+                                    uri, level, playbackItem = PlaybackItem(
+                                        url = uri, code = 200, freeTrialInfo = FreeTrialInfo(0, 15).takeIf { song.id == preview },
+                                    ),
+                                )
+                            })
+                        }
+                        controller.setMediaItems(items)
+                        controller.prepare()
+                    }
+                    await("All four controller items are installed") { service.player.mediaItemCount == initial.size }
+                    main { settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply() }
+                    await("Turning off previews withdraws the queued preview") {
+                        service.player.mediaItemCount == 3 && service.player.getMediaItemAt(1).mediaId == "song:$oldLink"
+                    }
+                    main { CookieManager.advanceGeneration(app) }
+                    await("Changing the account withdraws only the affected source's queued link") {
+                        service.playingTrackKey()?.id == active.id && service.player.isPlaying &&
+                            service.player.mediaItemCount == 2 && service.player.getMediaItemAt(1).mediaId == initial.last()
+                    }
+                    main { controller.seekToNextMediaItem() }
+                    awaitPlaying(other.id)
+                } finally {
+                    main {
+                        MediaController.releaseFuture(controllerFuture)
+                        originals.forEach(SourceRouter::register)
+                        app.playback.stopService()
+                    }
+                }
+            }
+        } finally {
+            settings.edit().putBoolean(TrialPlaybackSetting.KEY, previous).apply()
+            assertTrue(LocalPlaylistRepository.deletePlaylist(app, playlist.key))
+        }
+    }
+
+    @Test
     fun returningToAnEarlierControllerItemRestoresItsCatalogMetadata() {
         val active = prepareTracks(gapless = false).first()
         val ids = listOf(961_048L, 961_049L)

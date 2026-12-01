@@ -153,6 +153,9 @@ class PlaybackService : MediaLibraryService() {
             sessionMetadataFollowsLyrics = prefs.getBoolean(SESSION_LYRIC_PREF, true)
             updatePlaybackState()
         }
+        if ((key == TrialPlaybackSetting.KEY || key == null) && !TrialPlaybackSetting.read(prefs)) {
+            removeControllerItems { it.localConfiguration?.offlineContent()?.kind == OfflineContent.TRIAL }
+        }
     }
     private val visualizationVolume by lazy { PlaybackVisualVolume(this) }
     private var visualizationVolumeJob: Job? = null
@@ -2076,6 +2079,35 @@ class PlaybackService : MediaLibraryService() {
     fun discardPreload() {
         if (!controllerOwnsQueue) removePendingItems()
         clearPendingNext()
+    }
+
+    internal fun discardControllerLinksForOldAccount(source: MusicSource, revision: Long) {
+        if (source.playbackAccountRevision() != revision) return
+        removeControllerItems { item ->
+            item.browseDetails?.let { it.track.source == source && it.account != revision } == true
+        }
+    }
+
+    /** Keep the current item and remove contiguous groups from the end so indices stay valid. */
+    private fun removeControllerItems(remove: (MediaItem) -> Boolean) {
+        if (!controllerOwnsQueue || player.currentMediaItem == null) return
+        val current = player.currentMediaItemIndex
+        var end = -1
+        var removed = false
+        for (index in player.mediaItemCount - 1 downTo 0) {
+            if (index != current && remove(player.getMediaItemAt(index))) {
+                if (end < 0) end = index + 1
+            } else if (end >= 0) {
+                player.removeMediaItems(index + 1, end)
+                end = -1
+                removed = true
+            }
+        }
+        if (end >= 0) {
+            player.removeMediaItems(0, end)
+            removed = true
+        }
+        if (removed) persistPlaybackState(player.playWhenReady)
     }
 
     private fun removePendingItems() {
