@@ -182,6 +182,7 @@ class PlaybackService : MediaLibraryService() {
     private data class PendingSelection(val revision: Int, val roomGeneration: Long?)
     private data class PendingCompletion(val revision: Int, val item: MediaItem)
     private var pendingSelection: PendingSelection? = null
+    private var browseSelectionRevision = 0L
     private var pendingCompletion: PendingCompletion? = null
     private var currentArtworkUrl: String? = null
     /** v2.1.0 · C：当前媒体项的音源身份（车机/通知路径按它路由取链）。 */
@@ -246,6 +247,7 @@ class PlaybackService : MediaLibraryService() {
         var onPlaybackNext: (() -> Unit)? = null
         var onPlaybackInterrupted: (() -> Unit)? = null
         var onPlaybackResumeRequested: (() -> Boolean)? = null
+        internal var onBrowseSelectionAccepted: (() -> Unit)? = null
         internal var onPlaybackRecoveryResolved: ((PlaybackRecoveryResult) -> Unit)? = null
         var onIsPlayingChanged: ((Boolean) -> Unit)? = null
         // Fired on the main thread when ExoPlayer reports a playback error (decode/source
@@ -1362,26 +1364,45 @@ class PlaybackService : MediaLibraryService() {
             mediaItems: MutableList<MediaItem>,
             startIndex: Int,
             startPositionMs: Long,
-        ): ListenableFuture<M3MediaSession.MediaItemsWithStartPosition> = resolveBrowseRequest(mediaItems) { resolved ->
-            if (mediaItems.isNotEmpty() && resolved.isEmpty()) return@resolveBrowseRequest null
-            val index = if (startIndex == C.INDEX_UNSET || mediaItems.isEmpty()) startIndex else {
-                resolved.indexOfFirst { it.index >= startIndex }.takeIf { it >= 0 } ?: return@resolveBrowseRequest null
+        ): ListenableFuture<M3MediaSession.MediaItemsWithStartPosition> {
+            val selection = ++browseSelectionRevision
+            val playback = playRequestGeneration.current
+            return resolveBrowseRequest(mediaItems, ownsRequest = {
+                selection == browseSelectionRevision && playRequestGeneration.isCurrent(playback)
+            }) { resolved ->
+                if (mediaItems.isNotEmpty() && resolved.isEmpty()) return@resolveBrowseRequest null
+                val index = if (startIndex == C.INDEX_UNSET || mediaItems.isEmpty()) startIndex else {
+                    resolved.indexOfFirst { it.index >= startIndex }.takeIf { it >= 0 } ?: return@resolveBrowseRequest null
+                }
+                // A selected preview can be skipped to the next item, whose position starts fresh.
+                val position = if (index == C.INDEX_UNSET || resolved.getOrNull(index)?.index == startIndex) {
+                    startPositionMs
+                } else C.TIME_UNSET
+                acceptBrowseSelection()
+                M3MediaSession.MediaItemsWithStartPosition(resolved.map { it.value }, index, position)
             }
-            // A selected preview can be skipped to the next item, whose position starts fresh.
-            val position = if (index == C.INDEX_UNSET || resolved.getOrNull(index)?.index == startIndex) {
-                startPositionMs
-            } else C.TIME_UNSET
-            M3MediaSession.MediaItemsWithStartPosition(resolved.map { it.value }, index, position)
         }
+    }
+
+    private fun acceptBrowseSelection() {
+        resetPlaybackRecovery()
+        pendingSelection = null
+        clearPendingNext()
+        val revision = playRequestGeneration.current
+        onBrowseSelectionAccepted?.invoke()
+        if (playRequestGeneration.isCurrent(revision)) playRequestGeneration.next()
     }
 
     private fun <T : Any> resolveBrowseRequest(
         mediaItems: List<MediaItem>,
+        ownsRequest: () -> Boolean = { true },
         reply: (List<IndexedValue<MediaItem>>) -> T?,
     ): ListenableFuture<T> {
         val future = SettableFuture.create<T>()
+        fun isCurrent() = !future.isCancelled && ownsRequest()
         val request = scope.launch {
-            val result = reply(resolveBrowseMediaItems(mediaItems))
+            val resolved = resolveBrowseMediaItems(mediaItems, ::isCurrent)
+            val result = if (isCurrent()) reply(resolved) else null
             if (result == null) future.setException(UnsupportedOperationException("No playable media at the requested index"))
             else future.set(result)
         }
@@ -1439,9 +1460,13 @@ class PlaybackService : MediaLibraryService() {
     private data class BrowseResolution(val track: TrackKey, val link: SongUrlResult)
     private data class BrowseMediaDetails(val track: TrackKey, val content: OfflineContent?)
 
-    internal suspend fun resolveBrowseMediaItems(mediaItems: List<MediaItem>): List<IndexedValue<MediaItem>> {
+    internal suspend fun resolveBrowseMediaItems(
+        mediaItems: List<MediaItem>,
+        ownsRequest: () -> Boolean = { true },
+    ): List<IndexedValue<MediaItem>> {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
         val resolved = mediaItems.map { item ->
+            if (!ownsRequest()) return emptyList()
             try {
                 resolveBrowseItem(item, accounts)
             } catch (e: CancellationException) {
@@ -1451,6 +1476,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         currentCoroutineContext().ensureActive()
+        if (!ownsRequest()) return emptyList()
         val playPreviews = TrialPlaybackSetting.read(settings)
         // A later item can suspend long enough for a login change. Publish as a batch.
         return mediaItems.mapIndexedNotNull { index, item ->

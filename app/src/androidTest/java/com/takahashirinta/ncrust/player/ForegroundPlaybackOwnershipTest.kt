@@ -1,10 +1,15 @@
 /* Copyright (c) 2026 yaxiaiyuting. Arris fork modification, GPL-3.0. */
 package com.takahashirinta.ncrust.player
 
+import android.content.ComponentName
 import android.os.SystemClock
+import androidx.media3.common.MediaItem
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.common.util.concurrent.ListenableFuture
 import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.NcrustApplication
 import com.takahashirinta.ncrust.account.PlaybackItem
@@ -31,12 +36,12 @@ import org.junit.runner.RunWith
 class ForegroundPlaybackOwnershipTest {
     private val app = InstrumentationRegistry.getInstrumentation()
         .targetContext.applicationContext as NcrustApplication
+    private val asset = "asset:///playback-regression-silence.wav"
 
     @Test
     fun pendingSelectionResolvesAgainWhenItsLoginChanges() {
         assumeTrue("Run with an active default network", NetworkAvailability.isOnline(app))
         val songId = 961_035L
-        val asset = "asset:///playback-regression-silence.wav"
         val oldUrl = OfflineKeys.withKey(asset, songId, "standard")
         val newUrl = OfflineKeys.withKey(asset, songId, "higher")
         val requests = LinkedBlockingQueue<Int>()
@@ -63,17 +68,9 @@ class ForegroundPlaybackOwnershipTest {
                     oldResult.complete(resolved(oldUrl, "standard"))
                 }
                 assertEquals("The new account must resolve the still-selected track", 2, requests.poll(8, TimeUnit.SECONDS))
-                var playingCurrentLink = false
-                val until = SystemClock.elapsedRealtime() + 8_000L
-                while (!playingCurrentLink && SystemClock.elapsedRealtime() < until) {
-                    scenario.onActivity {
-                        val player = PlaybackService.instance?.player
-                        playingCurrentLink = player?.isPlaying == true &&
-                            player.currentMediaItem?.localConfiguration?.uri?.toString() == newUrl
-                    }
-                    if (!playingCurrentLink) SystemClock.sleep(50)
+                awaitPlayback(scenario, "The current login's link starts playing") {
+                    player.isPlaying && player.currentMediaItem?.localConfiguration?.uri?.toString() == newUrl
                 }
-                assertEquals(true, playingCurrentLink)
                 assertNull(OfflineUrlStore.contentForUrl(app, oldUrl))
             } finally {
                 oldResult.cancel()
@@ -83,6 +80,108 @@ class ForegroundPlaybackOwnershipTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun theLatestSelectionWinsAcrossTheAppAndMediaController() {
+        assumeTrue("Run with an active default network", NetworkAvailability.isOnline(app))
+        val initial = 961_036L
+        val oldApp = 961_037L
+        val car = 961_038L
+        val oldCar = 961_039L
+        val phone = 961_040L
+        val added = 961_041L
+        fun link(id: Long) = OfflineKeys.withKey(asset, id, "standard")
+        fun browse(id: Long) = MediaItem.Builder().setMediaId("song:$id").build()
+        val started = LinkedBlockingQueue<Long>()
+        val oldAppFinished = LinkedBlockingQueue<Unit>()
+        val releaseOldApp = CompletableDeferred<Unit>()
+        val releaseOldCar = CompletableDeferred<Unit>()
+        val original = requireNotNull(SourceRouter.provider(MusicSource.NETEASE))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var controllerFuture: ListenableFuture<MediaController>
+            scenario.onActivity {
+                val session = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                controllerFuture = MediaController.Builder(app, session).buildAsync()
+            }
+            try {
+                val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                scenario.onActivity {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome {
+                            if (song.id == oldApp) {
+                                started.add(oldApp)
+                                try {
+                                    releaseOldApp.await()
+                                } finally {
+                                    oldAppFinished.add(Unit)
+                                }
+                            }
+                            return resolved(link(song.id), "standard")
+                        }
+
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                            if (song.id == oldCar) {
+                                started.add(oldCar)
+                                releaseOldCar.await()
+                            }
+                            return resolved(link(song.id), "standard").result
+                        }
+                    })
+                    app.playback.playSong(initial, title = "初始曲目")
+                }
+                awaitPlayback(scenario, "The initial app selection is playing") { playingTrackKey()?.id == initial && player.isPlaying }
+                scenario.onActivity { app.playback.playSong(oldApp, title = "较早的应用请求") }
+                assertEquals(oldApp, started.poll(5, TimeUnit.SECONDS))
+                scenario.onActivity {
+                    controller.setMediaItem(browse(car))
+                    controller.prepare()
+                }
+                awaitPlayback(scenario, "A newer car selection replaces the pending app request") {
+                    playingTrackKey()?.id == car && app.playback.currentTrackKey?.id == car
+                }
+                assertEquals(Unit, oldAppFinished.poll(5, TimeUnit.SECONDS))
+                releaseOldApp.complete(Unit)
+                assertNull(OfflineUrlStore.contentForUrl(app, link(oldApp)))
+
+                scenario.onActivity { controller.setMediaItem(browse(oldCar)) }
+                assertEquals(oldCar, started.poll(5, TimeUnit.SECONDS))
+                scenario.onActivity { app.playback.playSong(phone, title = "较新的应用请求") }
+                awaitPlayback(scenario, "The newer app selection starts while the car request is pending") {
+                    playingTrackKey()?.id == phone && player.isPlaying
+                }
+                releaseOldCar.complete(Unit)
+                scenario.onActivity { controller.addMediaItem(browse(added)) }
+                awaitPlayback(scenario, "The late car selection cannot replace the newer app selection") {
+                    playingTrackKey()?.id == phone && player.mediaItemCount == 2 &&
+                        player.getMediaItemAt(1).mediaId == "song:$added"
+                }
+                assertNull(OfflineUrlStore.contentForUrl(app, link(oldCar)))
+            } finally {
+                releaseOldApp.cancel()
+                releaseOldCar.cancel()
+                scenario.onActivity {
+                    MediaController.releaseFuture(controllerFuture)
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    private fun awaitPlayback(
+        scenario: ActivityScenario<MainActivity>,
+        description: String,
+        matches: PlaybackService.() -> Boolean,
+    ) {
+        val until = SystemClock.elapsedRealtime() + 8_000L
+        while (SystemClock.elapsedRealtime() < until) {
+            var matched = false
+            scenario.onActivity { matched = PlaybackService.instance?.let(matches) == true }
+            if (matched) return
+            SystemClock.sleep(50)
+        }
+        throw AssertionError(description)
     }
 
     private fun resolved(url: String, level: String): ResolveOutcome = ResolveOutcome.ok(

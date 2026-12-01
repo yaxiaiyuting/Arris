@@ -838,6 +838,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             invalidatePlaybackIntent()
         }
         PlaybackService.onPlaybackResumeRequested = { resumeUnpreparedSelection() }
+        PlaybackService.onBrowseSelectionAccepted = {
+            queue.cancelPendingSelection()
+            beginUserPlayIntent()
+            latestRetryRequest = null
+        }
         PlaybackService.onPlaybackRecoveryResolved = recoveryResolved@{ (track, revision, level, result, positionMs) ->
             val request = latestRetryRequest?.takeIf {
                 it.track == track && it.track == currentTrack && it.revision == revision &&
@@ -3027,6 +3032,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         PlaybackService.onPlaybackPrevious = null
         PlaybackService.onPlaybackNext = null
         PlaybackService.onPlaybackInterrupted = null
+        PlaybackService.onBrowseSelectionAccepted = null
         PlaybackService.onPlaybackResumeRequested = null
         PlaybackService.onPlaybackRecoveryResolved = null
         PlaybackService.onIsPlayingChanged = null
