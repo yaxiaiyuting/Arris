@@ -299,6 +299,56 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun browsePreviewChangesTrialStateOnlyWhenItsMediaItemTakesOver() = runBlocking {
+        val song = prepareTracks(gapless = false).first()
+        val previewUri = "asset:///playback-regression-silence.wav"
+        launchQueue(listOf(song)).use {
+            awaitPlaying(song.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val full = onMain { requireNotNull(service.player.currentMediaItem) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                val preview = withContext(Dispatchers.Main) {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult =
+                            SongUrlResult(
+                                previewUri, "standard",
+                                playbackItem = PlaybackItem(
+                                    url = previewUri, code = 200, level = "standard", fee = 1,
+                                    freeTrialInfo = FreeTrialInfo(0, 15),
+                                ),
+                            )
+                    })
+                    service.resolveBrowseMediaItems(listOf(MediaItem.Builder().setMediaId(full.mediaId).build())).single()
+                }
+                main {
+                    assertFalse("Resolving a preview must leave the full item classified as full", app.playback.currentIsTrial.value)
+                    service.player.addMediaItem(preview)
+                    assertFalse(app.playback.currentIsTrial.value)
+                    service.player.seekToNextMediaItem()
+                }
+                await("The same track is marked as a preview when the preview item takes over") {
+                    service.player.currentMediaItem?.localConfiguration?.uri?.toString() == previewUri &&
+                        app.playback.currentIsTrial.value
+                }
+                main {
+                    service.player.setMediaItem(full)
+                    service.player.prepare()
+                }
+                await("The full item clears the preview state even when its track ID is unchanged") {
+                    service.player.currentMediaItem?.localConfiguration?.uri == full.localConfiguration?.uri &&
+                        !app.playback.currentIsTrial.value
+                }
+            } finally {
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun recoveryPlaysAPreviewFromItsOwnBeginningAndRecordsItsContent() {
         withRecoveredPreview(playPreview = true) { tracks, previewUrl ->
             await("The recovered preview starts at its own beginning with the preview label") {

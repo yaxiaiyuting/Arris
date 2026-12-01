@@ -273,14 +273,6 @@ class PlaybackService : MediaLibraryService() {
          */
         var onTrackStarted: ((Long) -> Unit)? = null
         /**
-         * 车机 / Android Auto 路径解析出**试听片段**时回调 `(songId, seconds)`。
-         *
-         * 媒体库路径不经过 `PlayerViewModel.playSong` 的权益判定，但 `SongUrlResult`
-         * 里同样带 `playbackItem.freeTrialInfo`。把这一事实交给 ViewModel，才能让
-         * startplay / 80% / 自然结束的「试听不算完整播放」门控在车机路径同样成立。
-         */
-        var onTrialResolved: ((Long, Int) -> Unit)? = null
-        /**
          * v2.1.5：把**真正起播那一项的身份**交给 ViewModel。现在所有过渡都上报，
          * 不再只限 AUTO —— 系统媒体控件 / 车机切歌同样要让 UI 的 currentSongId 跟上音频。
          *
@@ -1412,7 +1404,7 @@ class PlaybackService : MediaLibraryService() {
         return songs.mediaBrowsePage(page, pageSize).map(::songItem)
     }
 
-    private data class BrowseResolution(val source: MusicSource, val songId: Long, val link: SongUrlResult)
+    private data class BrowseResolution(val source: MusicSource, val link: SongUrlResult)
 
     internal suspend fun resolveBrowseMediaItems(mediaItems: List<MediaItem>): MutableList<MediaItem> {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
@@ -1448,21 +1440,16 @@ class PlaybackService : MediaLibraryService() {
             ?: songRefOf(source, songId)
         if (source.playbackAccountRevision() != account) return null
         val link = SourceRouter.resolveUrl(ref, currentQualityLevel()) ?: return null
-        return BrowseResolution(source, songId, link)
+        return BrowseResolution(source, link)
     }
 
     private fun applyBrowseResolution(item: MediaItem, resolution: BrowseResolution): MediaItem {
         val result = OfflineUrlStore.rememberResult(this, resolution.link)
-        // 试听片段：通知 ViewModel 落「当前是试听」标记，避免车机路径把 45 秒片段
-        // 当完整播放上报（startplay / 80% / 自然结束三道门共用 currentIsTrial）。
-        result.playbackItem?.freeTrialInfo?.let { trial ->
-            // F1：同一份响应模型在 `Entitlement.classifyPlayback` 里是按**秒**直接用的，
-            // 这里旧代码又除以 1000，典型 start=0/end=45 会算成 0 秒。
-            // 统一走同一个换算出口，别让两条路径各写一份单位。
-            val seconds = com.takahashirinta.ncrust.account.trialSeconds(trial.start, trial.end)
-            onTrialResolved?.invoke(resolution.songId, seconds)
-        }
-        return item.buildUpon().setUri(result.url).build()
+        // The content proof follows the actual item, including URLs without an offline key.
+        return item.buildUpon()
+            .setUri(result.url)
+            .setTag(result.offlineContent().takeIf { it.known })
+            .build()
     }
 
     private fun currentQualityLevel(): String {
@@ -1549,8 +1536,10 @@ class PlaybackService : MediaLibraryService() {
         return true
     }
 
-    fun currentOfflineContent(): OfflineContent? =
-        player.currentMediaItem?.localConfiguration?.uri?.toString()?.let { OfflineUrlStore.contentForUrl(this, it) }
+    fun currentOfflineContent(): OfflineContent? {
+        val item = player.currentMediaItem?.localConfiguration ?: return null
+        return (item.tag as? OfflineContent) ?: OfflineUrlStore.contentForUrl(this, item.uri.toString())
+    }
 
     /** An empty timeline can only recover an item that was explicitly detached by an error. */
     private fun recoveryTrack(): TrackKey? {

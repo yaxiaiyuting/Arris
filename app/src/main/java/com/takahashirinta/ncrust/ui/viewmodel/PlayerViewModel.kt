@@ -872,16 +872,6 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             beginListening(sid)
             reportStartplay(sid)
         }
-        // 车机 / Android Auto 的取链不经过 playSong 的权益判定，但响应里同样带
-        // freeTrialInfo。这里只记「这是试听」，让 startplay / 80% / 自然结束同一道
-        // 门控生效；reason 用 LOGIN 是因为车机路径没有歌曲 privilege 可判，只影响
-        // 提示文案，不影响是否抑制上报。
-        PlaybackService.onTrialResolved = { sid, seconds ->
-            if (sid > 0L) {
-                currentIsTrial.value = true
-                noticeTracker.recordTrial(sid, seconds, EntitlementReason.LOGIN)
-            }
-        }
         PlaybackService.onBufferingChanged = { buffering ->
             isBuffering.value = buffering || recovery.resolving
         }
@@ -967,9 +957,6 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                         lastRequestedLevel = usedPreload.request.level
                         applyQualityVerdict(lastRequestedLevel, usedPreload.result)
                     }
-                    // 每次真正换歌都按 tracker 还原试听标记：手动起播 / 车机 / 预载
-                    // 三条路径共用同一份记录，完整歌曲会把上一首的 true 清掉。
-                    restoreTrialState(nextTrack.id)
                     // 作废上一首的在途歌词请求。
                     lyricCoordinator.onTrackChanged(nextTrack)
                     Log.i(
@@ -983,6 +970,9 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     if (nextArtist.isNotBlank()) currentSongArtist.value = nextArtist
                     if (nextArtwork.isNotBlank()) currentSongArtwork.value = nextArtwork
                 }
+                // A controller may swap the full and preview files without changing the track ID.
+                val content = PlaybackService.instance?.currentOfflineContent()
+                if (changed || content != null) restoreTrialState(nextTrack.id, content)
                 if (auto || changed) {
                     val livePlayer = PlaybackService.instance?.player
                     val start = livePlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
@@ -1364,12 +1354,12 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
      * 无缝衔接到 [songId] 时还原试听状态：徽标显示「试听」，并在该歌**首次真正开始播**时提示一次。
      * 提示刻意放在这里而不是预载阶段——预载可以比实际起播早一分钟。
      */
-    private fun restoreTrialState(songId: Long, content: OfflineContent? = PlaybackService.instance?.currentOfflineContent()) {
+    private fun restoreTrialState(songId: Long, content: OfflineContent?) {
         // No record at all = an online stream, whose entitlement was classified when it was fetched.
         // A record with UNKNOWN content = a file cached before full/trial was persisted: playable,
         // but unproven, so it must not be reported as a full listen.
         currentContentKnown = content == null || content.known
-        if (content?.kind == OfflineContent.TRIAL) {
+        if (content?.kind == OfflineContent.TRIAL && !noticeTracker.isTrial(songId)) {
             noticeTracker.recordTrial(songId, trialSeconds(content.trialStart, content.trialEnd), EntitlementReason.UNKNOWN)
         } else if (content?.kind == OfflineContent.FULL) noticeTracker.clearTrial(songId)
         currentIsTrial.value = noticeTracker.isTrial(songId)
@@ -1634,7 +1624,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
      */
     private fun reportStartplay(songId: Long) {
         // 试听片段不是一次完整播放：与 80% / 自然结束同一条门控，绝不进「最近播放」。
-        // 车机路径的试听标记由 PlaybackService.onTrialResolved 在解析媒体项时回填。
+        // 车机路径的试听标记随实际切换到的媒体项发布。
         if (currentIsTrial.value || !currentContentKnown) return
         if (songId <= 0 || songId == lastStartReportedSongId) return
         lastStartReportedSongId = songId
@@ -3049,7 +3039,6 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         PlaybackService.onIsPlayingChanged = null
         PlaybackService.onSongTransitioned = null
         PlaybackService.onTrackStarted = null
-        PlaybackService.onTrialResolved = null
         PlaybackService.onBufferingChanged = null
         PlaybackService.onPlaybackStalled = null
         PlaybackService.onBitrateChanged = null
