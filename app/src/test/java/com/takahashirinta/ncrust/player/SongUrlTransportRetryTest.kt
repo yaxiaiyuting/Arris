@@ -1,5 +1,8 @@
 package com.takahashirinta.ncrust.player
 
+import com.takahashirinta.ncrust.auth.CookieManager
+import com.takahashirinta.ncrust.auth.NeteaseSessionChangedException
+import com.takahashirinta.ncrust.auth.NeteaseSessionGuard
 import com.takahashirinta.ncrust.network.PlaybackNetworkRoute
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
@@ -57,6 +60,38 @@ class SongUrlTransportRetryTest {
             assertEquals(2, count.get())
             assertEquals(0L, cooldown())
         }
+
+    @Test fun `same track after account change starts a separate request`() = runBlocking {
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CountDownLatch(1)
+        val guard = field(CookieManager, "guard").get(CookieManager) as NeteaseSessionGuard
+        val originalCookie = guard.snapshot().cookie
+        try {
+            guard.replace("MUSIC_U=fixture-first; __csrf=fixture")
+            intercept({ attempt ->
+                if (attempt == 1) {
+                    firstEntered.complete(Unit)
+                    releaseFirst.await()
+                }
+                """{"data":[{"id":987654321,"code":200,"url":"https://fixture.invalid/$attempt.mp3","level":"standard","br":128000,"type":"mp3"}]}"""
+            }) { count, _ ->
+                val first = async { runCatching { SongUrlFetcher.fetchOutcome(song.id, "standard") } }
+                try {
+                    withTimeout(2_000L) { firstEntered.await() }
+                    guard.replace("MUSIC_U=fixture-second; __csrf=fixture")
+                    val second = withTimeout(2_000L) { SongUrlFetcher.fetchOutcome(song.id, "standard") }
+                    assertEquals("https://fixture.invalid/2.mp3", second.result?.playbackItem?.url)
+                    assertEquals(2, count.get())
+                    releaseFirst.countDown()
+                    assertTrue(first.await().exceptionOrNull() is NeteaseSessionChangedException)
+                } finally {
+                    releaseFirst.countDown()
+                }
+            }
+        } finally {
+            guard.replace(originalCookie)
+        }
+    }
 
     @Test fun `business rejection after transport retry keeps its own classification`() =
         intercept({ attempt -> if (attempt == 1) throw IOException("fixture reset") else

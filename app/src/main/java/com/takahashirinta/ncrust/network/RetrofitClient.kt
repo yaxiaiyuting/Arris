@@ -308,8 +308,13 @@ object RetrofitClient {
         useInterface: Boolean = false,
         extraCookie: String? = null,
         timeoutSeconds: Long = 8L,
+        pinnedSession: NeteaseSessionSnapshot? = null,
     ): Response {
-        val session = CookieManager.snapshot()
+        val current = CookieManager.snapshot()
+        val session = pinnedSession ?: current
+        if (current.loginGeneration != session.loginGeneration) {
+            throw NeteaseSessionChangedException("Netease login changed before eapi read")
+        }
         val host = if (useInterface) INTERFACE_URL else API_URL
         val fullUrl = host + path
         val params = EapiCrypto.encryptParams(fullUrl, payload.mapValues { it.value as Any })

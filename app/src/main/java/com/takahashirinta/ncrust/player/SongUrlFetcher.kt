@@ -20,6 +20,8 @@ import com.takahashirinta.ncrust.BuildConfig
 import com.takahashirinta.ncrust.account.FreeTrialInfo
 import com.takahashirinta.ncrust.account.FreeTrialPrivilege
 import com.takahashirinta.ncrust.account.PlaybackItem
+import com.takahashirinta.ncrust.auth.CookieManager
+import com.takahashirinta.ncrust.auth.NeteaseSessionChangedException
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.network.ClientIdentity
 import com.takahashirinta.ncrust.network.RetrofitClient
@@ -145,8 +147,11 @@ object SongUrlFetcher {
 
     private val deniedLevels = java.util.concurrent.ConcurrentHashMap<String, LevelDenial>()
     private const val DENIED_TTL_MS = 10 * 60_000L
-    private fun sessionGeneration(): Long =
-        com.takahashirinta.ncrust.auth.CookieManager.snapshot().loginGeneration
+    private fun sessionGeneration(): Long = CookieManager.snapshot().loginGeneration
+
+    private fun sessionForLogin(generation: Long) = CookieManager.snapshot().also {
+        if (it.loginGeneration != generation) throw NeteaseSessionChangedException("Netease login changed during playback resolution")
+    }
 
     private fun levelDenied(level: String, session: Long): Boolean {
         val entry = deniedLevels[level] ?: return false
@@ -207,16 +212,10 @@ object SongUrlFetcher {
     suspend fun fetch(songId: Long, level: String = "lossless"): SongUrlResult? =
         fetchOutcome(songId, level).result
 
-    /** 去重键：**同一首歌 + 同一档位**才是同一份请求（档位不同不能合并，结果不同）。 */
-    private data class FetchKey(val songId: Long, val level: String)
+    /** 预载和播放只共享同一登录代次、曲目和档位的请求。 */
+    private data class FetchKey(val songId: Long, val level: String, val generation: Long)
+    private data class CapabilityKey(val songId: Long, val generation: Long)
 
-    /**
-     * v4.1.10 · C1：取链工作跑在**自己的 scope** 上，而不是调用方的 scope。
-     *
-     * 这样「预载刚发出、用户点下一首」时，第二路调用会 join 第一路，而**不会**因为
-     * `playJob.cancel()` 把已经发出的 HTTP 请求一起砍掉 —— 砍掉正是服务端看到的
-     * `RST_STREAM(CANCEL)`。代价是一次取链最多多活 8 秒（`eapiPostCancellable` 的调用上限）。
-     */
     private val inFlightFetches = InFlightCoalescer<FetchKey, ResolveOutcome>()
 
     /**
@@ -224,36 +223,39 @@ object SongUrlFetcher {
      * 请求一旦发出就不因为「等太久了」被砍掉，见 [awaitQualityCapability]。
      */
     private val capabilityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val inFlightCapability = InFlightCoalescer<Long, QualityCapability?>()
+    private val inFlightCapability = InFlightCoalescer<CapabilityKey, QualityCapability?>()
 
     /**
-     * v4.1.10 · C1：`(songId, level)` 的取链**同 key 只发一次**，其余等待同一份结果。
+     * 同一次登录下，`(songId, level)` 的取链只发一次，其余调用等待同一份结果。
      *
      * 改动前：预载与正式播放各发一通 `/eapi/song/enhance/player/url/v1`（真机实测该接口
      * 对并发有阈值，超了用 `REFUSED_STREAM` 拒流）。改动后：第二路只 `await`。
      */
     internal suspend fun fetchOutcome(songId: Long, level: String): ResolveOutcome {
+        val session = sessionGeneration()
         var leader = false
-        val outcome = inFlightFetches.run(FetchKey(songId, level), onLeader = { leader = true }) {
-            fetchOutcomeOnce(songId, level)
+        val outcome = inFlightFetches.run(FetchKey(songId, level, session), onLeader = { leader = true }) {
+            fetchOutcomeOnce(songId, level, session)
         }
+        sessionForLogin(session)
         if (!leader) Log.i(TAG, "fetch joined in-flight songId=$songId level=$level — 未重复发送")
         return outcome
     }
 
     /** Transport failures stay with the call that observed them, including concurrent same-track reads. */
-    private suspend fun fetchOutcomeOnce(songId: Long, level: String): ResolveOutcome = withContext(Dispatchers.IO) {
+    private suspend fun fetchOutcomeOnce(songId: Long, level: String, session: Long): ResolveOutcome = withContext(Dispatchers.IO) {
         val startedAt = android.os.SystemClock.elapsedRealtime()
         // fetch timing：回来第一次取链如果卡，日志里能直接看到是哪一段耗的（毫秒）。
         Log.i(TAG, "fetch start songId=$songId level=$level sinceForeground=${com.takahashirinta.ncrust.network.AppForegroundTracker.sinceForegroundMs()}ms")
         try {
-            fetchInner(songId, level)
+            fetchInner(songId, level, session)
         } finally {
             Log.i(TAG, "fetch end songId=$songId elapsed=${android.os.SystemClock.elapsedRealtime() - startedAt}ms")
         }
     }
 
-    private suspend fun fetchInner(songId: Long, level: String): ResolveOutcome {
+    private suspend fun fetchInner(songId: Long, level: String, session: Long): ResolveOutcome {
+        sessionForLogin(session)
         com.takahashirinta.ncrust.auth.NeteaseTokenRefresher.scheduleIfNeeded()
         val requestRoute = synchronized(transportLock) {
             routeGeneration.takeUnless { System.nanoTime() / 1_000_000L < transportCooldownUntil }
@@ -271,7 +273,6 @@ object SongUrlFetcher {
         // 一次"档位尝试"：成功返回结果，档位不可用返回 null，连接层失败抛 IOException。
         // 拆成函数是为了让"传输失败"和"档位不可用"走两条不同的路 —— 以前它们被同一个
         // catch 吞掉，于是连接一断就会把整条阶梯跑完，把 1 次故障放大成 6 次请求。
-        val session = sessionGeneration()
         val observed = mutableMapOf<String, QualityStatus>()
         suspend fun attempt(tryLevel: String): SongUrlResult? {
             val payload = buildPayload(songId, tryLevel)
@@ -279,9 +280,11 @@ object SongUrlFetcher {
             // 请求 hires 会被静默封顶成 lossless（code 仍是 200）；追加 os/appver 后同一请求
             // 才真正返回 hires。实测见仓库外 tools/probe-quality.py。
             val response = com.takahashirinta.ncrust.auth.NeteaseSessionRequests.read {
+                val current = sessionForLogin(session)
                 RetrofitClient.eapiPostCancellable(
                     SONG_URL_PATH, payload, useInterface = true,
-                    extraCookie = ClientIdentity.extraCookieFor(RetrofitClient.getCookie()),
+                    extraCookie = ClientIdentity.extraCookieFor(current.cookie),
+                    pinnedSession = current,
                 )
             }
             val body = response.body?.string() ?: return null
@@ -370,9 +373,10 @@ object SongUrlFetcher {
                     break // A business rejection may still permit a lower tier.
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (e: com.takahashirinta.ncrust.auth.NeteaseSessionChangedException) {
+                } catch (e: NeteaseSessionChangedException) {
                     throw e // A different account must not be retried as a broken connection.
                 } catch (e: java.io.IOException) {
+                    sessionForLogin(session)
                     // v4.1.9：连接层失败先做两件事 —— ① 留证据（host / 解析地址 / 地址族 /
                     // 异常 message，HttpTimingListener 另外给出 dns/conn/tls 分段）；
                     // ② 换地址族重试。实测同一域名的 A 记录 TCP 8/8 超时、AAAA 的 443
@@ -445,7 +449,7 @@ object SongUrlFetcher {
      */
     private suspend fun awaitQualityCapability(songId: Long, session: Long, budgetMs: Long): QualityCapability? =
         withTimeoutOrNull(budgetMs) {
-            inFlightCapability.run(songId) { fetchQualityCapability(songId, session) }
+            inFlightCapability.run(CapabilityKey(songId, session)) { fetchQualityCapability(songId, session) }
         }
 
     /**
@@ -486,10 +490,12 @@ object SongUrlFetcher {
     private suspend fun fetchQualityCapabilityOnce(songId: Long, session: Long): QualityCapability? {
         return try {
             val payload = mapOf("c" to JSONArray().put(JSONObject().put("id", songId)).toString())
+            val current = sessionForLogin(session)
             val response = RetrofitClient.eapiPostCancellable(
                 SONG_DETAIL_PATH,
                 payload,
-                extraCookie = ClientIdentity.extraCookieFor(RetrofitClient.getCookie())
+                extraCookie = ClientIdentity.extraCookieFor(current.cookie),
+                pinnedSession = current,
             )
             val detail = response.body?.string()?.let { JSONObject(it).optJSONArray("privileges") }
                 ?.optJSONObject(0) ?: return null
