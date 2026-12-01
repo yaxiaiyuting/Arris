@@ -1864,76 +1864,50 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             return
         }
 
-        playJob?.cancel()
+        val account = track.source.playbackAccountRevision()
+        fun ownsSelection() = playGate.isCurrent(fetchVersion) && roomStillOwnsRequest()
+        fun restartWithCurrentAccount(): Boolean {
+            if (track.source.playbackAccountRevision() == account) return false
+            Log.i(TAG_TRACK, "fetch discarded after login changed: songId=$songId gen=$fetchVersion")
+            playSong(
+                songId, title, artist, artworkUrl, quality,
+                sourceKey = ref.source, sourceId = sourceId, mediaId = mediaId,
+                startPositionMs = resumeMs, origin = origin, privilege = effectivePrivilege,
+                roomGeneration = roomGeneration, startPlaying = startPlaying,
+            )
+            return true
+        }
+
         playJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                // v2.0.0 · T3：离线优先取链（见 fetchUrlOfflineFirst）。
-                // 旧顺序是「先把 5~6 档 eapi 全试一遍（每档都要等 connectTimeout）才回落缓存」，
-                // 断网首播要干等数秒；现在明确离线时先离线兜底，命中就一个字节都不发。
-                val outcome = fetchUrlOfflineFirst(ref, selectedQuality)
-                val result = outcome.result
-                if (result == null) {
-                    // ★ 移植 981e9b3：**过期的取链结果不能盖新歌**。
-                    // 旧代码在版本检查之前就调 onUrlUnavailable，于是一次过期取链会替
-                    // 用户刚点的那首弹「已跳过 / 失败」提示，甚至把新歌跳掉。
-                    if (!playGate.isCurrent(fetchVersion) || !roomStillOwnsRequest()) {
+                val outcome = fetchUrlOfflineFirst(ref, selectedQuality) {
+                    ownsSelection() && track.source.playbackAccountRevision() == account
+                }
+                withContext(Dispatchers.Main) {
+                    if (!ownsSelection()) {
                         Log.i(
                             TAG_TRACK,
-                            "fetch failure DISCARDED (superseded): songId=$songId gen=$fetchVersion " +
-                                "current=${playGate.current}",
+                            "fetch discarded after selection changed: songId=$songId gen=$fetchVersion current=${playGate.current}",
                         )
-                        return@launch
+                        return@withContext
                     }
-                    // 该歌在所有音质档位都取不到可播放的 URL（无版权 / 需会员且当前无订阅）。
-                    // 绝不回退 outer/url 兜底。v2.2.1/3.2.0 的 ResolveFailure 分流原样保留：
-                    // 只有结构性缺失才允许自动跳歌。
-                    //
-                    Log.w(
-                        "PlayerViewModel",
-                        "takeout failed songId=$songId level=$selectedQuality failure=${outcome.failure?.kind}",
-                    )
-                    withContext(Dispatchers.Main) {
-                        if (!playGate.isCurrent(fetchVersion) || !roomStillOwnsRequest()) return@withContext
+                    if (restartWithCurrentAccount()) return@withContext
+                    val result = outcome.result
+                    if (result == null) {
                         onUrlUnavailable(songId, selectedQuality, origin, outcome.failure)
+                        return@withContext
                     }
-                    return@launch
-                }
-                // 取链期间若有更新的 playSong / 预载接管发生(版本号已前进),
-                // 本次结果作废: 再发一次 "url" intent 会让 ExoPlayer setMediaItem
-                // 把同一首歌重播一遍 —— 就是"听起来像拖带"的卡顿。
-                if (!playGate.isCurrent(fetchVersion) || !roomStillOwnsRequest()) {
-                    // v3.3.2 · P0：这条丢弃**以前是静默的**（一行日志都没有）。
-                    // 它正是「点了歌却没切」最容易被误判成「点击没到达」的一处，
-                    // 所以必须留下「谁作废了谁」这个事实。
-                    Log.i(
-                        TAG_TRACK,
-                        "fetch result DISCARDED (superseded): songId=$songId gen=$fetchVersion " +
-                            "current=${playGate.current} — a newer playSong / preload takeover owns playback",
-                    )
-                    return@launch
-                }
-                // 权益判定：ncm 的 45 秒试听 / 音质封顶只在这一条腿上做。
-                val entitlement = classifyEntitlement(
-                    track.source, result, selectedQuality, effectivePrivilege,
-                )
-                if (entitlement != null && actionFor(entitlement) == EntitlementAction.SKIP_TRIAL) {
-                    val reason = (entitlement as PlaybackEntitlement.Trial).reason
-                    withContext(Dispatchers.Main) {
-                        if (!playGate.isCurrent(fetchVersion) || !roomStillOwnsRequest()) return@withContext
+                    val entitlement = classifyEntitlement(track.source, result, selectedQuality, effectivePrivilege)
+                    if (entitlement != null && actionFor(entitlement) == EntitlementAction.SKIP_TRIAL) {
+                        val reason = (entitlement as PlaybackEntitlement.Trial).reason
                         emitTrialSkip(songId, title, reason)
                         if (queue.canSkipUnplayable(roomGeneration) && autoSkipGuard.requestAutoSkip()) {
                             queue.onUnplayable()
                         } else {
                             stopForQualityFailure(songId, "试听片段无法自动接续")
                         }
+                        return@withContext
                     }
-                    return@launch
-                }
-                // v3.1.0 · P0-A：取词与封面已在本函数开头并行发起（startAuxiliaryLoad），
-                // 这里**只**替换播放列表。原先那两行（reset + launch）留在这里的含义是
-                // 「等取链回来再开始取词」—— 那正是本版要拆掉的串行。
-                withContext(Dispatchers.Main) {
-                    if (!playGate.isCurrent(fetchVersion) || !roomStillOwnsRequest()) return@withContext
                     recovery.resolved()
                     applyQualityVerdict(selectedQuality, result)
                     entitlement?.let { applyPlayableEntitlement(songId, it, result.actualLevel) }
@@ -1971,8 +1945,9 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             } catch (e: Exception) {
                 Log.e("PlayerViewModel", "fetchUrl failed", e)
                 withContext(Dispatchers.Main) {
-                    if (playGate.isCurrent(fetchVersion) && roomStillOwnsRequest()) onUrlUnavailable(songId, selectedQuality, origin,
-                        ResolveFailure(ResolveFailureKind.NETWORK, track.source))
+                    if (ownsSelection() && !restartWithCurrentAccount()) {
+                        onUrlUnavailable(songId, selectedQuality, origin, ResolveFailure(ResolveFailureKind.NETWORK, track.source))
+                    }
                 }
             } finally {
                 if (!roomStillOwnsRequest()) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
@@ -2027,7 +2002,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
      * 只读一次系统网络状态、不开线程也不注册监听器；[NetworkAvailability] 的异常一律返回
      * true（按在线处理），与本仓库其它调用方（HomeScreen / AppWarmup）同一个判据。
      */
-    private suspend fun fetchUrlOfflineFirst(ref: SongItem, level: String): ResolveOutcome {
+    private suspend fun fetchUrlOfflineFirst(
+        ref: SongItem,
+        level: String,
+        ownsResult: () -> Boolean,
+    ): ResolveOutcome {
         val app = getApplication<Application>()
         val songId = ref.id
         return com.takahashirinta.ncrust.player.resolveOfflineFirst(
@@ -2036,7 +2015,10 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             offline = { recallOfflineCache(songId, level) },
             network = {
                 val outcome = SourceRouter.resolveUrlOutcome(ref, level)
-                outcome.result?.let { ResolveOutcome.ok(OfflineUrlStore.rememberResult(app, it)) } ?: outcome
+                currentCoroutineContext().ensureActive()
+                val result = outcome.result
+                if (result != null && ownsResult()) ResolveOutcome.ok(OfflineUrlStore.rememberResult(app, result))
+                else outcome
             },
         )
     }
@@ -2473,6 +2455,9 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         val version = playGate.current
         val queueVersion = com.takahashirinta.ncrust.player.preloadGeneration
         val queueRevision = queueVersion.current()
+        fun ownsPreload() = playGate.isCurrent(version) && queueVersion.accepts(queueRevision) &&
+            account == nextTrack.source.playbackAccountRevision() &&
+            TogetherSession.memberPlayback.value.allowsPreload(roomGeneration)
         preloadJob?.cancel()
         preloadNetworkMiss = null
         preloading = request
@@ -2490,14 +2475,10 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     BoundedParallel.runAll(aux)
                 }
                 val outcome = if (cached == null) withContext(Dispatchers.IO) {
-                    fetchUrlOfflineFirst(songRefOf(nextTrack.source, songId, sourceId, mediaId), quality)
+                    fetchUrlOfflineFirst(songRefOf(nextTrack.source, songId, sourceId, mediaId), quality, ::ownsPreload)
                 } else null
+                if (!ownsPreload() || quality != requestedPreloadLevel(nextTrack)) return@launch
                 val result = cached?.asResult() ?: outcome?.result
-                if (!playGate.isCurrent(version) || !queueVersion.accepts(queueRevision) ||
-                    account != nextTrack.source.playbackAccountRevision() ||
-                    !TogetherSession.memberPlayback.value.allowsPreload(roomGeneration) ||
-                    quality != requestedPreloadLevel(nextTrack)
-                ) return@launch
                 if (result == null) {
                     if (outcome?.failure?.kind == ResolveFailureKind.NETWORK) preloadNetworkMiss = request
                     return@launch
