@@ -1194,12 +1194,18 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun resumeControllerPlaylist(queue: PlaybackStateManager.ControllerResumeQueue, revision: Int): Boolean {
         fun ownsRestart() = playRequestGeneration.isCurrent(revision) && TogetherSession.memberPlayback.value.generation == null
         val routes = DefaultNetworkObserver(this)
-        val requestedItems = queue.tracks.map(::songItem)
+        val order = buildList {
+            add(queue.index)
+            addAll(queue.index + 1 until queue.tracks.size)
+            addAll(queue.index - 1 downTo 0)
+        }
+        val tracks = order.map(queue.tracks::get)
+        val requestedItems = tracks.map(::songItem)
         while (ownsRestart()) {
             val online = routes.snapshot().online
-            val resolved = withTimeoutOrNull(15_000L) {
-                resolveBrowseMediaItems(requestedItems, ::ownsRestart, queue.tracks)
-            }.orEmpty()
+            val resolved = resolveBrowseMediaItems(requestedItems, ::ownsRestart, tracks, lookupBudgetMs = 15_000L)
+                .map { IndexedValue(order[it.index], it.value) }
+                .sortedBy { it.index }
             if (!ownsRestart()) return false
             val index = resolved.indexOfFirst { it.index == queue.index }
             if (index >= 0) {
@@ -1566,18 +1572,24 @@ class PlaybackService : MediaLibraryService() {
         mediaItems: List<MediaItem>,
         ownsRequest: () -> Boolean = { true },
         references: List<SongItem>? = null,
+        lookupBudgetMs: Long? = null,
     ): List<IndexedValue<MediaItem>> {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
-        val resolved = mediaItems.mapIndexed { index, item ->
-            if (!ownsRequest()) return emptyList()
-            try {
-                resolveBrowseItem(item, accounts, references?.getOrNull(index))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
+        val resolved = arrayOfNulls<BrowseResolution>(mediaItems.size)
+        suspend fun lookup() {
+            for ((index, item) in mediaItems.withIndex()) {
+                if (!ownsRequest()) return
+                resolved[index] = try {
+                    resolveBrowseItem(item, accounts, references?.getOrNull(index))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
+        // A slow link cannot discard the links already resolved within the restart budget.
+        if (lookupBudgetMs == null) lookup() else withTimeoutOrNull(lookupBudgetMs) { lookup() }
         currentCoroutineContext().ensureActive()
         if (!ownsRequest()) return emptyList()
         val playPreviews = TrialPlaybackSetting.read(settings)

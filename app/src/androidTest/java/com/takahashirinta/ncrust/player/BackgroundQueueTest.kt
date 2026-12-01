@@ -1027,9 +1027,17 @@ class BackgroundQueueTest {
     @Test
     fun systemRestartReopensTheControllerPlaylistFromCacheWhileOffline() = verifyControllerRestart(fromCache = true)
 
-    private fun verifyControllerRestart(fromCache: Boolean) {
+    @Test
+    fun systemRestartKeepsTheReadyControllerItemsWhenAnotherLookupTimesOut() =
+        verifyControllerRestart(fromCache = false, slowEarlierItem = true)
+
+    private fun verifyControllerRestart(fromCache: Boolean, slowEarlierItem: Boolean = false) {
         val active = prepareTracks(gapless = false).first()
-        val firstId = if (fromCache) 961_054L else 961_050L
+        val firstId = when {
+            fromCache -> 961_054L
+            slowEarlierItem -> 961_058L
+            else -> 961_050L
+        }
         val tracks = (firstId..firstId + 3).toList()
         val selected = tracks[1]
         val items = tracks.map { id ->
@@ -1054,7 +1062,10 @@ class BackgroundQueueTest {
                 main {
                     SourceRouter.register(object : MusicSourceProvider by original {
                         override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
-                            if (restarted) requestedAfterRestart.add(song.id)
+                            if (restarted) {
+                                requestedAfterRestart.add(song.id)
+                                if (slowEarlierItem && song.id == tracks.first()) awaitCancellation()
+                            }
                             val url = if (restarted) "$silent?run=restart" else silent
                             return SongUrlResult(url, level)
                         }
@@ -1087,13 +1098,14 @@ class BackgroundQueueTest {
                 }
                 setFixtureWifi(true)
             }
-            awaitPlaying(selected)
+            awaitPlaying(selected, timeoutMs = 20_000L)
             main {
-                assertEquals("The new service restores the entire controller queue", tracks.map { "song:$it" },
+                val restoredTracks = if (slowEarlierItem) tracks.drop(1) else tracks
+                assertEquals("The new service restores its ready items in queue order", restoredTracks.map { "song:$it" },
                     List(fresh.player.mediaItemCount) { fresh.player.getMediaItemAt(it).mediaId })
-                assertEquals(1, fresh.player.currentMediaItemIndex)
+                assertEquals(restoredTracks.indexOf(selected), fresh.player.currentMediaItemIndex)
                 assertTrue(fresh.player.currentPosition >= 8_000L)
-                val expectedRequests = if (fromCache) emptyList() else tracks
+                val expectedRequests = if (fromCache) emptyList() else tracks.drop(1) + tracks.first()
                 assertEquals("An offline restart must use cache instead of sending lookup requests", expectedRequests, requestedAfterRestart)
                 fresh.onStartCommand(PlaybackCommands.intent(app).putExtra("action", "pause"), 0, 0)
                 fresh.stopSelf()
@@ -1574,7 +1586,7 @@ class BackgroundQueueTest {
         player.seekTo(player.duration - 1_500L)
     }
 
-    private fun awaitPlaying(songId: Long) = await("Playing $songId") {
+    private fun awaitPlaying(songId: Long, timeoutMs: Long = 12_000L) = await("Playing $songId", timeoutMs) {
         PlaybackService.instance?.let {
             it.playingTrackKey()?.id == songId && it.player.playbackState == Player.STATE_READY &&
                 it.player.isPlaying
@@ -1591,8 +1603,8 @@ class BackgroundQueueTest {
         return result.get()
     }
 
-    private fun await(description: String, condition: () -> Boolean) {
-        val until = SystemClock.elapsedRealtime() + 12_000L
+    private fun await(description: String, timeoutMs: Long = 12_000L, condition: () -> Boolean) {
+        val until = SystemClock.elapsedRealtime() + timeoutMs
         while (SystemClock.elapsedRealtime() < until) {
             var done = false
             main { done = condition() }
