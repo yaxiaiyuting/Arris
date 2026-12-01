@@ -66,6 +66,7 @@ import com.takahashirinta.ncrust.lyric.LyricsWordAnimationMode
 import com.takahashirinta.ncrust.lyric.NeteaseLyricReads
 import com.takahashirinta.ncrust.lyric.TtmlDoc
 import com.takahashirinta.ncrust.lyric.TtmlParser
+import com.takahashirinta.ncrust.bili.BiliAuthStore
 import com.takahashirinta.ncrust.bili.BiliSourceProvider
 import com.takahashirinta.ncrust.network.AppForegroundTracker
 import com.takahashirinta.ncrust.network.AppHttp
@@ -83,6 +84,7 @@ import com.takahashirinta.ncrust.source.SourceRouter
 import com.takahashirinta.ncrust.source.TrackKey
 import com.takahashirinta.ncrust.warmup.ListPrefetch
 import com.takahashirinta.ncrust.source.isResolvable
+import com.takahashirinta.ncrust.source.playbackAccountRevision
 import com.takahashirinta.ncrust.source.songRefOf
 import com.takahashirinta.ncrust.player.AutoSkipGuard
 import com.takahashirinta.ncrust.player.FailureKind
@@ -600,7 +602,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     private data class PreloadRequest(
         val track: TrackKey,
         val level: String,
-        val account: Long?,
+        val account: Long,
         val room: Long?,
     )
     private data class PreparedPreload(
@@ -697,6 +699,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 revalidateAccountPreload(MusicSource.QQMUSIC, revision)
                 // 同上：QQ 音源也是独立的账号身份，换号同样要作废旧 URL 的失败结论。
                 OfflineUrlStore.clearPlaybackFailures()
+            }
+        }
+        viewModelScope.launch(Dispatchers.Main) {
+            BiliAuthStore.loginGenerations.collect { revision ->
+                revalidateAccountPreload(MusicSource.BILIBILI, revision)
             }
         }
         viewModelScope.launch(Dispatchers.Main) {
@@ -2414,7 +2421,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     private fun freshPreload(track: TrackKey, quality: String, throughMs: Long = 0L): PreloadCacheEntry? =
         preloadCache[track]?.takeIf {
-            it.accountRevision == qualityAccountRevision(track.source) &&
+            it.accountRevision == track.source.playbackAccountRevision() &&
                 PreloadCachePolicy.isFresh(it, quality, System.currentTimeMillis() + throughMs, CACHE_TTL_MS)
         }
 
@@ -2439,7 +2446,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         if (!allowCurrent && nextTrack == owner) return
         val quality = requestedPreloadLevel(nextTrack)
         val neteaseSession = if (nextTrack.source == MusicSource.NETEASE) CookieManager.snapshot() else null
-        val account = neteaseSession?.loginGeneration ?: qualityAccountRevision(nextTrack.source)
+        val account = neteaseSession?.loginGeneration ?: nextTrack.source.playbackAccountRevision()
         val request = PreloadRequest(nextTrack, quality, account, roomGeneration)
         if (preloading == request) return
 
@@ -2483,7 +2490,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 } else null
                 val result = cached?.asResult() ?: outcome?.result
                 if (!playGate.isCurrent(version) || !queueVersion.accepts(queueRevision) ||
-                    account != qualityAccountRevision(nextTrack.source) ||
+                    account != nextTrack.source.playbackAccountRevision() ||
                     !TogetherSession.memberPlayback.value.allowsPreload(roomGeneration) ||
                     quality != requestedPreloadLevel(nextTrack)
                 ) return@launch

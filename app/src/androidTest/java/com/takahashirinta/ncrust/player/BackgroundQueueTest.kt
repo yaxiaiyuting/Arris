@@ -21,6 +21,8 @@ import com.takahashirinta.ncrust.QueueModes
 import com.takahashirinta.ncrust.account.FreeTrialInfo
 import com.takahashirinta.ncrust.account.PlaybackItem
 import com.takahashirinta.ncrust.auth.CookieManager
+import com.takahashirinta.ncrust.bili.BiliAuthStore
+import com.takahashirinta.ncrust.bili.BiliCredential
 import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineCacheDownload
 import com.takahashirinta.ncrust.cache.OfflineContent
@@ -32,6 +34,7 @@ import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.source.MusicSource
 import com.takahashirinta.ncrust.source.MusicSourceProvider
+import com.takahashirinta.ncrust.source.SourceIds
 import com.takahashirinta.ncrust.source.SourceRouter
 import com.takahashirinta.ncrust.source.TrackKey
 import java.net.InetAddress
@@ -707,6 +710,30 @@ class BackgroundQueueTest {
     fun logoutRevokesAnAlreadyAttachedSuccessorWithoutStoppingCurrentAudio() {
         val tracks = prepareTracks(gapless = true)
         CookieManager.saveCookie(app, "MUSIC_U=local-test; __csrf=local-test")
+        try {
+            assertLogoutRevokesSuccessor(tracks) { CookieManager.clearCookie(app) }
+        } finally {
+            CookieManager.clearCookie(app)
+        }
+    }
+
+    @Test
+    fun biliLogoutRevokesAnAlreadyAttachedSuccessorWithoutStoppingCurrentAudio() {
+        val current = prepareTracks(gapless = true).first()
+        val auId = 961_029L
+        val successor = current.copy(
+            id = SourceIds.biliId(auId), name = "B 站测试", source = MusicSource.BILIBILI.key, sourceId = "au:$auId",
+        )
+        cacheSilence(successor.id)
+        BiliAuthStore.save(app, BiliCredential(sessdata = "local-test", dedeUserId = "1"))
+        try {
+            assertLogoutRevokesSuccessor(listOf(current, successor)) { BiliAuthStore.clear(app) }
+        } finally {
+            BiliAuthStore.clear(app)
+        }
+    }
+
+    private fun assertLogoutRevokesSuccessor(tracks: List<SongItem>, logout: () -> Unit) {
         val scenario = launchQueue(tracks)
         try {
             await("The old account has a successor attached") {
@@ -718,7 +745,7 @@ class BackgroundQueueTest {
             removeTask(scenario)
             // There is no second valid URL after logout, so a reload cannot mask the old slot.
             OfflineAudioCache.get(app).removeResource(OfflineKeys.key(tracks[1].id, "higher"))
-            CookieManager.clearCookie(app)
+            logout()
             await("Logout removes only the successor from Media3") {
                 PlaybackService.instance?.let {
                     it.player.isPlaying && it.playingTrackKey()?.id == tracks.first().id &&
@@ -726,7 +753,6 @@ class BackgroundQueueTest {
                 } == true
             }
         } finally {
-            CookieManager.clearCookie(app)
             main { app.playback.stopService() }
             scenario.close()
         }
