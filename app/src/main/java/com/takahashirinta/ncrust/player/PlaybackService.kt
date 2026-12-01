@@ -87,6 +87,7 @@ import com.google.common.util.concurrent.SettableFuture
 import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
+import com.takahashirinta.ncrust.network.DefaultNetworkObserver
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
@@ -94,6 +95,7 @@ import com.takahashirinta.ncrust.source.MusicSource
 import com.takahashirinta.ncrust.source.SourceIds
 import com.takahashirinta.ncrust.source.SourceRouter
 import com.takahashirinta.ncrust.source.TrackKey
+import com.takahashirinta.ncrust.source.isResolvable
 import com.takahashirinta.ncrust.source.musicSource
 import com.takahashirinta.ncrust.source.recoverPayload
 import com.takahashirinta.ncrust.source.songRefOf
@@ -159,29 +161,10 @@ class PlaybackService : MediaLibraryService() {
     /** 诊断日志的节流（15 s 一条，别刷屏）与「本窗口内重建了几次通知」计数。 */
     private var lastStallTickAtMs = 0L
     private var notifyPostsSinceTick = 0
-    /**
-     * v4.2.0：服务侧「复活」状态。
-     *
-     * 与 UI 侧的重试预算是**两套独立的东西**（那边用尽就 `stopForQualityFailure`，
-     * 这里只按时间退避、不设次数上限）：熄屏后台时用户没有 UI 可点，
-     * 一条 URL 过期就让播放永久停住是不可接受的。判据全在 [PlaybackRecovery] 里，有单测。
-     */
-    private var lastKnownPositionMs = 0L
-    /**
-     * 「是**失败**把播放停下来的」而不是用户按的暂停。
-     *
-     * 为什么必须分开：`pause_failed` 也会调 `player.pause()`（`playWhenReady` 变 false），
-     * 于是任何一个以 `playWhenReady` 为准的判据都会认为「用户不想听了」——
-     * 而这恰恰是最该复活的那种死法。用户的**显式**暂停/停止/播放都会把它清掉，
-     * 所以它等价于「用户没表态，是系统把播放掐了」。
-     */
-    private var failurePaused = false
-    /** 复活窗口起点（第一次因失败停下）；0 = 还没开始。 */
-    private var resurrectWindowStartMs = 0L
-    private var deadSinceMs = 0L
-    private var resurrectAttempt = 0
-    private var lastResurrectAtMs = 0L
-    private var resurrectJob: Job? = null
+    private val playbackRecovery = PlaybackRecovery()
+    private data class FailedPlayback(val track: TrackKey, val positionMs: Long)
+    private var failedPlayback: FailedPlayback? = null
+    private var playbackRecoveryJob: Job? = null
 
     private val checkpoint = PlaybackCheckpoint()
     private val queuePreload = ExoPlayer.PreloadConfiguration(12_000_000L)
@@ -699,7 +682,7 @@ class PlaybackService : MediaLibraryService() {
         // | 声明「本应用是媒体应用」 | 清单里的 `androidx.media3.session.MediaButtonReceiver` |
         mediaSession = MediaLibrarySession.Builder(this,
             QueueSessionPlayer(player, { onPlaybackNext?.invoke() }, { onPlaybackPrevious?.invoke() },
-                { onPlaybackInterrupted?.invoke() }, { resumePlayback(); true }),
+                ::interruptPlayback, { resumePlayback(); true }),
             libraryCallback()).build()
 
         player.addListener(object : Player.Listener {
@@ -758,6 +741,11 @@ class PlaybackService : MediaLibraryService() {
                 if (playWhenReady) {
                     cancelArtworkIdleRelease()
                 } else {
+                    if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                    ) {
+                        resetPlaybackRecovery()
+                    }
                     savePlaybackCheckpoint(player.currentPosition, player.duration, explicit = true)
                     scheduleArtworkIdleRelease()
                 }
@@ -795,6 +783,7 @@ class PlaybackService : MediaLibraryService() {
                 // 不在这里解除的话，一次 403、一次换号前的会员判定、甚至一次误判，都会把
                 // 这个档位从离线回放里摘掉，直到进程结束或清单被清空。
                 if (isPlaying) {
+                    resetPlaybackRecovery()
                     player.currentMediaItem?.localConfiguration?.uri?.toString()
                         ?.let { OfflineUrlStore.setPlaybackUsable(it, true) }
                 }
@@ -849,10 +838,8 @@ class PlaybackService : MediaLibraryService() {
                 //   * reset 让 sink 有机会回到可配置状态；
                 //   * abandon 让**音频焦点立刻释放**，用户正在看的视频不会一直被我们攥着。
                 // 旧实现什么都不做，于是重试必然失败、而且每次重试都重新抢一次焦点。
-                runCatching {
-                    player.stop()
-                    player.clearMediaItems()
-                }.onFailure { Log.w("PlaybackService", "stop after error failed", it) }
+                runCatching { clearFailedMedia() }
+                    .onFailure { Log.w("PlaybackService", "stop after error failed", it) }
                 onPlaybackError?.invoke(mediaSongId ?: -1L, failure, failedUrl)
             }
             override fun onMediaItemTransition(
@@ -877,6 +864,8 @@ class PlaybackService : MediaLibraryService() {
                 val itemIdentity = trackForMediaId(mediaItem.mediaId)
                 val itemSource = itemIdentity?.source
                 val itemSongId = itemIdentity?.id
+                if (itemSongId != mediaSongId || itemSource?.key != mediaSourceKey) resetPlaybackRecovery()
+                failedPlayback = null
                 checkpoint.reset(player.currentPosition.coerceAtLeast(0L))
                 if (auto && itemSongId != null && itemSongId > 0L) {
                     mediaSongId?.let { PlaybackStateManager.clearSongPosition(this@PlaybackService, it) }
@@ -1021,10 +1010,7 @@ class PlaybackService : MediaLibraryService() {
                 val failedUrl = player.currentMediaItem?.localConfiguration?.uri?.toString()
                 Log.e("PlaybackService", "AudioSink error: ${audioSinkError.message}", audioSinkError)
                 // v2.2.1 · P0：输出链故障同样先 stop（reset sink + 释放音频焦点）再上报。
-                runCatching {
-                    player.stop()
-                    player.clearMediaItems()
-                }
+                runCatching { clearFailedMedia() }
                 onPlaybackError?.invoke(mediaSongId ?: -1L, failureOf(audioSinkError), failedUrl)
             }
         })
@@ -1034,25 +1020,19 @@ class PlaybackService : MediaLibraryService() {
         startProgressUpdates()
         // v4.1.8：卡顿观察循环随 Service 常驻（**不**随 buffering 状态/UI 生命周期开关）。
         startStallWatch()
-        // v4.1.14：**网络恢复 ⇒ 立刻可以再试一次复活**。
-        //
-        // 现场（2026-11-27 23:43–23:45）：取链连续超时导致 `pause_failed`，复活按
-        // 15s→30s→60s→120s→180s 退避重试；等网络恢复时，下一次尝试可能还要再等两三分钟 ——
-        // 用户看到的就是「网早好了，歌一直不放」。这里在网络真正可用时把退避清零，
-        // 2 秒内的下一次 tick 就会重试（是否重试仍由 shouldResurrect 的其余条件把关）。
+        // 网络恢复后下一次采样可绕过退避，仍受本轮恢复窗口约束。
         scope.launch {
-            com.takahashirinta.ncrust.network.DefaultNetworkObserver(this@PlaybackService)
-                .changes()
-                .collect { route ->
-                    if (!route.online) return@collect
-                    if (resurrectAttempt == 0 && lastResurrectAtMs == 0L) return@collect
-                    Log.i(
-                        "PlaybackService",
-                        "network available -> reset resurrect backoff (was attempt=$resurrectAttempt)",
-                    )
-                    resurrectAttempt = 0
-                    lastResurrectAtMs = 0L
+            DefaultNetworkObserver(this@PlaybackService).changes().collect { route ->
+                if (route.online) {
+                    val previous = playbackRecovery.resetBackoff()
+                    if (previous > 0) {
+                        Log.i(
+                            "PlaybackService",
+                            "network available -> reset resurrect backoff (was attempt=$previous)",
+                        )
+                    }
                 }
+            }
         }
     }
 
@@ -1098,27 +1078,21 @@ class PlaybackService : MediaLibraryService() {
                 if (!playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1))) return playbackStartMode()
                 pendingSelection = null
                 PlaybackStateManager.saveServiceResumeIntent(this, false)
+                if (recoveryTrack() != null) playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
                 player.pause()
-                // v4.2.0：这一次是**失败**按下的静音，不是用户按的。留个记号，
-                // 让复活判据（[PlaybackRecovery]）不至于把「系统掐的」当成「用户不想听」。
-                failurePaused = true
-                if (resurrectWindowStartMs == 0L) resurrectWindowStartMs = SystemClock.elapsedRealtime()
                 return START_NOT_STICKY
             }
             "pause" -> {
                 restartJob?.cancel()
                 restartJob = null
                 PlaybackStateManager.saveServiceResumeIntent(this, false)
-                onPlaybackInterrupted?.invoke()
+                interruptPlayback()
                 player.pause()
-                // 用户自己按的暂停 ⇒ 复活窗口直接关掉（绝不擅自把用户停下的事重新响起来）。
-                clearFailurePause()
             }
             "resume" -> { resumePlayback() }
             "stop" -> {
-                clearFailurePause()
                 restartJob?.cancel()
-                onPlaybackInterrupted?.invoke()
+                interruptPlayback()
                 PlaybackStateManager.clearState(this)
                 isServiceStarted = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1202,6 +1176,7 @@ class PlaybackService : MediaLibraryService() {
         if (!playRequestGeneration.isCurrent(revision) ||
             room != null && !TogetherSession.isCurrentFollow(room)
         ) return
+        resetPlaybackRecovery()
         clearPendingNext()
         player.stop()
         player.clearMediaItems()
@@ -1209,6 +1184,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun stagePausedSelection(track: TrackKey, title: String, artist: String, artwork: String) {
+        resetPlaybackRecovery()
         PlaybackStateManager.saveServiceResumeIntent(this, false)
         pendingSelection = null
         player.pause()
@@ -1295,11 +1271,14 @@ class PlaybackService : MediaLibraryService() {
             intent.getStringExtra("mediaId"),
         ) ?: return false
         pendingSelection = null
+        // 已取得新的链接，取消服务侧正在进行的取链。同曲自动重试沿用原窗口和退避。
+        playbackRecoveryJob?.cancel()
         updateTrackMetadata(identity, intent.getStringExtra("title"), intent.getStringExtra("artist"),
             intent.getStringExtra("artwork"))
 
         canRestoreCurrentItem = room == null
         val startPlaying = intent.getBooleanExtra("startPlaying", true)
+        if (!startPlaying) resetPlaybackRecovery()
         persistPlaybackState(startPlaying)
         playUrl(url, intent.getLongExtra("startPositionMs", 0L), startPlaying)
         persistServiceResumeIntent()
@@ -1308,18 +1287,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun updateTrackMetadata(track: TrackKey, title: String?, artist: String?, artwork: String?) {
-        // 换了一条曲目 ⇒ 上一首的「死与退避」全部作废（同一首歌的复活计数才是有意义的）。
-        //
-        // ⚠️ 判据必须是「身份真的变了」，不能无条件清：UI 侧的重试会把**同一首**重推一次
-        // （`applyResolvedPlayback` → 这里），无条件清就让退避永远停在 15 秒一档 ——
-        // 真机现场（2026-11-27 23:43）就是这样：attempt=2 之后没过多久又变回 attempt=1，
-        // 每次复活都白付 2×8 秒连接超时。
-        val identityChanged = track.id != mediaSongId || track.source.key != mediaSourceKey
-        if (identityChanged) {
-            resurrectAttempt = 0
-            lastResurrectAtMs = 0L
-            deadSinceMs = 0L
-        }
+        if (track.id != mediaSongId || track.source.key != mediaSourceKey) resetPlaybackRecovery()
         title?.let { mediaTitle = it }
         artist?.let { mediaArtist = it }
         mediaSongId = track.id
@@ -1542,6 +1510,7 @@ class PlaybackService : MediaLibraryService() {
         if ((align && drift > 500L) || drift > 5_000L || player.playbackState == Player.STATE_ENDED && playing) {
             player.seekTo(target)
         }
+        if (!playing) resetPlaybackRecovery()
         if (player.playWhenReady != playing) player.playWhenReady = playing
         return true
     }
@@ -1549,106 +1518,92 @@ class PlaybackService : MediaLibraryService() {
     fun currentOfflineContent(): com.takahashirinta.ncrust.cache.OfflineContent? =
         player.currentMediaItem?.localConfiguration?.uri?.toString()?.let { OfflineUrlStore.contentForUrl(this, it) }
 
-    /**
-     * 把 [TrackKey] 还原成能交给 [com.takahashirinta.ncrust.source.SourceRouter] 的 `SongItem`。
-     *
-     * 复活路径只需要**身份**（音源 + id + sourceId/mediaId），不需要封面/时长/权益 ——
-     * 那些是 UI 的事。返回 null 表示这首歌按身份就取不了链（qm 缺 `songmid`），
-     * 此时重试多少次都是空的，判据里直接不试（见 [PlaybackRecovery.shouldResurrect] 的
-     * `resolvable`）。
-     */
-    /**
-     * 「死之前放的是哪一首」。
-     *
-     * `onPlayerError` 会 `stop() + clearMediaItems()`（那是 media3 里唯一能把 AudioSink
-     * 复位、把音频焦点放掉的入口），于是 `currentMediaItem == null`、[playingTrackKey] 只能给出
-     * null —— 而复活恰恰要在这个状态下发生。所以身份另留一份：`updateTrackMetadata()`
-     * 每次换歌都会写 `mediaSongId / mediaSourceKey / mediaSourceId / mediaMediaId`，
-     * 用户显式 `"stop"` 时它们会被清成 null（那条路径不该被复活）。
-     */
-    private fun lastResolvedTrack(): TrackKey? {
-        val id = mediaSongId?.takeIf { it > 0L } ?: return null
-        return TrackKey(
-            source = MusicSource.fromKey(mediaSourceKey),
-            id = id,
-            sourceId = mediaSourceId,
-            mediaId = mediaMediaId,
-        )
+    /** An empty timeline can only recover an item that was explicitly detached by an error. */
+    private fun recoveryTrack(): TrackKey? {
+        if (player.currentMediaItem == null) return failedPlayback?.track
+        val track = playingTrackKey() ?: return null
+        if (track.id != mediaSongId || track.source.key != mediaSourceKey) return null
+        // MediaItem IDs carry identity. QQ/B站 also need the matching routing payload.
+        return track.copy(sourceId = mediaSourceId, mediaId = mediaMediaId)
     }
 
-    /** 用户显式操作（暂停/停止/重新播放）⇒ 失败标记与复活窗口一起关掉。 */
-    private fun clearFailurePause() {
-        failurePaused = false
-        resurrectWindowStartMs = 0L
-        resurrectAttempt = 0
-        lastResurrectAtMs = 0L
+    private fun recoveryPositionMs(): Long =
+        if (player.currentMediaItem != null) player.currentPosition.coerceAtLeast(0L)
+        else failedPlayback?.positionMs ?: 0L
+
+    private fun clearFailedMedia() {
+        if (player.currentMediaItem != null) {
+            failedPlayback = recoveryTrack()?.let { FailedPlayback(it, recoveryPositionMs()) }
+            if (failedPlayback != null && player.playWhenReady &&
+                player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+            ) {
+                playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
+            }
+        }
+        player.stop()
+        player.clearMediaItems()
     }
 
-    private fun songForRecovery(track: TrackKey): com.takahashirinta.ncrust.network.SongItem? {
-        val song = com.takahashirinta.ncrust.network.SongItem(
-            id = track.id,
-            name = mediaTitle,
-            artists = null,
-            album = null,
-            duration = null,
-            source = track.source.key,
-            sourceId = track.sourceId,
-            mediaId = track.mediaId,
-        )
-        // isResolvable 是 `SongSourceExt.kt` 里的扩展属性，要用带 import 的用法才能调，
-        // 这里直接按它的定义判一次（源码 ID 是否齐全），少一个跨包扩展属性的隐式依赖。
-        val resolvable = !song.musicSource.requiresSourceId || !song.sourceId.isNullOrEmpty()
-        return song.takeIf { resolvable }
+    private fun resetPlaybackRecovery() {
+        playbackRecovery.reset()
+        failedPlayback = null
+        playbackRecoveryJob?.cancel()
+        playbackRecoveryJob = null
     }
 
-    /**
-     * v4.2.0：**服务侧自己的复活** —— 重新取一次链，然后从断点续播。
-     *
-     * 为什么不复用 UI 侧那条恢复链：那条挂在 `PlayerViewModel` 上，并且预算由
-     * `urlRetryGate` 管，用尽就 `stopForQualityFailure` 把播放停掉 —— 熄屏后台时
-     * 用户没有界面可点，一条过期 URL 就足以让播放永久停住（真机表现：解锁后「播放器开着、
-     * 歌没在放、也没报错」）。这里按时间退避、不设次数上限，直到真的出声。
-     *
-     * 三条闸门，缺一不可：
-     * 1. `playRequestGeneration` 变了 ⇒ 用户已经自己操作过（换歌 / 点了别的），本次作废；
-     * 2. 当前曲目不再是当初那首 ⇒ 同上；
-     * 3. 取不到 URL ⇒ 什么都不做，等下一档退避（**不**在这里降档：降档是
-     *    `QualityRetryGuard` 的职责，两条策略混在一起会互相掩盖）。
-     */
-    private fun launchResurrect(track: TrackKey, positionMs: Long) {
-        if (resurrectJob?.isActive == true) return
-        val song = songForRecovery(track) ?: return
+    private fun interruptPlayback() {
+        resetPlaybackRecovery()
+        onPlaybackInterrupted?.invoke()
+    }
+
+    /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
+    private fun canRecoverPlayback(nowMs: Long): Boolean =
+        !player.isPlaying && player.playbackState != Player.STATE_ENDED &&
+            player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+            (player.currentMediaItem != null || failedPlayback != null) &&
+            playbackRecovery.wantsRecovery(nowMs, player.playWhenReady)
+
+    private fun launchPlaybackRecovery(nowMs: Long) {
+        if (playbackRecoveryJob?.isActive == true) return
+        val track = recoveryTrack() ?: return
+        val song = songRefOf(track.source, track.id, track.sourceId, track.mediaId).copy(name = mediaTitle)
+        if (!song.isResolvable) return
         val revision = playRequestGeneration.current
-        resurrectAttempt += 1
-        lastResurrectAtMs = SystemClock.elapsedRealtime()
+        val room = TogetherSession.memberPlayback.value.generation
+        val attempt = playbackRecovery.beginAttempt(nowMs)
         Log.w(
             "PlaybackService",
-            "Playback dead track=$track position=$positionMs deadFor=${lastResurrectAtMs - deadSinceMs}ms " +
-                "— refetch attempt=$resurrectAttempt",
+            "Playback dead track=${track.tag} position=${recoveryPositionMs()} deadFor=${attempt.silentForMs}ms " +
+                "— refetch attempt=${attempt.number}",
         )
-        resurrectJob = scope.launch {
+        playbackRecoveryJob = scope.launch {
             val level = currentQualityLevel()
             val result = try {
-                com.takahashirinta.ncrust.source.SourceRouter.resolveUrl(song, level)
-            } catch (e: kotlinx.coroutines.CancellationException) {
+                SourceRouter.resolveUrl(song, level)
+            } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
             if (!isActive) return@launch
-            if (playRequestGeneration.current != revision || playingTrackKey() != track) {
-                Log.i("PlaybackService", "Resurrect abandoned: 用户已自行操作 track=$track")
+            if (!playRequestGeneration.isCurrent(revision) ||
+                TogetherSession.memberPlayback.value.generation != room ||
+                !canRecoverPlayback(SystemClock.elapsedRealtime()) || recoveryTrack() != track
+            ) {
+                Log.i("PlaybackService", "Resurrect abandoned track=${track.tag}")
                 return@launch
             }
             val url = result?.url
             if (url.isNullOrBlank()) {
-                Log.w("PlaybackService", "Resurrect refetch empty track=$track level=$level，等下一档退避")
+                Log.w("PlaybackService", "Resurrect refetch empty track=${track.tag} level=$level，等下一档退避")
                 return@launch
             }
+            val positionMs = recoveryPositionMs()
             Log.i(
                 "PlaybackService",
-                "Resurrect ok track=$track level=${result.actualLevel} from=$positionMs attempt=$resurrectAttempt",
+                "Resurrect ok track=${track.tag} level=${result.actualLevel} from=$positionMs attempt=${attempt.number}",
             )
+            playbackRecoveryJob = null
             playUrl(url, positionMs, startPlaying = true)
         }
     }
@@ -1662,9 +1617,8 @@ class PlaybackService : MediaLibraryService() {
         // v1.6.0 · D1：记下这首歌「最后一次成功播放的 URL」。断网时客户端必须先有一个 URL
         // 才会去问 CacheDataSource，而网易的 URL 20 分钟就过期 —— 这份清单就是离线回放的入口。
         runCatching { OfflineUrlStore.rememberFromUrl(this, url) }
-        // 又有东西能播了 ⇒ 失败型暂停的记号/窗口一并作废（无论是用户点播还是本地复活）。
-        failurePaused = false
-        resurrectWindowStartMs = 0L
+        playbackRecovery.mediaPrepared()
+        failedPlayback = null
         // Clear any stale preload metadata; setMediaItem replaces the entire playlist.
         clearPendingNext()
         val mediaItem = buildCurrentMediaItem(url)
@@ -2244,6 +2198,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun resumePlayback() {
+        resetPlaybackRecovery()
         if (onPlaybackResumeRequested?.invoke() == true) return
         // **空播放列表绝不能 play()**（v3.8.1 修）。
         // media3 在 `STATE_IDLE` + 没有 mediaItem 时收到 `play()`，会在自己的主线程
@@ -2334,22 +2289,13 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * 玩家动作（换歌 / seek / 状态切换）之后重新开一个计时窗口。
-     *
-     * **只重置观测窗口，不重置复活计数**：一次失败的复活本身就会带来一串状态事件
-     * （IDLE → BUFFERING → IDLE），若在这里清零 `lastResurrectAtMs`，退避就形同虚设，
-     * 变成「每 15 秒试一次、一直试」的重试风暴。计数只在真的放出声音、或者换了歌时清零。
-     */
+    /** Player events restart stall observation without spending a new retry window. */
     private fun restartStallObservation() {
         stallDetector.reset()
-        deadSinceMs = 0L
+        playbackRecovery.resetObservation()
     }
 
-    /**
-     * 一次采样 = 一次判定 + 一次诊断节流。**只读 `Player`，不做任何写操作**
-     * （写操作全部收敛在 [handlePlaybackStall] 里，方便单点限流）。
-     */
+    /** A stall can try a same-item repair before the later URL recovery kicks in. */
     private fun observeStall() {
         val nowMs = SystemClock.elapsedRealtime()
         val state = player.playbackState
@@ -2369,53 +2315,8 @@ class PlaybackService : MediaLibraryService() {
             ),
         )
         if (reading.stalled) handlePlaybackStall(positionMs, bufferedMs, state)
-        // v4.2.0：最后一道复活判据。位置前进 / 正在出声 / 用户已经不想要它放了 ⇒ 这一轮结束；
-        // 否则从「第一次发现不动」起计时，够 15 秒就由服务自己重新取链续播（见 [PlaybackRecovery]）。
-        //
-        // 判据用的「还想不想要它放」与卡顿判据**不是同一个东西**：卡顿判据要求
-        // `READY/BUFFERING`（[hasActivePlaybackIntent]），而复活要救的恰恰是
-        // 「已经 IDLE 了」那种死法 —— 所以这里另外看 `playWhenReady && 有曲目 && 非 ENDED`。
-        val recoveryTrack = playingTrackKey() ?: lastResolvedTrack()
-        // `playWhenReady` 为 false 有两种含义：用户按了暂停（不该复活），
-        // 或者失败路径的 `pause_failed` 把它静音了（**最该复活**）。用 failurePaused 区分。
-        val stillWanted = player.playWhenReady || failurePaused
-        val wantsRecovery = stillWanted &&
-            recoveryTrack != null &&
-            state != Player.STATE_ENDED &&
-            suppression == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
-            PlaybackRecovery.withinRetryWindow(nowMs, resurrectWindowStartMs)
-        val advanced = player.isPlaying && positionMs != lastKnownPositionMs
-        deadSinceMs = PlaybackRecovery.nextDeadSinceMs(
-            nowMs = nowMs,
-            deadSinceMs = deadSinceMs,
-            advanced = advanced,
-            playing = player.isPlaying,
-            hasIntent = wantsRecovery,
-        )
-        if (player.isPlaying) {
-            lastKnownPositionMs = positionMs
-            resurrectAttempt = 0
-            lastResurrectAtMs = 0L
-            if (failurePaused || resurrectWindowStartMs != 0L) clearFailurePause()
-        } else if (positionMs > 0 && positionMs != lastKnownPositionMs) {
-            // 暂停态 seek：跟随用户给的新位置。**但不把 `stop()` 之后的 0 当成断点** ——
-            // 复活要从「死之前听到哪儿」续上，这正是 lastKnownPositionMs 存在的理由。
-            lastKnownPositionMs = positionMs
-        }
-        if (wantsRecovery) {
-            val track = recoveryTrack
-            if (track != null && PlaybackRecovery.shouldResurrect(
-                    nowMs = nowMs,
-                    deadSinceMs = deadSinceMs,
-                    hasIntent = wantsRecovery,
-                    playing = player.isPlaying,
-                    attempt = resurrectAttempt,
-                    lastAttemptAtMs = lastResurrectAtMs,
-                    resolvable = songForRecovery(track) != null,
-                )
-            ) {
-                launchResurrect(track, positionMs.coerceAtLeast(lastKnownPositionMs))
-            }
+        if (playbackRecovery.isAttemptDue(nowMs, canRecoverPlayback(nowMs))) {
+            launchPlaybackRecovery(nowMs)
         }
         if (!intent) {
             // 暂停 / 空闲：不刷诊断（熄屏暂停时也不该每 15 s 唤醒一次），
@@ -2966,6 +2867,7 @@ class PlaybackService : MediaLibraryService() {
         mediaSongId = null
         pendingSelection = null
         pendingCompletion = null
+        resetPlaybackRecovery()
         clearPendingNext()
         clearCurrentArtwork()
         stopSelf()

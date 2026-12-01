@@ -3,11 +3,14 @@ package com.takahashirinta.ncrust.player
 
 import android.Manifest
 import android.app.Service
+import android.content.ComponentName
 import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.Player
 import androidx.media3.datasource.cache.ContentMetadataMutations
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -24,11 +27,15 @@ import com.takahashirinta.ncrust.cache.OfflineUrlStore
 import com.takahashirinta.ncrust.listen.TogetherSession
 import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.source.MusicSource
+import com.takahashirinta.ncrust.source.MusicSourceProvider
+import com.takahashirinta.ncrust.source.SourceRouter
 import com.takahashirinta.ncrust.source.TrackKey
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -46,6 +53,111 @@ class BackgroundQueueTest {
 
     @Test
     fun removalStillAdvancesAtNaturalEndWithoutPreload() = runQueue(gapless = false)
+
+    @Test
+    fun serviceRecoversTheQqTrackAfterAPlaybackErrorClearsItsMediaItem() {
+        val previous = prepareTracks(gapless = false).first()
+        val failedId = 961_016L
+        val requested = LinkedBlockingQueue<SongItem>()
+        val failed = LinkedBlockingQueue<Long>()
+        val recoveredUrl = "asset:///playback-regression-silence.wav"
+        launchQueue(listOf(previous)).use {
+            awaitPlaying(previous.id)
+            val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.QQMUSIC)) }
+            val originalError = onMain { PlaybackService.onPlaybackError }
+            try {
+                main {
+                    val service = requireNotNull(PlaybackService.instance)
+                    SourceRouter.register(object : MusicSourceProvider by originalSource {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            requested.add(song)
+                            return SongUrlResult(recoveredUrl, level)
+                        }
+                    })
+                    PlaybackService.onPlaybackError = { songId, _, _ -> failed.add(songId) }
+                    val missingFile = app.cacheDir.resolve("missing-recovery.wav").toURI().toString()
+                    assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app)
+                        .putExtra("url", missingFile)
+                        .putExtra("songId", failedId)
+                        .putExtra("sourceKey", MusicSource.QQMUSIC.key)
+                        .putExtra("sourceId", "fixtureSongMid")
+                        .putExtra("mediaId", "fixtureMediaMid")
+                        .putExtra("title", "复活夹具")
+                        .putExtra("startPositionMs", 2_000L)))
+                }
+                assertEquals(failedId, failed.poll(8, TimeUnit.SECONDS))
+                main {
+                    val service = requireNotNull(PlaybackService.instance)
+                    assertFalse(service.hasPlayableItem())
+                    service.onStartCommand(PlaybackCommands.intent(app)
+                        .putExtra("action", "pause_failed")
+                        .putExtra("playRevision", playRequestGeneration.current), 0, 0)
+                }
+                val request = requireNotNull(requested.poll(22, TimeUnit.SECONDS)) {
+                    "The service must request a new URL for the failed track"
+                }
+                assertEquals(failedId, request.id)
+                assertEquals(MusicSource.QQMUSIC.key, request.source)
+                assertEquals("fixtureSongMid", request.sourceId)
+                assertEquals("fixtureMediaMid", request.mediaId)
+                await("QQ fixture resumed from the same track's checkpoint") {
+                    PlaybackService.instance?.let { service ->
+                        service.playingTrackKey() == TrackKey(MusicSource.QQMUSIC, failedId) &&
+                            service.player.isPlaying && service.player.currentPosition in 2_000L..5_000L
+                    } == true
+                }
+            } finally {
+                main {
+                    PlaybackService.onPlaybackError = originalError
+                    SourceRouter.register(originalSource)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun mediaSessionPauseCancelsAnInFlightRecovery() {
+        val song = prepareTracks(gapless = false).first()
+        val started = LinkedBlockingQueue<Long>()
+        val cancelled = LinkedBlockingQueue<Unit>()
+        launchQueue(listOf(song)).use {
+            awaitPlaying(song.id)
+            val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val controllerFuture = onMain {
+                val session = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                MediaController.Builder(app, session).buildAsync()
+            }
+            try {
+                val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by originalSource {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            started.add(song.id)
+                            try {
+                                awaitCancellation()
+                            } finally {
+                                cancelled.add(Unit)
+                            }
+                        }
+                    })
+                    requireNotNull(PlaybackService.instance).onStartCommand(PlaybackCommands.intent(app)
+                        .putExtra("action", "pause_failed")
+                        .putExtra("playRevision", playRequestGeneration.current), 0, 0)
+                }
+                assertEquals(song.id, started.poll(22, TimeUnit.SECONDS))
+                main { controller.pause() }
+                assertEquals(Unit, cancelled.poll(5, TimeUnit.SECONDS))
+                main { assertFalse(requireNotNull(PlaybackService.instance).player.playWhenReady) }
+            } finally {
+                main {
+                    MediaController.releaseFuture(controllerFuture)
+                    SourceRouter.register(originalSource)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
 
     @Test
     fun explicitDownloadWritesACompleteTrackAndReusesItForOfflinePlayback() {
