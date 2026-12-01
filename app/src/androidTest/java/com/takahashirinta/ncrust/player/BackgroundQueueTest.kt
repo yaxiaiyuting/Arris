@@ -1019,6 +1019,81 @@ class BackgroundQueueTest {
         }
     }
 
+    @Test
+    fun systemRestartReopensTheActiveControllerPlaylistWithFreshLinks() {
+        val active = prepareTracks(gapless = false).first()
+        val tracks = listOf(961_050L, 961_051L, 961_052L, 961_053L)
+        val selected = tracks[1]
+        val items = tracks.map { id ->
+            val metadata = MediaMetadata.Builder().setTitle("恢复曲目 $id").setArtist("车机夹具").build()
+            MediaItem.Builder().setMediaId("song:$id").setMediaMetadata(metadata).build()
+        }
+        cacheSilence(selected)
+        val requestedAfterRestart = mutableListOf<Long>()
+        var restarted = false
+        val silent = "asset:///playback-regression-silence.wav"
+        val scenario = launchQueue(listOf(active))
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        try {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val controllerFuture = onMain {
+                val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                MediaController.Builder(app, token).buildAsync()
+            }
+            try {
+                val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            if (restarted) requestedAfterRestart.add(song.id)
+                            val url = if (restarted) "$silent?run=restart" else silent
+                            return SongUrlResult(url, level)
+                        }
+                    })
+                    controller.setMediaItems(items.take(3), 1, 8_000L)
+                    controller.prepare()
+                }
+                awaitPlaying(selected)
+                main { controller.addMediaItem(items.last()) }
+                await("The append reached the controller playlist") { service.player.mediaItemCount == tracks.size }
+                main {
+                    service.onStartCommand(PlaybackCommands.intent(app).putExtra("action", "seek")
+                        .putExtra("position", 8_000L), 0, 0)
+                    restarted = true
+                }
+            } finally {
+                main { MediaController.releaseFuture(controllerFuture) }
+            }
+
+            removeTask(scenario)
+            main { service.stopSelf() }
+            await("The original service was released") { PlaybackService.instance == null }
+            val fresh = startServiceForSystemCallback(Service.START_STICKY)
+            awaitPlaying(selected)
+            main {
+                assertEquals("The new service restores the entire controller queue", tracks.map { "song:$it" },
+                    List(fresh.player.mediaItemCount) { fresh.player.getMediaItemAt(it).mediaId })
+                assertEquals(1, fresh.player.currentMediaItemIndex)
+                assertTrue(fresh.player.currentPosition >= 8_000L)
+                assertEquals(tracks, requestedAfterRestart)
+                fresh.onStartCommand(PlaybackCommands.intent(app).putExtra("action", "pause"), 0, 0)
+                fresh.stopSelf()
+            }
+            await("The paused service instance was released") { PlaybackService.instance == null }
+            val paused = startServiceForSystemCallback(Service.START_NOT_STICKY)
+            main { assertFalse(paused.hasPlayableItem()) }
+        } finally {
+            scenario.close()
+            ActivityScenario.launch(MainActivity::class.java).use {
+                it.onActivity {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
     private fun startServiceForSystemCallback(expectedMode: Int): PlaybackService {
         app.startService(PlaybackCommands.intent(app))
         await("Android has created a fresh service") { PlaybackService.instance != null }

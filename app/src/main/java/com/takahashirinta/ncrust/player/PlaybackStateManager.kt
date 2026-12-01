@@ -17,9 +17,11 @@ import android.content.SharedPreferences
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
+import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.trimOldest
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.source.SourceIds
+import com.takahashirinta.ncrust.source.TrackKey
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +45,7 @@ object PlaybackStateManager {
     private const val KEY_SONG_MEDIA_ID = "song_media_id"
     private const val KEY_IS_PLAYING = "is_playing"
     private const val KEY_RESUME_SERVICE = "resume_media_service"
+    private const val KEY_CONTROLLER_QUEUE = "controller_queue_v1"
     private const val KEY_HAS_STATE = "has_state"
 
     // 队列持久化 key
@@ -84,7 +87,7 @@ object PlaybackStateManager {
     }
 
     // ---------- 单曲状态 ----------
-    fun saveState(
+    internal fun saveState(
         context: Context,
         songId: Long,
         title: String,
@@ -95,6 +98,7 @@ object PlaybackStateManager {
         sourceId: String? = null,
         mediaId: String? = null,
         resumeService: Boolean = false,
+        controllerQueue: ControllerResumeQueue? = null,
     ) {
         getPrefs(context).edit()
             .putBoolean(KEY_HAS_STATE, true)
@@ -107,8 +111,21 @@ object PlaybackStateManager {
             .putString(KEY_SONG_SOURCE_ID, sourceId)
             .putString(KEY_SONG_MEDIA_ID, mediaId)
             .putBoolean(KEY_RESUME_SERVICE, resumeService)
+            .putString(KEY_CONTROLLER_QUEUE, controllerQueue?.let { gson.toJson(it) })
             .apply()
     }
+
+    internal data class ControllerResumeQueue(
+        @SerializedName("tracks") val tracks: List<SongItem>,
+        @SerializedName("index") val index: Int,
+        @SerializedName("content") val content: OfflineContent?,
+    )
+
+    internal fun controllerQueueForResume(context: Context, track: TrackKey): ControllerResumeQueue? = runCatching {
+        val json = getPrefs(context).getString(KEY_CONTROLLER_QUEUE, null) ?: return@runCatching null
+        val queue = gson.fromJson(json, ControllerResumeQueue::class.java) ?: return@runCatching null
+        queue.takeIf { it.tracks.getOrNull(it.index)?.let { song -> TrackKey.ofSong(song) } == track }
+    }.getOrNull()
 
     /** v2.1.0 · C：上次播放曲目的音源身份（无记录时为 null ⇒ ncm）。 */
     fun getSourceKey(context: Context): String? = getPrefs(context).getString(KEY_SONG_SOURCE, null)
@@ -149,6 +166,7 @@ object PlaybackStateManager {
             .remove(KEY_SONG_MEDIA_ID)
             .remove(KEY_IS_PLAYING)
             .remove(KEY_RESUME_SERVICE)
+            .remove(KEY_CONTROLLER_QUEUE)
             .remove(KEY_HAS_STATE)
             .apply()
     }

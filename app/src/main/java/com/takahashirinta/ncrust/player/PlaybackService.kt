@@ -94,6 +94,8 @@ import com.takahashirinta.ncrust.network.DefaultNetworkObserver
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.network.model.AlbumItem
+import com.takahashirinta.ncrust.network.model.ArtistItem
 import com.takahashirinta.ncrust.source.MusicSource
 import com.takahashirinta.ncrust.source.SourceIds
 import com.takahashirinta.ncrust.source.SourceRouter
@@ -948,7 +950,9 @@ class PlaybackService : MediaLibraryService() {
                             loadArtwork(itemArtwork)
                         }
                     }
-                    if ((!sameAsConfigured || payloadChanged) && itemSource != null && itemSongId != null && itemSongId > 0L) {
+                    if ((controllerOwnsQueue || !sameAsConfigured || payloadChanged) &&
+                        itemSource != null && itemSongId != null && itemSongId > 0L
+                    ) {
                         canRestoreCurrentItem = TogetherSession.memberPlayback.value.generation == null
                         persistPlaybackState(player.playWhenReady)
                     }
@@ -1173,10 +1177,39 @@ class PlaybackService : MediaLibraryService() {
         QqMusicSourceProvider.registerForPlayback(this)
         val revision = playRequestGeneration.current
         restartJob = scope.launch {
-            val resumed = (application as NcrustApplication).playback.resumeAfterServiceRestart(saved.songId, revision)
-            if (!resumed && !hasActivePlaybackIntent() && !hasPendingPlayback()) stopSelfResult(startId)
+            val playback = (application as NcrustApplication).playback
+            val savedTrack = TrackKey.of(PlaybackStateManager.getSourceKey(this@PlaybackService), saved.songId)
+            val controller = withContext(Dispatchers.IO) {
+                PlaybackStateManager.controllerQueueForResume(this@PlaybackService, savedTrack)
+            }
+            if (!playRequestGeneration.isCurrent(revision)) return@launch
+            val resumed = if (controller != null) resumeControllerPlaylist(controller, revision)
+                else playback.resumeAfterServiceRestart(saved.songId, revision)
+            if (!resumed && playRequestGeneration.isCurrent(revision) &&
+                !hasActivePlaybackIntent() && !hasPendingPlayback()
+            ) stopSelfResult(startId)
         }
         return START_STICKY
+    }
+
+    private suspend fun resumeControllerPlaylist(queue: PlaybackStateManager.ControllerResumeQueue, revision: Int): Boolean {
+        fun ownsRestart() = playRequestGeneration.isCurrent(revision) && TogetherSession.memberPlayback.value.generation == null
+        if (!ownsRestart()) return false
+        val resolved = withTimeoutOrNull(15_000L) {
+            resolveBrowseMediaItems(queue.tracks.map(::songItem), ::ownsRestart, queue.tracks)
+        } ?: return false
+        if (!ownsRestart()) return false
+        val index = resolved.indexOfFirst { it.index == queue.index }
+        if (index < 0) return false
+        val item = resolved[index].value
+        val content = item.localConfiguration?.offlineContent()
+        val position = if (content?.kind == OfflineContent.TRIAL && content.variant != queue.content?.variant) 0L
+            else PlaybackStateManager.getSongPosition(this, queue.tracks[queue.index].id)
+        acceptBrowseSelection(ownsQueue = true)
+        player.setMediaItems(resolved.map { it.value }, index, position)
+        player.playWhenReady = true
+        player.prepare()
+        return true
     }
 
     private fun persistServiceResumeIntent() {
@@ -1326,6 +1359,28 @@ class PlaybackService : MediaLibraryService() {
             sourceId = mediaSourceId,
             mediaId = mediaMediaId,
             resumeService = playing && canRestoreCurrentItem,
+            controllerQueue = controllerQueueForResume(),
+        )
+    }
+
+    private fun controllerQueueForResume(): PlaybackStateManager.ControllerResumeQueue? {
+        val playlist = controllerPlaylist() ?: return null
+        val referenced = playlist.items.mapIndexedNotNull { index, item ->
+            val details = item.browseDetails
+            val track = details?.track ?: TrackKey.fromMediaId(item.mediaId) ?: return@mapIndexedNotNull null
+            val metadata = details?.catalogMetadata ?: item.mediaMetadata
+            val song = songRefOf(track.source, track.id, track.sourceId, track.mediaId).copy(
+                name = metadata.title?.toString().orEmpty(),
+                artists = metadata.artist?.toString()?.let { listOf(ArtistItem(name = it)) },
+                album = AlbumItem(id = null, name = metadata.albumTitle?.toString(), picUrl = metadata.artworkUri?.toString()),
+                duration = metadata.durationMs,
+            )
+            IndexedValue(index, song)
+        }
+        val index = referenced.indexOfFirst { it.index == playlist.index }
+        if (index < 0) return null
+        return PlaybackStateManager.ControllerResumeQueue(
+            referenced.map { it.value }, index, playlist.items[playlist.index].localConfiguration?.offlineContent(),
         )
     }
 
@@ -1394,6 +1449,16 @@ class PlaybackService : MediaLibraryService() {
                 acceptBrowseSelection(ownsQueue = mediaItems.size > 1)
                 M3MediaSession.MediaItemsWithStartPosition(resolved.map { it.value }, index, position)
             }
+        }
+
+        override fun onPlayerInteractionFinished(
+            session: M3MediaSession,
+            controller: M3MediaSession.ControllerInfo,
+            playerCommands: Player.Commands,
+        ) {
+            if (controllerOwnsQueue && player.currentMediaItem != null &&
+                playerCommands.contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+            ) persistPlaybackState(player.playWhenReady)
         }
     }
 
@@ -1485,12 +1550,13 @@ class PlaybackService : MediaLibraryService() {
     internal suspend fun resolveBrowseMediaItems(
         mediaItems: List<MediaItem>,
         ownsRequest: () -> Boolean = { true },
+        references: List<SongItem>? = null,
     ): List<IndexedValue<MediaItem>> {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
-        val resolved = mediaItems.map { item ->
+        val resolved = mediaItems.mapIndexed { index, item ->
             if (!ownsRequest()) return emptyList()
             try {
-                resolveBrowseItem(item, accounts)
+                resolveBrowseItem(item, accounts, references?.getOrNull(index))
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1521,13 +1587,18 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** 车机点播：把 song:<id> 解析成当前音质档的可播放 URL。 */
-    private suspend fun resolveBrowseItem(item: MediaItem, accounts: Map<MusicSource, Long>): BrowseResolution? {
+    private suspend fun resolveBrowseItem(
+        item: MediaItem,
+        accounts: Map<MusicSource, Long>,
+        reference: SongItem?,
+    ): BrowseResolution? {
         if (item.localConfiguration != null) return null
         val (source, songId) = SourceIds.parseMediaId(item.mediaId) ?: return null
         val account = accounts.getValue(source)
         if (source.playbackAccountRevision() != account) return null
         // 浏览项只有身份，补全 QQ 取链需要的 songmid 和 media_mid。
-        val ref = withContext(Dispatchers.IO) { recoverPayload(applicationContext, source, songId) }
+        val ref = reference?.takeIf { TrackKey.ofSong(it) == TrackKey(source, songId) && it.isResolvable }
+            ?: withContext(Dispatchers.IO) { recoverPayload(applicationContext, source, songId) }
             ?: songRefOf(source, songId)
         if (source.playbackAccountRevision() != account) return null
         val link = SourceRouter.resolveUrl(ref, currentQualityLevel()) ?: return null
