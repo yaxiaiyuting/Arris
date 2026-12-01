@@ -3,6 +3,7 @@ package com.takahashirinta.ncrust.player
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.auth.NeteaseSessionChangedException
 import com.takahashirinta.ncrust.auth.NeteaseSessionGuard
+import com.takahashirinta.ncrust.network.AddressPreference
 import com.takahashirinta.ncrust.network.PlaybackNetworkRoute
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
@@ -183,6 +184,8 @@ class SongUrlTransportRetryTest {
                     SongUrlFetcher.onNetworkRouteChanged()
                     release.countDown()
                     assertEquals(ResolveFailureKind.NETWORK, old.await().failure?.kind)
+                    assertFalse(AddressPreference.isIpv6Preferred())
+                    assertFalse(AddressPreference.inBothFailedCooldown())
                     assertNotNull(SongUrlFetcher.fetch(song.id, "standard"))
                     assertEquals(3, count.get())
                 } finally {
@@ -191,6 +194,34 @@ class SongUrlTransportRetryTest {
             }
         } finally {
             release.countDown()
+        }
+    }
+
+    @Test fun firstFailureFromThePreviousRouteStartsNoRetry() = runBlocking {
+        val oldRequestStarted = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val audio = """{"data":[{"id":987654321,"code":200,"url":"https://fixture.invalid/audio.mp3","level":"standard","br":128000,"type":"mp3"}]}"""
+        intercept({ attempt ->
+            if (attempt == 1) {
+                oldRequestStarted.complete(Unit)
+                release.await()
+                throw IOException("fixture previous route")
+            }
+            audio
+        }) { count, _ ->
+            val old = async { SongUrlFetcher.fetchOutcome(song.id, "standard") }
+            try {
+                withTimeout(5_000L) { oldRequestStarted.await() }
+                SongUrlFetcher.onNetworkRouteChanged()
+                release.countDown()
+                assertEquals(ResolveFailureKind.NETWORK, old.await().failure?.kind)
+                assertEquals(1, count.get())
+                assertFalse(AddressPreference.isIpv6Preferred())
+                assertNotNull(SongUrlFetcher.fetch(song.id, "standard"))
+                assertEquals(2, count.get())
+            } finally {
+                release.countDown()
+            }
         }
     }
 

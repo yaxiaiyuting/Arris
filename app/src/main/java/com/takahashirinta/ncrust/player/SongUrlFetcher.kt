@@ -191,10 +191,9 @@ object SongUrlFetcher {
         synchronized(transportLock) {
             routeGeneration++
             transportCooldownUntil = 0L
+            // Address-family preference and cooldown belong to the same default route.
+            com.takahashirinta.ncrust.network.AddressPreference.clearFailoverState()
         }
-        // 换网之后地址族的可达性可能整个反过来（Wi-Fi 通 v6 / 蜂窝只通 v4），
-        // 上一张网的偏置不能带过来。
-        com.takahashirinta.ncrust.network.AddressPreference.clearFailoverState()
         // v4.1.10 · B：按 host 的「哪一族最近成功/失败」记忆同样是**这张网**的属性。
         com.takahashirinta.ncrust.network.AddressHealth.onNetworkRouteChanged()
         // v4.1.10 · C3：换网可能换一整套中间设备，「h2 会被复位」的结论也不作数。
@@ -204,11 +203,18 @@ object SongUrlFetcher {
         com.takahashirinta.ncrust.network.DnsCache.clear()
     }
 
-    private fun startCooldown(generation: Long) = synchronized(transportLock) {
-        if (generation == routeGeneration) {
-            transportCooldownUntil = System.nanoTime() / 1_000_000L + TRANSPORT_COOLDOWN_MS
+    /** The previous route cannot choose an address family or start a retry on the new one. */
+    private fun recordTransportFailure(generation: Long, streamReset: Boolean, retried: Boolean): Boolean? =
+        synchronized(transportLock) {
+            if (generation != routeGeneration) return@synchronized null
+            val preference = com.takahashirinta.ncrust.network.AddressPreference
+            val preferIpv6 = if (streamReset) preference.isIpv6Preferred() else preference.onTransportFailure()
+            if (retried) {
+                preference.noteBothFamiliesFailed()
+                transportCooldownUntil = preference.nowMs() + TRANSPORT_COOLDOWN_MS
+            }
+            preferIpv6
         }
-    }
 
     suspend fun fetch(songId: Long, level: String = "lossless"): SongUrlResult? =
         fetchOutcome(songId, level).result
@@ -388,20 +394,14 @@ object SongUrlFetcher {
                     // 切地址族，只会给自己加 3 分钟的错偏置。这类失败仍然走同一套「换连接重试
                     // 一次」（下面照样 evict + 清 DNS 缓存），只是不动地址族、不判 NETWORK。
                     val streamReset = com.takahashirinta.ncrust.network.StreamResetMemo.isStreamReset(e)
-                    val preferIpv6 = if (streamReset) {
-                        com.takahashirinta.ncrust.network.AddressPreference.isIpv6Preferred()
-                    } else {
-                        com.takahashirinta.ncrust.network.AddressPreference.onTransportFailure()
-                    }
+                    val preferIpv6 = recordTransportFailure(requestRoute, streamReset, retriedTransport)
+                        ?: return ResolveOutcome.failed(ResolveFailureKind.NETWORK, MusicSource.NETEASE)
                     if (retriedTransport) {
                         Log.w(TAG, "transport retry exhausted songId=$songId level=$tryLevel", e)
                         com.takahashirinta.ncrust.network.NetworkDiagnostics.logFailure(
                             SONG_URL_PATH, RetrofitClient.eapiHost, e,
                             "level=$tryLevel preferIpv6=$preferIpv6 retry=exhausted",
                         )
-                        // 两族都失败 ⇒ 进入冷却，接下来的歌不再"失败一次翻一面"地付两次 8s。
-                        com.takahashirinta.ncrust.network.AddressPreference.noteBothFamiliesFailed()
-                        startCooldown(requestRoute)
                         return ResolveOutcome.failed(ResolveFailureKind.NETWORK, MusicSource.NETEASE)
                     }
                     retriedTransport = true
