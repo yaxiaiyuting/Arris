@@ -21,13 +21,18 @@ import org.junit.Test
 class SongUrlTransportRetryTest {
     private fun field(owner: Any, name: String) = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }
     private val song = SongItem(987654321, "fixture", null, null, 200000)
-    private fun intercept(answer: (Int) -> String, block: suspend (AtomicInteger, () -> Long) -> Unit) = runBlocking {
+    private fun intercept(
+        answer: (Int) -> String,
+        observeCall: (Call) -> Unit = {},
+        block: suspend (AtomicInteger, () -> Long) -> Unit,
+    ) = runBlocking {
         val delegate = field(RetrofitClient, "plainClient\$delegate").get(RetrofitClient) as Lazy<*>
         val original = delegate.value
         val value = delegate.javaClass.getDeclaredField("_value").apply { isAccessible = true }
         val cooldown = field(SongUrlFetcher, "transportCooldownUntil")
         val count = AtomicInteger()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
+            observeCall(chain.call())
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
                 .body(answer(count.incrementAndGet()).toResponseBody()).build()
         }.build()
@@ -90,6 +95,42 @@ class SongUrlTransportRetryTest {
             }
         } finally {
             guard.replace(originalCookie)
+        }
+    }
+
+    @Test fun `capability lookup can finish after playback stops waiting`() = runBlocking {
+        val songId = song.id + 1L
+        val capabilityCall = CompletableDeferred<Call>()
+        val releaseCapability = CountDownLatch(1)
+        val audio = """{"data":[{"id":$songId,"code":200,"url":"https://fixture.invalid/audio.mp3","level":"standard","br":128000,"type":"mp3"}]}"""
+        val capability = """{"privileges":[{"id":$songId,"maxBrLevel":"hires","plLevel":"higher"}]}"""
+        try {
+            intercept(
+                answer = { attempt ->
+                    if (attempt == 2) {
+                        releaseCapability.await()
+                        capability
+                    } else audio
+                },
+                observeCall = { call ->
+                    if (call.request().url.encodedPath.endsWith("/song/detail")) capabilityCall.complete(call)
+                },
+            ) { count, _ ->
+                try {
+                    val first = withTimeout(4_000L) { requireNotNull(SongUrlFetcher.fetch(songId, "lossless")) }
+                    assertNull(first.songMaxLevel)
+                    val call = withTimeout(2_000L) { capabilityCall.await() }
+                    assertFalse("Only the playback wait should time out", call.isCanceled())
+                    releaseCapability.countDown()
+                    val second = withTimeout(4_000L) { requireNotNull(SongUrlFetcher.fetch(songId, "lossless")) }
+                    assertEquals("hires", second.songMaxLevel)
+                    assertEquals(3, count.get())
+                } finally {
+                    releaseCapability.countDown()
+                }
+            }
+        } finally {
+            releaseCapability.countDown()
         }
     }
 

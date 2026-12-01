@@ -28,6 +28,7 @@ import com.takahashirinta.ncrust.network.RetrofitClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
@@ -447,10 +448,13 @@ object SongUrlFetcher {
      * 砍掉它反而更浪费；③ 并发同 key 走 [inFlightCapability] 合并，两首歌不会各发一份。
      * 代价：进程在请求返回前被杀时那通请求白跑（上限 8 秒，且只在需要判降级的曲目上发）。
      */
-    private suspend fun awaitQualityCapability(songId: Long, session: Long, budgetMs: Long): QualityCapability? =
-        withTimeoutOrNull(budgetMs) {
+    private suspend fun awaitQualityCapability(songId: Long, session: Long, budgetMs: Long): QualityCapability? {
+        qualityCapabilityCache[songId]?.takeIf { it.session == session }?.let { return it }
+        val pending = capabilityScope.async {
             inFlightCapability.run(CapabilityKey(songId, session)) { fetchQualityCapability(songId, session) }
         }
+        return withTimeoutOrNull(budgetMs) { pending.await() }
+    }
 
     /**
      * maxBrLevel describes the catalog; plLevel describes playback for this login.
