@@ -20,6 +20,7 @@ import com.takahashirinta.ncrust.NcrustApplication
 import com.takahashirinta.ncrust.QueueModes
 import com.takahashirinta.ncrust.account.FreeTrialInfo
 import com.takahashirinta.ncrust.account.PlaybackItem
+import com.takahashirinta.ncrust.account.TrialPlaybackSetting
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.bili.BiliAuthStore
 import com.takahashirinta.ncrust.bili.BiliCredential
@@ -284,11 +285,11 @@ class BackgroundQueueTest {
                     main { CookieManager.advanceGeneration(app) }
                     releaseSecond.complete(Unit)
                     val finished = withTimeout(5_000L) { resolved.await() }
-                    assertTrue(finished.all { it.localConfiguration == null })
+                    assertTrue(finished.isEmpty())
                     assertEquals(null, OfflineUrlStore.contentForUrl(app, firstUrl))
                     val fresh = withContext(Dispatchers.Main) { service.resolveBrowseMediaItems(items) }
-                    assertTrue(fresh.all { it.localConfiguration != null })
-                    assertEquals(firstUrl, fresh.first().localConfiguration?.uri.toString())
+                    assertEquals(items.map { it.mediaId }, fresh.map { it.value.mediaId })
+                    assertEquals(firstUrl, fresh.first().value.localConfiguration?.uri.toString())
                 } finally {
                     releaseSecond.complete(Unit)
                 }
@@ -322,7 +323,7 @@ class BackgroundQueueTest {
                                 ),
                             )
                     })
-                    service.resolveBrowseMediaItems(listOf(MediaItem.Builder().setMediaId(full.mediaId).build())).single()
+                    service.resolveBrowseMediaItems(listOf(MediaItem.Builder().setMediaId(full.mediaId).build())).single().value
                 }
                 main {
                     assertFalse("Resolving a preview must leave the full item classified as full", app.playback.currentIsTrial.value)
@@ -344,6 +345,72 @@ class BackgroundQueueTest {
                 }
             } finally {
                 main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun mediaSessionSkipsBrowsePreviewsAndKeepsTheRequestedFullTrackPosition() {
+        val active = prepareTracks(gapless = false).first()
+        val previewId = 961_030L
+        val firstFullId = 961_031L
+        val secondFullId = 961_032L
+        val lastFullId = 961_033L
+        val mediaItems = listOf(previewId, firstFullId, secondFullId, lastFullId)
+            .map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val queue = listOf(mediaItems[0], mediaItems[1], mediaItems[0], mediaItems[2])
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = settings.getBoolean(TrialPlaybackSetting.KEY, TrialPlaybackSetting.DEFAULT)
+        val uri = "asset:///playback-regression-silence.wav"
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val controllerFuture = onMain {
+                val session = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                MediaController.Builder(app, session).buildAsync()
+            }
+            try {
+                val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                val player = onMain { requireNotNull(PlaybackService.instance).player }
+                main {
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult =
+                            SongUrlResult(
+                                uri, "standard",
+                                playbackItem = PlaybackItem(
+                                    url = uri, code = 200, level = "standard",
+                                    freeTrialInfo = FreeTrialInfo(0, 15).takeIf { song.id == previewId },
+                                ),
+                            )
+                    })
+                    controller.setMediaItems(queue, 1, 9_000L)
+                    controller.prepare()
+                }
+                await("The requested full track keeps its position and the preview is removed") {
+                    player.currentMediaItem?.mediaId == "song:$firstFullId" &&
+                        player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == "song:$secondFullId" &&
+                        player.currentPosition >= 9_000L
+                }
+                main {
+                    controller.setMediaItems(queue, 2, 15_000L)
+                    controller.prepare()
+                }
+                await("Selecting a preview starts the next full track at its own beginning") {
+                    player.currentMediaItem?.mediaId == "song:$secondFullId" && player.mediaItemCount == 1 &&
+                        player.currentPosition < 5_000L
+                }
+                main { controller.addMediaItems(listOf(mediaItems.first(), mediaItems.last())) }
+                await("Adding items appends only the full track") {
+                    player.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == "song:$lastFullId"
+                }
+            } finally {
+                main {
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, previous).apply()
+                    MediaController.releaseFuture(controllerFuture)
                     SourceRouter.register(original)
                     app.playback.stopService()
                 }

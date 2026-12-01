@@ -1315,7 +1315,7 @@ class PlaybackService : MediaLibraryService() {
 
     /**
      * 车机浏览树：根 → 每日推荐 / 私人 FM / 我的收藏；文件夹 → 歌曲列表。
-     * 车机点播时经 [onAddMediaItems] 把 song:<id> 解析成可播放 URL。
+     * 车机点播时把 song:<id> 解析成可播放 URL。
      */
     private fun libraryCallback() = object : MediaLibrarySession.Callback {
         override fun onGetLibraryRoot(
@@ -1347,14 +1347,41 @@ class PlaybackService : MediaLibraryService() {
             mediaSession: M3MediaSession,
             controller: M3MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>
-        ): ListenableFuture<MutableList<MediaItem>> {
-            val future = SettableFuture.create<MutableList<MediaItem>>()
-            val request = scope.launch {
-                future.set(resolveBrowseMediaItems(mediaItems))
-            }
-            request.invokeOnCompletion { failure -> if (failure != null) future.setException(failure) }
-            return future
+        ): ListenableFuture<MutableList<MediaItem>> = resolveBrowseRequest(mediaItems) { resolved ->
+            resolved.mapTo(ArrayList(resolved.size)) { it.value }
         }
+
+        override fun onSetMediaItems(
+            mediaSession: M3MediaSession,
+            controller: M3MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<M3MediaSession.MediaItemsWithStartPosition> = resolveBrowseRequest(mediaItems) { resolved ->
+            if (mediaItems.isNotEmpty() && resolved.isEmpty()) return@resolveBrowseRequest null
+            val index = if (startIndex == C.INDEX_UNSET || mediaItems.isEmpty()) startIndex else {
+                resolved.indexOfFirst { it.index >= startIndex }.takeIf { it >= 0 } ?: return@resolveBrowseRequest null
+            }
+            // A selected preview can be skipped to the next item, whose position starts fresh.
+            val position = if (index == C.INDEX_UNSET || resolved.getOrNull(index)?.index == startIndex) {
+                startPositionMs
+            } else C.TIME_UNSET
+            M3MediaSession.MediaItemsWithStartPosition(resolved.map { it.value }, index, position)
+        }
+    }
+
+    private fun <T : Any> resolveBrowseRequest(
+        mediaItems: List<MediaItem>,
+        reply: (List<IndexedValue<MediaItem>>) -> T?,
+    ): ListenableFuture<T> {
+        val future = SettableFuture.create<T>()
+        val request = scope.launch {
+            val result = reply(resolveBrowseMediaItems(mediaItems))
+            if (result == null) future.setException(UnsupportedOperationException("No playable media at the requested index"))
+            else future.set(result)
+        }
+        request.invokeOnCompletion { failure -> if (failure != null) future.setException(failure) }
+        return future
     }
 
     private fun rootItem(): MediaItem = folderItem(ROOT_ID, "Arris")
@@ -1406,7 +1433,7 @@ class PlaybackService : MediaLibraryService() {
 
     private data class BrowseResolution(val source: MusicSource, val link: SongUrlResult)
 
-    internal suspend fun resolveBrowseMediaItems(mediaItems: List<MediaItem>): MutableList<MediaItem> {
+    internal suspend fun resolveBrowseMediaItems(mediaItems: List<MediaItem>): List<IndexedValue<MediaItem>> {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
         val resolved = mediaItems.map { item ->
             try {
@@ -1418,13 +1445,21 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         currentCoroutineContext().ensureActive()
+        val playPreviews = TrialPlaybackSetting.read(settings)
         // A later item can suspend long enough for a login change. Publish as a batch.
-        return mediaItems.mapIndexedTo(ArrayList(mediaItems.size)) { index, item ->
+        return mediaItems.mapIndexedNotNull { index, item ->
+            item.localConfiguration?.let { configured ->
+                if (!playPreviews && configured.offlineContent()?.kind == OfflineContent.TRIAL) return@mapIndexedNotNull null
+                return@mapIndexedNotNull IndexedValue(index, item)
+            }
             val resolution = resolved[index]
             if (resolution == null || resolution.source.playbackAccountRevision() != accounts[resolution.source]) {
-                item
-            } else {
-                runCatching { applyBrowseResolution(item, resolution) }.getOrDefault(item)
+                return@mapIndexedNotNull null
+            }
+            val content = resolution.link.offlineContent()
+            if (!playPreviews && content.kind == OfflineContent.TRIAL) return@mapIndexedNotNull null
+            runCatching { applyBrowseResolution(item, resolution.link, content) }.getOrNull()?.let {
+                IndexedValue(index, it)
             }
         }
     }
@@ -1443,12 +1478,12 @@ class PlaybackService : MediaLibraryService() {
         return BrowseResolution(source, link)
     }
 
-    private fun applyBrowseResolution(item: MediaItem, resolution: BrowseResolution): MediaItem {
-        val result = OfflineUrlStore.rememberResult(this, resolution.link)
+    private fun applyBrowseResolution(item: MediaItem, link: SongUrlResult, content: OfflineContent): MediaItem {
+        val result = OfflineUrlStore.rememberResult(this, link)
         // The content proof follows the actual item, including URLs without an offline key.
         return item.buildUpon()
             .setUri(result.url)
-            .setTag(result.offlineContent().takeIf { it.known })
+            .setTag(content.takeIf { it.known })
             .build()
     }
 
@@ -1536,10 +1571,10 @@ class PlaybackService : MediaLibraryService() {
         return true
     }
 
-    fun currentOfflineContent(): OfflineContent? {
-        val item = player.currentMediaItem?.localConfiguration ?: return null
-        return (item.tag as? OfflineContent) ?: OfflineUrlStore.contentForUrl(this, item.uri.toString())
-    }
+    private fun MediaItem.LocalConfiguration.offlineContent(): OfflineContent? =
+        (tag as? OfflineContent) ?: OfflineUrlStore.contentForUrl(this@PlaybackService, uri.toString())
+
+    fun currentOfflineContent(): OfflineContent? = player.currentMediaItem?.localConfiguration?.offlineContent()
 
     /** An empty timeline can only recover an item that was explicitly detached by an error. */
     private fun recoveryTrack(): TrackKey? {
