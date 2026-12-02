@@ -13,7 +13,7 @@ internal class QueueSessionPlayer(
     player: Player,
     private val nextAction: () -> Unit,
     private val previousAction: () -> Unit,
-    private val pauseOrStopAction: () -> Unit = {},
+    private val interruptAction: (paused: Boolean) -> Unit = {},
     private val resumeAction: () -> Boolean = { false },
     private val usesControllerQueue: () -> Boolean = { false },
 ) : ForwardingSimpleBasePlayer(object : ForwardingPlayer(player) {
@@ -26,12 +26,12 @@ internal class QueueSessionPlayer(
 }) {
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         if (playWhenReady && resumeAction()) return Futures.immediateVoidFuture()
-        if (!playWhenReady) pauseOrStopAction()
+        if (!playWhenReady) interruptAction(true)
         return super.handleSetPlayWhenReady(playWhenReady)
     }
 
     override fun handleStop(): ListenableFuture<*> {
-        pauseOrStopAction()
+        interruptAction(false)
         return super.handleStop()
     }
 

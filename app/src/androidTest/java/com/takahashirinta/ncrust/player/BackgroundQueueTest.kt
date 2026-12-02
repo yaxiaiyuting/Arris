@@ -1582,16 +1582,22 @@ class BackgroundQueueTest {
 
     @Test
     fun recoveryWaitsForTheNextControllerItemAfterADisallowedPreview() =
-        verifyControllerPreviewRecovery(waitForSuccessor = true)
+        verifyControllerPreviewRecovery(PreviewRecovery.WAITING)
 
     @Test
     fun controllerPauseCancelsWaitingForTheTrackAfterADisallowedPreview() =
-        verifyControllerPreviewRecovery(waitForSuccessor = true, pause = true)
+        verifyControllerPreviewRecovery(PreviewRecovery.PAUSED)
 
-    private fun verifyControllerPreviewRecovery(waitForSuccessor: Boolean = false, pause: Boolean = false) {
+    @Test
+    fun controllerPlayResumesThePausedQueueAfterADisallowedPreview() =
+        verifyControllerPreviewRecovery(PreviewRecovery.RESUMED)
+
+    private enum class PreviewRecovery { READY, WAITING, PAUSED, RESUMED }
+
+    private fun verifyControllerPreviewRecovery(mode: PreviewRecovery = PreviewRecovery.READY) {
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val previous = TrialPlaybackSetting.read(settings)
-        val releaseSuccessor = if (waitForSuccessor) CompletableDeferred<Unit>() else null
+        val releaseSuccessor = if (mode != PreviewRecovery.READY) CompletableDeferred<Unit>() else null
         val clip = "asset:///playback-regression-silence.wav?trial=controller"
         val result = SongUrlResult(
             clip, "standard", playbackItem = PlaybackItem(url = clip, code = 200, freeTrialInfo = FreeTrialInfo(0, 15)),
@@ -1610,16 +1616,22 @@ class BackgroundQueueTest {
                     await("The preview is withdrawn while the successor is pending", timeoutMs = 4_000L) {
                         !service.hasPlayableItem() && startMode() == Service.START_STICKY
                     }
-                    if (pause) {
+                    if (mode == PreviewRecovery.PAUSED || mode == PreviewRecovery.RESUMED) {
                         main { controller.pause() }
                         await("Controller pause cancels the pending transition", timeoutMs = 4_000L) {
                             startMode() == Service.START_NOT_STICKY
                         }
                     }
                     releaseSuccessor.complete(Unit)
-                    if (pause) {
+                    if (mode == PreviewRecovery.PAUSED) {
                         main { assertFalse(service.hasPlayableItem()) }
                         return@withFailedControllerPlaylist
+                    }
+                    if (mode == PreviewRecovery.RESUMED) {
+                        main {
+                            assertFalse(service.hasPlayableItem())
+                            controller.play()
+                        }
                     }
                     await("Both permitted tracks return to the timeline") { service.player.mediaItemCount == 2 }
                 }

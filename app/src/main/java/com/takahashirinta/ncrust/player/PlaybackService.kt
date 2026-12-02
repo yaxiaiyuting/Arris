@@ -190,6 +190,7 @@ class PlaybackService : MediaLibraryService() {
         val index: Int,
         val pendingFill: ControllerQueueFill?,
     )
+    private data class ControllerTrialSkip(val playlist: ControllerPlaylist, val revision: Int)
     private data class FailedPlayback(
         val track: TrackKey,
         val positionMs: Long,
@@ -207,6 +208,7 @@ class PlaybackService : MediaLibraryService() {
     private var pcmDemandJob: Job? = null
     private var isServiceStarted = false
     private var playbackTransitionJob: Job? = null
+    private var controllerTrialSkip: ControllerTrialSkip? = null
     private var canRestoreCurrentItem = true
     private var controllerAdvanceSaved = false
     private data class PendingSelection(val revision: Int, val roomGeneration: Long?)
@@ -1141,7 +1143,7 @@ class PlaybackService : MediaLibraryService() {
             }
             "pause" -> {
                 PlaybackStateManager.saveServiceResumeIntent(this, false)
-                interruptPlayback()
+                interruptPlayback(rememberControllerSkip = true)
                 player.pause()
             }
             "resume" -> { resumePlayback() }
@@ -1496,6 +1498,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun cancelPlaybackTransition() {
+        controllerTrialSkip = null
         val pending = playbackTransitionJob
         playbackTransitionJob = null
         if (pending?.isActive == true) {
@@ -2064,10 +2067,15 @@ class PlaybackService : MediaLibraryService() {
         playbackRecoveryJob = null
     }
 
-    private fun interruptPlayback() {
+    private fun interruptPlayback(rememberControllerSkip: Boolean = false) {
+        val skip = controllerTrialSkip?.takeIf {
+            rememberControllerSkip && ownsServiceRestart(it.revision) && controllerOwnsQueue && !hasPlayableItem()
+        }
         cancelPlaybackTransition()
         resetPlaybackRecovery()
         onPlaybackInterrupted?.invoke()
+        // Pause revokes the old request. An explicit play can issue a new request for this queue.
+        controllerTrialSkip = skip?.copy(revision = playRequestGeneration.current)
     }
 
     /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
@@ -2251,23 +2259,29 @@ class PlaybackService : MediaLibraryService() {
         player.pause()
         player.clearMediaItems()
         val revision = playRequestGeneration.current
-        fun ownsSkip() = ownsServiceRestart(revision) && controllerOwnsQueue && !hasPlayableItem()
+        val skip = ControllerTrialSkip(playlist, revision)
+        controllerTrialSkip = skip
+        fun ownsSkip() = controllerTrialSkip === skip && ownsServiceRestart(revision) && controllerOwnsQueue && !hasPlayableItem()
         val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
         playbackTransitionJob = scope.launch {
-            val resolved = resolveStandalonePlayback(revision) {
-                lookupControllerQueue(upcoming, ::ownsSkip, deadline, parallel = true)
+            try {
+                val resolved = resolveStandalonePlayback(revision) {
+                    lookupControllerQueue(upcoming, ::ownsSkip, deadline, parallel = true)
+                }
+                if (resolved == null || !ownsSkip()) return@launch
+                val ready = reusableControllerItems(playlist, replacement = null)
+                val installed = ready.mapTo(ArrayList(ready.size + resolved.items.size)) { it.value }
+                val insertion = ready.count { it.index < fill.upcomingInsertionIndex }
+                installed.addAll(insertion, resolved.items.map { it.value })
+                val next = ready.count { it.index < playlist.index }
+                if (next >= installed.size) return@launch
+                pendingControllerFill = buildControllerFill(fill.earlier, null, installed, deadline)
+                player.setMediaItems(installed, next, 0L)
+                player.playWhenReady = true
+                player.prepare()
+            } finally {
+                if (controllerTrialSkip === skip) controllerTrialSkip = null
             }
-            if (resolved == null || !ownsSkip()) return@launch
-            val ready = reusableControllerItems(playlist, replacement = null)
-            val installed = ready.mapTo(ArrayList(ready.size + resolved.items.size)) { it.value }
-            val insertion = ready.count { it.index < fill.upcomingInsertionIndex }
-            installed.addAll(insertion, resolved.items.map { it.value })
-            val next = ready.count { it.index < playlist.index }
-            if (next >= installed.size) return@launch
-            pendingControllerFill = buildControllerFill(fill.earlier, null, installed, deadline)
-            player.setMediaItems(installed, next, 0L)
-            player.playWhenReady = true
-            player.prepare()
         }
     }
 
@@ -2874,6 +2888,12 @@ class PlaybackService : MediaLibraryService() {
 
     private fun resumePlayback() {
         if (playbackTransitionJob?.isActive == true) return
+        val skip = controllerTrialSkip
+        controllerTrialSkip = null
+        if (skip != null && ownsServiceRestart(skip.revision) && controllerOwnsQueue && !hasPlayableItem()) {
+            skipControllerTrial(skip.playlist)
+            return
+        }
         resetPlaybackRecovery()
         if (onPlaybackResumeRequested?.invoke() == true) return
         // **空播放列表绝不能 play()**（v3.8.1 修）。
