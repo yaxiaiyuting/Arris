@@ -1754,7 +1754,9 @@ class PlaybackService : MediaLibraryService() {
         }
 
         val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
-        val selected = lookupControllerQueue(ControllerQueueSegment(listOf(mediaItems[requested])), ownsRequest, deadline).items
+        val selected = lookupControllerQueue(
+            ControllerQueueSegment(listOf(mediaItems[requested])), ownsRequest, deadline, parallel = true,
+        ).items
         val following = ControllerQueueSegment(mediaItems.subList(requested + 1, mediaItems.size))
         val ready = selected.ifEmpty { lookupControllerQueue(following, ownsRequest, deadline, parallel = true).items }
             .map { it.value }

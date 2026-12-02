@@ -889,6 +889,60 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aNewSourceLoginReopensThePendingControllerSelection() {
+        val active = prepareTracks(gapless = false).first()
+        val selected = 961_185L
+        val requested = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val silence = "asset:///playback-regression-silence.wav"
+        assertTrue(OfflineAudioCache.removeSong(app, selected))
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                withController { controller ->
+                    main {
+                        val previousAccount = CookieManager.snapshot().loginGeneration
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                val account = CookieManager.snapshot().loginGeneration
+                                if (song.id == selected && account == previousAccount) {
+                                    requested.complete(Unit)
+                                    try {
+                                        awaitCancellation()
+                                    } finally {
+                                        cancelled.complete(Unit)
+                                    }
+                                }
+                                return SongUrlResult("$silence?login=$account", level)
+                            }
+                        })
+                        controller.setMediaItem(MediaItem.Builder().setMediaId("song:$selected").build(), 6_000L)
+                        controller.prepare()
+                    }
+                    await("The selected track first uses the old login") { requested.isCompleted }
+                    val currentAccount = onMain {
+                        CookieManager.advanceGeneration(app)
+                        CookieManager.snapshot().loginGeneration
+                    }
+                    await("Changing the login cancels the old selection lookup", timeoutMs = 4_000L) { cancelled.isCompleted }
+                    awaitPlaying(selected)
+                    main {
+                        assertEquals("$silence?login=$currentAccount", service.player.currentMediaItem?.localConfiguration?.uri?.toString())
+                        assertTrue(service.player.currentPosition >= 6_000L)
+                    }
+                }
+            } finally {
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun changingAccountsDuringControllerFillReopensItsPendingTracks() {
         val active = prepareTracks(gapless = false).first()
         val tracks = (961_151L..961_153L).toList()
