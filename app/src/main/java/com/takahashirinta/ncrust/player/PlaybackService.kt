@@ -90,6 +90,7 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.google.common.util.concurrent.SettableFuture
 import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.library.LibraryManager
+import com.takahashirinta.ncrust.network.BoundedParallel
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.DefaultNetworkObserver
 import com.takahashirinta.ncrust.network.NetworkAvailability
@@ -1307,11 +1308,12 @@ class PlaybackService : MediaLibraryService() {
 
     private suspend fun lookupControllerQueue(
         segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long, preferredIndex: Int = C.INDEX_UNSET,
+        parallel: Boolean = false,
     ): BrowseBatch {
         val budget = deadline - SystemClock.elapsedRealtime()
         if (segment.items.isEmpty() || budget <= 0L) return BrowseBatch(emptyList(), emptySet())
         return resolveBrowseBatch(segment.items, ownsRequest, references = segment.references,
-            preferredIndex = preferredIndex, lookupBudgetMs = budget)
+            preferredIndex = preferredIndex, lookupBudgetMs = budget, parallel = parallel)
     }
 
     private fun ControllerQueueFill.matches(items: List<MediaItem>): Boolean =
@@ -1345,7 +1347,7 @@ class PlaybackService : MediaLibraryService() {
             try {
                 val upcoming = fill.upcoming
                 if (upcoming != null) {
-                    val next = lookupControllerQueue(upcoming, ::ownsFill, fill.deadline).items.map { it.value }
+                    val next = lookupControllerQueue(upcoming, ::ownsFill, fill.deadline, parallel = true).items.map { it.value }
                     if (!stillInstalled()) return@launch
                     fill.upcoming = null
                     if (next.isNotEmpty()) {
@@ -1354,7 +1356,8 @@ class PlaybackService : MediaLibraryService() {
                     }
                     persistPlaybackState(hasActivePlaybackIntent())
                 }
-                val earlier = lookupControllerQueue(fill.earlier, ::ownsFill, fill.deadline, fill.earlier.items.lastIndex).items
+                val earlier = lookupControllerQueue(fill.earlier, ::ownsFill, fill.deadline,
+                    fill.earlier.items.lastIndex, parallel = true).items
                 if (!stillInstalled()) return@launch
                 pendingControllerFill = null
                 insertRestoredControllerItems(0, earlier.map { it.value })
@@ -1841,26 +1844,31 @@ class PlaybackService : MediaLibraryService() {
         references: List<SongItem>? = null,
         preferredIndex: Int = C.INDEX_UNSET,
         lookupBudgetMs: Long = BROWSE_LOOKUP_BUDGET_MS,
+        parallel: Boolean = false,
     ): BrowseBatch {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
         val resolved = arrayOfNulls<BrowseResolution>(mediaItems.size)
-        suspend fun lookup() {
-            val order: Iterable<Int> = if (preferredIndex in 1 until mediaItems.size) {
-                (preferredIndex until mediaItems.size) + (preferredIndex - 1 downTo 0)
-            } else mediaItems.indices
-            for (index in order) {
-                if (!ownsRequest()) return
-                resolved[index] = try {
-                    resolveBrowseItem(mediaItems[index], accounts, references?.getOrNull(index))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
+        val order: Iterable<Int> = if (preferredIndex in 1 until mediaItems.size) {
+            (preferredIndex until mediaItems.size) + (preferredIndex - 1 downTo 0)
+        } else mediaItems.indices
+        suspend fun lookup(index: Int) {
+            if (!ownsRequest()) return
+            resolved[index] = try {
+                resolveBrowseItem(mediaItems[index], accounts, references?.getOrNull(index))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
             }
         }
         // Keep links resolved before the lookup budget expires, in the original playlist order.
-        withTimeoutOrNull(lookupBudgetMs) { lookup() }
+        withTimeoutOrNull(lookupBudgetMs) {
+            if (parallel && mediaItems.size > 1) {
+                BoundedParallel.runAll(order.map { index -> suspend { lookup(index) } })
+            } else {
+                for (index in order) lookup(index)
+            }
+        }
         currentCoroutineContext().ensureActive()
         if (!ownsRequest()) return BrowseBatch(emptyList(), emptySet())
         val playPreviews = TrialPlaybackSetting.read(settings)

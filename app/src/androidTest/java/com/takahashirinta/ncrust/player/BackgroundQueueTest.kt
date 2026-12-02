@@ -1517,6 +1517,10 @@ class BackgroundQueueTest {
         verifyControllerRestart(ControllerRestart.PAUSED_SUCCESSOR)
 
     @Test
+    fun aHangingSuccessorDoesNotHideAnAlreadyPlayableTrackBehindIt() =
+        verifyControllerRestart(ControllerRestart.BLOCKED_SUCCESSOR)
+
+    @Test
     fun systemRestartSkipsAConfirmedDisabledPreviewWithinTheControllerPlaylist() =
         verifyControllerRestart(ControllerRestart.SKIP_PREVIEW)
 
@@ -1548,7 +1552,7 @@ class BackgroundQueueTest {
         FRESH(961_050L), CACHED(961_054L), SLOW_HISTORY(961_058L), SKIP_PREVIEW(961_062L), MISSING_CURRENT(961_066L),
         RECREATED_OFFLINE(961_074L), PAUSED_OFFLINE(961_078L), CHANGED_ACCOUNT(961_086L),
         FULL_FROM_PREVIEW(961_100L), SAME_PREVIEW(961_104L), DEFERRED_HISTORY(961_114L), REPLACED_HISTORY(961_118L),
-        LATE_SUCCESSOR(961_122L), PAUSED_SUCCESSOR(961_126L),
+        LATE_SUCCESSOR(961_122L), PAUSED_SUCCESSOR(961_126L), BLOCKED_SUCCESSOR(961_141L),
     }
 
     private fun verifyControllerRestart(mode: ControllerRestart) {
@@ -1592,6 +1596,7 @@ class BackgroundQueueTest {
                             if (restarted) {
                                 requestedAfterRestart.add(song.id)
                                 if (waitsForSuccessor && song.id == tracks[2]) releaseSuccessor.await()
+                                if (mode == ControllerRestart.BLOCKED_SUCCESSOR && song.id == tracks[2]) awaitCancellation()
                                 if (song.id == tracks.first()) {
                                     if (mode == ControllerRestart.SLOW_HISTORY) awaitCancellation()
                                     if (mode == ControllerRestart.DEFERRED_HISTORY || mode == ControllerRestart.REPLACED_HISTORY) {
@@ -1692,6 +1697,18 @@ class BackgroundQueueTest {
             val skippedPreview = mode == ControllerRestart.SKIP_PREVIEW
             val resumedId = if (skippedPreview) tracks[2] else selected
             awaitPlaying(resumedId, timeoutMs = 8_000L)
+            if (mode == ControllerRestart.BLOCKED_SUCCESSOR) {
+                await("The later item is fetched despite the hanging successor", timeoutMs = 4_000L) {
+                    tracks.last() in requestedAfterRestart
+                }
+                finishCurrentTrack()
+                awaitPlaying(tracks.last(), timeoutMs = 17_000L)
+                main {
+                    assertEquals(listOf("song:$selected", "song:${tracks.last()}"),
+                        List(fresh.player.mediaItemCount) { fresh.player.getMediaItemAt(it).mediaId })
+                }
+                return
+            }
             if (waitsForSuccessor) {
                 verifyLateControllerSuccessor(fresh, tracks, releaseSuccessor, mode == ControllerRestart.PAUSED_SUCCESSOR)
                 return
