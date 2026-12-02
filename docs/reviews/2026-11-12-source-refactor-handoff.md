@@ -1,5 +1,9 @@
 # Arris 主线源码查验与交接
 
+## 12 月 2 日缓存重新获得播放资格后唤醒续播
+
+无声 Android 14 复现完整音频落盘时仍有不可播标记，随后清除标记却没有唤醒等待。缓存更新通知现在也覆盖恢复播放资格的情况。Android 14 和 16 均验证标记有效时保持等待，明确恢复资格后离线续播，并可继续原下一首。覆盖运行中的手机服务和重建后的车机服务。
+
 ## 12 月 2 日 Android 16 实际重启进程后可离线使用新补齐的缓存
 
 在无声 Android 16 上，手机在 WAV 首尾均有缓存、中间缺段的 8000 毫秒处读错。结束应用进程后，系统自行将播放服务从 PID 9374 重启为 9502。新进程保留 8000 毫秒断点和原等待期限。通过 Media3 数据源提交完整标准档后，仍在断网状态从 8000 毫秒开始播放，并可切到队列中的原下一首。[系统与播放器日志](/home/duanjb666/.cache/arris-gapped-recovery-H0j2WR/gapped-process-activity-api36.log) [结果记录](/home/duanjb666/.cache/arris-gapped-recovery-H0j2WR/gapped-process-fill-api36.json)

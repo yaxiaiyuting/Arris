@@ -94,9 +94,9 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
      *   就该重新判。传进来的 url 与索引里存的那条不一致时直接忽略 —— 那说明索引已经被
      *   新 URL 覆盖，旧结论已经没有意义。
      */
-    fun setPlaybackUsable(key: String, url: String, usable: Boolean) {
-        if (map[key]?.url != url) return
-        if (usable) failedKeys.remove(key) else failedKeys.add(key)
+    fun setPlaybackUsable(key: String, url: String, usable: Boolean): Boolean {
+        if (map[key]?.url != url) return false
+        return if (usable) failedKeys.remove(key) else failedKeys.add(key)
     }
 
     /**
@@ -105,8 +105,10 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
      * 为什么跟着账号走：URL 上的 403 大多是**会员/版权判定**的结果，换一个账号再试同一条
      * 离线条目是完全合理的；把上一个账号的结论留着，等于让新账号的离线兜底一直少一档。
      */
-    fun clearFailures() {
+    fun clearFailures(): Boolean {
+        if (failedKeys.isEmpty()) return false
         failedKeys.clear()
+        return true
     }
 
     /**
@@ -287,7 +289,8 @@ object OfflineUrlStore {
      */
     internal fun setPlaybackUsable(url: String, usable: Boolean) {
         val key = OfflineKeys.keyOf(url) ?: return
-        synchronized(this) { index?.setPlaybackUsable(key, url, usable) }
+        val changed = synchronized(this) { index?.setPlaybackUsable(key, url, usable) == true }
+        if (usable && changed) OfflineAudioCache.notifyPlaybackAvailabilityChanged()
     }
 
     /**
@@ -297,7 +300,8 @@ object OfflineUrlStore {
      * 换了身份就该重新判一次；否则上一个账号的坏链会一直关着这个档位的离线兜底。
      */
     internal fun clearPlaybackFailures() {
-        synchronized(this) { index?.clearFailures() }
+        val changed = synchronized(this) { index?.clearFailures() == true }
+        if (changed) OfflineAudioCache.notifyPlaybackAvailabilityChanged()
     }
 
     fun rememberResult(context: Context, result: SongUrlResult): SongUrlResult {

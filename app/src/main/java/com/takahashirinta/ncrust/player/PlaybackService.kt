@@ -197,7 +197,7 @@ class PlaybackService : MediaLibraryService() {
         val pendingFill: ControllerQueueFill?,
     )
     private data class ControllerTrialSkip(val playlist: ControllerPlaylist, val revision: Int)
-    private data class RecoveryCacheCheck(val fileUpdates: Long, val allowTrial: Boolean)
+    private data class RecoveryCacheCheck(val cacheRevision: Long, val allowTrial: Boolean)
     private data class FailedPlayback(
         val track: TrackKey,
         val positionMs: Long,
@@ -1387,7 +1387,7 @@ class PlaybackService : MediaLibraryService() {
             if (ownsServiceRestart(revision) && !routes.snapshot().online) {
                 PlaybackStateManager.saveServiceResumeIntent(this@PlaybackService, true)
                 combine(
-                    routes.changes(), OfflineAudioCache.fileUpdates, TogetherSession.memberPlayback,
+                    routes.changes(), OfflineAudioCache.playbackChanges, TogetherSession.memberPlayback,
                     playRequestGeneration.changes,
                 ) { route, _, member, playback ->
                     route.online || member.generation != null || playback != revision
@@ -2275,10 +2275,10 @@ class PlaybackService : MediaLibraryService() {
         if (playbackRecoveryJob?.isActive == true) return
         val allowTrial = cachedFailure != null && TrialPlaybackSetting.read(settings)
         if (cachedFailure != null) {
-            val fileUpdates = OfflineAudioCache.fileUpdates.value
+            val cacheRevision = OfflineAudioCache.playbackChanges.value
             val lastCheck = cachedFailure.lastCacheCheck
-            if (lastCheck?.fileUpdates == fileUpdates && lastCheck.allowTrial == allowTrial) return
-            cachedFailure.lastCacheCheck = RecoveryCacheCheck(fileUpdates, allowTrial)
+            if (lastCheck?.cacheRevision == cacheRevision && lastCheck.allowTrial == allowTrial) return
+            cachedFailure.lastCacheCheck = RecoveryCacheCheck(cacheRevision, allowTrial)
         }
         val track = recoveryTrack() ?: return
         val song = songRefOf(track.source, track.id, track.sourceId, track.mediaId).copy(name = mediaTitle)

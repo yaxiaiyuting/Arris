@@ -2784,6 +2784,14 @@ class BackgroundQueueTest {
         verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.FILL_RECREATED_CACHE)
 
     @Test
+    fun aPhoneCacheMissResumesAfterTheCompleteCacheIsMarkedUsable() =
+        verifyCachedRangeWait(controllerSelection = false, CachedRangeFollowUp.FILL_LIVE_CACHE, revalidateCache = true)
+
+    @Test
+    fun aRecreatedControllerResumesAfterTheCompleteCacheIsMarkedUsable() =
+        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.FILL_RECREATED_CACHE, revalidateCache = true)
+
+    @Test
     fun anExpiredCacheMissCheckpointDoesNotRestartPlayback() {
         val track = prepareTracks(gapless = false).first()
         launchQueue(listOf(track)).use { scenario ->
@@ -2836,6 +2844,7 @@ class BackgroundQueueTest {
 
     private fun verifyCachedRangeWait(
         controllerSelection: Boolean, followUp: CachedRangeFollowUp = CachedRangeFollowUp.WAIT,
+        revalidateCache: Boolean = false,
     ) {
         val successor = prepareTracks(gapless = false).first()
         val firstId = when (followUp) {
@@ -2911,6 +2920,14 @@ class BackgroundQueueTest {
                     })
                 }
                 var service = startServiceForSystemCallback(Service.START_STICKY)
+                fun fillCache() {
+                    val url = cacheWholeFixtureThroughDataSource(track.id, initiallyUsable = !revalidateCache)
+                    if (!revalidateCache) return
+                    SystemClock.sleep(3_500L)
+                    main { assertFalse("A cache marked unplayable remains ineligible", service.hasPlayableItem()) }
+                    assertTrue(requests.isEmpty())
+                    OfflineUrlStore.setPlaybackUsable(url, true)
+                }
                 assertTrue(errors.poll(12, TimeUnit.SECONDS)?.looksLikeSource == true)
                 SystemClock.sleep(3_000L)
                 main {
@@ -2940,9 +2957,9 @@ class BackgroundQueueTest {
                         assertEquals("The next service must not open the same missing range", null, errors.poll(6, TimeUnit.SECONDS))
                     }
                     assertTrue(requests.isEmpty())
-                    if (cacheAddedAfterRestart) cacheWholeFixtureThroughDataSource(track.id)
+                    if (cacheAddedAfterRestart) fillCache()
                 } else if (cacheAddedLive) {
-                    cacheWholeFixtureThroughDataSource(track.id)
+                    fillCache()
                 } else if (!manualPlay) {
                     assertEquals("A confirmed offline miss must wait for a route", null, requests.poll(17, TimeUnit.SECONDS))
                 }
@@ -2993,13 +3010,15 @@ class BackgroundQueueTest {
         }
     }
 
-    private fun cacheWholeFixtureThroughDataSource(id: Long) {
+    private fun cacheWholeFixtureThroughDataSource(id: Long, initiallyUsable: Boolean): String {
         val level = "standard"
         val url = OfflineKeys.withKey("asset:///playback-regression-silence.wav?fill=$id", id, level)
         OfflineUrlStore.rememberResult(app, SongUrlResult(url, level, cachedContent = OfflineContent(OfflineContent.FULL)))
+        if (!initiallyUsable) OfflineUrlStore.setPlaybackUsable(url, false)
         val source = OfflineAudioCache.dataSourceFactory(app).createDataSourceForDownloading()
         CacheWriter(source, DataSpec.Builder().setUri(Uri.parse(url)).build(), null, null).cache()
         assertTrue(OfflineAudioCache.isComplete(app, OfflineKeys.key(id, level)))
+        return url
     }
 
     private fun resumePausedCacheMiss(service: PlaybackService, requests: LinkedBlockingQueue<Long>, usePhone: Boolean) {
