@@ -2923,14 +2923,21 @@ class PlaybackService : MediaLibraryService() {
         return track
     }
 
-    private fun resumePlayback() {
-        if (playbackTransitionJob?.isActive == true) return
-        val skip = controllerTrialSkip
-        controllerTrialSkip = null
-        if (skip != null && ownsServiceRestart(skip.revision) && controllerOwnsQueue && !hasPlayableItem()) {
-            skipControllerTrial(skip.playlist)
-            return
+    internal fun resumePendingControllerSkip(): Boolean {
+        val skip = controllerTrialSkip ?: return false
+        if (!ownsServiceRestart(skip.revision) || !controllerOwnsQueue || hasPlayableItem()) {
+            controllerTrialSkip = null
+            return false
         }
+        if (playbackTransitionJob?.isActive != true) {
+            controllerTrialSkip = null
+            skipControllerTrial(skip.playlist)
+        }
+        return true
+    }
+
+    private fun resumePlayback() {
+        if (playbackTransitionJob?.isActive == true || resumePendingControllerSkip()) return
         resetPlaybackRecovery()
         if (onPlaybackResumeRequested?.invoke() == true) return
         // **空播放列表绝不能 play()**（v3.8.1 修）。

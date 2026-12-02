@@ -2928,6 +2928,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     fun togglePlayPause() {
         queue.cancelPendingSelection()
+        if (!isPlaying.value && PlaybackService.instance?.resumePendingControllerSkip() == true) return
         if (!isPlaying.value && resumeUnpreparedSelection()) return
         isPlaying.value = !isPlaying.value
         if (!isPlaying.value) invalidatePlaybackIntent()

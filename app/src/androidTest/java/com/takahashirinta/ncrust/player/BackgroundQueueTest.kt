@@ -1643,7 +1643,11 @@ class BackgroundQueueTest {
     fun controllerPlayResumesThePausedQueueAfterADisallowedPreview() =
         verifyControllerPreviewRecovery(PreviewRecovery.RESUMED)
 
-    private enum class PreviewRecovery { READY, WAITING, PAUSED, RESUMED }
+    @Test
+    fun phonePlayResumesThePausedControllerQueueAfterADisallowedPreview() =
+        verifyControllerPreviewRecovery(PreviewRecovery.PHONE_RESUMED)
+
+    private enum class PreviewRecovery { READY, WAITING, PAUSED, RESUMED, PHONE_RESUMED }
 
     private fun verifyControllerPreviewRecovery(mode: PreviewRecovery = PreviewRecovery.READY) {
         val settings = app.getSharedPreferences("ncrust_settings", 0)
@@ -1667,7 +1671,7 @@ class BackgroundQueueTest {
                     await("The preview is withdrawn while the successor is pending", timeoutMs = 4_000L) {
                         !service.hasPlayableItem() && startMode() == Service.START_STICKY
                     }
-                    if (mode == PreviewRecovery.PAUSED || mode == PreviewRecovery.RESUMED) {
+                    if (mode in setOf(PreviewRecovery.PAUSED, PreviewRecovery.RESUMED, PreviewRecovery.PHONE_RESUMED)) {
                         main { controller.pause() }
                         await("Controller pause cancels the pending transition", timeoutMs = 4_000L) {
                             startMode() == Service.START_NOT_STICKY
@@ -1682,6 +1686,12 @@ class BackgroundQueueTest {
                         main {
                             assertFalse(service.hasPlayableItem())
                             controller.play()
+                        }
+                    }
+                    if (mode == PreviewRecovery.PHONE_RESUMED) {
+                        main {
+                            assertFalse(service.hasPlayableItem())
+                            app.playback.togglePlayPause()
                         }
                     }
                     await("Both permitted tracks return to the timeline") { service.player.mediaItemCount == 2 }
