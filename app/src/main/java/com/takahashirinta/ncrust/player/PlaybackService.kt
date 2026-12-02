@@ -2295,11 +2295,10 @@ class PlaybackService : MediaLibraryService() {
     private fun launchPlaybackRecovery(nowMs: Long, cachedFailure: FailedPlayback? = null) {
         if (playbackRecoveryJob?.isActive == true) return
         val allowTrial = cachedFailure != null && TrialPlaybackSetting.read(settings)
+        val cacheRevision = if (cachedFailure != null) OfflineAudioCache.playbackChanges.value else 0L
         if (cachedFailure != null) {
-            val cacheRevision = OfflineAudioCache.playbackChanges.value
             val lastCheck = cachedFailure.lastCacheCheck
             if (lastCheck?.cacheRevision == cacheRevision && lastCheck.allowTrial == allowTrial) return
-            cachedFailure.lastCacheCheck = RecoveryCacheCheck(cacheRevision, allowTrial)
         }
         val track = recoveryTrack() ?: return
         val song = songRefOf(track.source, track.id, track.sourceId, track.mediaId).copy(name = mediaTitle)
@@ -2345,6 +2344,7 @@ class PlaybackService : MediaLibraryService() {
                 return@launch
             }
             if (result == null || result.url.isBlank()) {
+                cachedFailure?.lastCacheCheck = RecoveryCacheCheck(cacheRevision, allowTrial)
                 if (attempt != null) Log.w("PlaybackService", "Resurrect refetch empty track=${track.tag} level=$level，等下一档退避")
                 return@launch
             }

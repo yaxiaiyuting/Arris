@@ -52,6 +52,7 @@ import com.takahashirinta.ncrust.source.TrackKey
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -2816,6 +2817,10 @@ class BackgroundQueueTest {
         verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.FILL_RECREATED_CACHE, ReplacementCache.FULL_AFTER_PREVIEW)
 
     @Test
+    fun controllerPlayRetriesTheCacheCheckInterruptedByPause() =
+        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.PAUSE_DURING_CACHE_CHECK)
+
+    @Test
     fun anExpiredCacheMissCheckpointDoesNotRestartPlayback() {
         val track = prepareTracks(gapless = false).first()
         launchQueue(listOf(track)).use { scenario ->
@@ -2862,7 +2867,7 @@ class BackgroundQueueTest {
         verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.RECREATED_PHONE_PLAY)
 
     private enum class CachedRangeFollowUp {
-        WAIT, RECREATE, COMPLETE_CACHE, FILL_LIVE_CACHE, FILL_RECREATED_CACHE, LOSE_ROUTE,
+        WAIT, RECREATE, COMPLETE_CACHE, FILL_LIVE_CACHE, FILL_RECREATED_CACHE, PAUSE_DURING_CACHE_CHECK, LOSE_ROUTE,
         CONTROLLER_PLAY, PHONE_PLAY, RECREATED_CONTROLLER_PLAY, RECREATED_PHONE_PLAY,
     }
 
@@ -2879,6 +2884,7 @@ class BackgroundQueueTest {
             CachedRangeFollowUp.COMPLETE_CACHE -> 962_072L
             CachedRangeFollowUp.FILL_LIVE_CACHE -> 962_087L
             CachedRangeFollowUp.FILL_RECREATED_CACHE -> 962_089L
+            CachedRangeFollowUp.PAUSE_DURING_CACHE_CHECK -> 962_110L
             CachedRangeFollowUp.LOSE_ROUTE -> 962_058L
             CachedRangeFollowUp.CONTROLLER_PLAY -> 962_064L
             CachedRangeFollowUp.PHONE_PLAY -> 962_065L
@@ -2891,7 +2897,8 @@ class BackgroundQueueTest {
             followUp == CachedRangeFollowUp.PHONE_PLAY
         val usesPhonePlay = followUp == CachedRangeFollowUp.PHONE_PLAY || followUp == CachedRangeFollowUp.RECREATED_PHONE_PLAY
         val cacheAddedForRestart = followUp == CachedRangeFollowUp.COMPLETE_CACHE
-        val cacheAddedLive = followUp == CachedRangeFollowUp.FILL_LIVE_CACHE
+        val pausesDuringCacheCheck = followUp == CachedRangeFollowUp.PAUSE_DURING_CACHE_CHECK
+        val cacheAddedLive = followUp == CachedRangeFollowUp.FILL_LIVE_CACHE || pausesDuringCacheCheck
         val cacheAddedAfterRestart = followUp == CachedRangeFollowUp.FILL_RECREATED_CACHE
         val cacheAdded = cacheAddedForRestart || cacheAddedLive || cacheAddedAfterRestart
         val switchesToFull = replacement == ReplacementCache.FULL_AFTER_PREVIEW
@@ -2998,7 +3005,8 @@ class BackgroundQueueTest {
                     assertTrue(requests.isEmpty())
                     if (cacheAddedAfterRestart) fillCache()
                 } else if (cacheAddedLive) {
-                    fillCache()
+                    if (pausesDuringCacheCheck) pauseTheCacheCheckAndPlay(service, track.id)
+                    else fillCache()
                 } else if (!manualPlay) {
                     assertEquals("A confirmed offline miss must wait for a route", null, requests.poll(17, TimeUnit.SECONDS))
                 }
@@ -3060,6 +3068,40 @@ class BackgroundQueueTest {
         CacheWriter(source, DataSpec.Builder().setUri(Uri.parse(url)).build(), null, null).cache()
         assertTrue(OfflineAudioCache.isComplete(app, OfflineKeys.key(id, level)))
         return url
+    }
+
+    private fun pauseTheCacheCheckAndPlay(service: PlaybackService, id: Long) = withController { controller ->
+        val fileCommitted = CountDownLatch(1)
+        val releaseIndex = CountDownLatch(1)
+        val publishAndHoldIndex = FutureTask<Unit> {
+            OfflineUrlStore.mutate(app) {
+                cacheWholeFixtureThroughDataSource(id, initiallyUsable = true)
+                fileCommitted.countDown()
+                check(releaseIndex.await(15, TimeUnit.SECONDS))
+            }
+        }
+        Thread(publishAndHoldIndex, "playback-cache-test").start()
+        try {
+            assertTrue("The new audio was committed", fileCommitted.await(5, TimeUnit.SECONDS))
+            await("The playback cache lookup is waiting for the index", timeoutMs = 5_000L) {
+                Thread.getAllStackTraces().values.any { frames ->
+                    frames.any {
+                        it.className == OfflineUrlStore::class.java.name && it.methodName.startsWith("recallPlaybackResult")
+                    }
+                }
+            }
+            main { controller.pause() }
+            await("The pause revoked the pending automatic playback") {
+                !service.player.playWhenReady && PlaybackStateManager.serviceResumeState(app) == null
+            }
+        } finally {
+            releaseIndex.countDown()
+        }
+        publishAndHoldIndex.get(4, TimeUnit.SECONDS)
+        main {
+            assertFalse(service.hasPlayableItem())
+            controller.play()
+        }
     }
 
     private fun resumePausedCacheMiss(service: PlaybackService, requests: LinkedBlockingQueue<Long>, usePhone: Boolean) {
