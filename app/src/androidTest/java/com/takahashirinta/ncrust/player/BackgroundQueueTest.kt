@@ -1276,6 +1276,7 @@ class BackgroundQueueTest {
                     controller.prepare()
                 }
                 awaitPlaying(ids[0])
+                await("Both controller entries are ready for the navigation check") { service.player.mediaItemCount == 2 }
                 main {
                     PlaybackService.mediaLyricFrame = MediaLyricFrame(original = "夹具歌词")
                     settings.edit().putBoolean("session_metadata_lyrics", true).apply()
