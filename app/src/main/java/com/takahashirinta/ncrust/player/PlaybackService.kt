@@ -217,9 +217,14 @@ class PlaybackService : MediaLibraryService() {
         var upcoming: ControllerQueueSegment?,
         var installed: List<MediaItem>,
         val deadline: Long,
-        val upcomingInsertionIndex: Int,
+        var upcomingInsertionIndex: Int,
     ) {
         var job: Job? = null
+
+        fun removeInstalledItems(from: Int, to: Int) {
+            installed = installed.toMutableList().apply { subList(from, to).clear() }
+            upcomingInsertionIndex -= (minOf(to, upcomingInsertionIndex) - from).coerceAtLeast(0)
+        }
     }
     private var pendingControllerFill: ControllerQueueFill? = null
     private enum class PlaylistOwner { APP, CONTROLLER_SELECTION, CONTROLLER_QUEUE }
@@ -2269,19 +2274,27 @@ class PlaybackService : MediaLibraryService() {
     private fun removeQueuedItems(remove: (MediaItem) -> Boolean): Boolean {
         if (player.currentMediaItem == null) return false
         val current = player.currentMediaItemIndex
+        val fill = pendingControllerFill?.takeIf {
+            controllerOwnsQueue && it.matches(List(player.mediaItemCount, player::getMediaItemAt))
+        }
+        fun removeGroup(from: Int, to: Int) {
+            // Policy removals carry the remaining work over to the updated timeline.
+            fill?.removeInstalledItems(from, to)
+            player.removeMediaItems(from, to)
+        }
         var end = -1
         var removed = false
         for (index in player.mediaItemCount - 1 downTo 0) {
             if (index != current && remove(player.getMediaItemAt(index))) {
                 if (end < 0) end = index + 1
             } else if (end >= 0) {
-                player.removeMediaItems(index + 1, end)
+                removeGroup(index + 1, end)
                 end = -1
                 removed = true
             }
         }
         if (end >= 0) {
-            player.removeMediaItems(0, end)
+            removeGroup(0, end)
             removed = true
         }
         return removed

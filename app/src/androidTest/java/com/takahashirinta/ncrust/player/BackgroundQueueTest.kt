@@ -983,6 +983,69 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun disablingPreviewsDuringControllerFillKeepsTheOtherPendingTracks() {
+        val active = prepareTracks(gapless = false).first()
+        val tracks = (961_173L..961_177L).toList()
+        val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previousPreviews = TrialPlaybackSetting.read(settings)
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                withController { controller ->
+                    main {
+                        settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                if (song.id == tracks[2]) {
+                                    waiting.complete(Unit)
+                                    release.await()
+                                }
+                                val clip = OfflineContent(OfflineContent.TRIAL, 60, 75).takeIf { song.id == tracks[3] }
+                                return SongUrlResult("asset:///playback-regression-silence.wav", level, cachedContent = clip)
+                            }
+                        })
+                        controller.setMediaItems(items.take(3), 1, 5_000L)
+                        controller.prepare()
+                    }
+                    awaitPlaying(tracks[1])
+                    await("A full successor is still being resolved") { waiting.isCompleted }
+                    main { controller.addMediaItems(items.drop(3)) }
+                    await("The preview and full append have reached the controller") { service.player.mediaItemCount == 3 }
+                    main { settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply() }
+                    val expected = tracks - tracks[3]
+                    await("Removing the preview retains the unresolved tracks in the saved queue") {
+                        service.player.mediaItemCount == 2 &&
+                            PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, tracks[1]))
+                                ?.tracks?.map { it.id } == expected
+                    }
+                    release.complete(Unit)
+                    await("All permitted tracks arrive in the original order") {
+                        List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } ==
+                            expected.map { "song:$it" }
+                    }
+                    main {
+                        assertEquals(tracks[1], service.playingTrackKey()?.id)
+                        controller.seekToNextMediaItem()
+                    }
+                    awaitPlaying(tracks[2])
+                }
+            } finally {
+                release.cancel()
+                main {
+                    SourceRouter.register(original)
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, previousPreviews).apply()
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun aControllerCanSelectAnOfflineTrackWithoutLookingUpItsProvider() = verifyControllerCachedSelection(online = false)
 
     @Test
