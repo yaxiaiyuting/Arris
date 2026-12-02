@@ -837,6 +837,76 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun changingAccountsDuringControllerFillReopensItsPendingTracks() {
+        val active = prepareTracks(gapless = false).first()
+        val tracks = (961_151L..961_153L).toList()
+        val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val successors = tracks.drop(1)
+        var oldAccount = -1L
+        val oldLookups = LinkedBlockingQueue<Long>()
+        val cancelled = CompletableDeferred<Unit>()
+        fun link(id: Long, revision: Long) = OfflineKeys.withKey(
+            "asset:///playback-regression-silence.wav?revision=$revision", id, "standard",
+        )
+        tracks.forEach { assertTrue(OfflineAudioCache.removeSong(app, it)) }
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                withController { controller ->
+                    main {
+                        oldAccount = CookieManager.snapshot().loginGeneration
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                val revision = CookieManager.snapshot().loginGeneration
+                                if (revision == oldAccount && song.id in successors) {
+                                    oldLookups.add(song.id)
+                                    if (song.id == tracks[1]) {
+                                        try {
+                                            awaitCancellation()
+                                        } finally {
+                                            cancelled.complete(Unit)
+                                        }
+                                    }
+                                }
+                                return SongUrlResult(link(song.id, revision), "standard")
+                            }
+                        })
+                        controller.setMediaItems(items, 0, 5_000L)
+                        controller.prepare()
+                    }
+                    awaitPlaying(tracks[0])
+                    assertEquals(successors.toSet(), List(2) { oldLookups.poll(5, TimeUnit.SECONDS) }.toSet())
+                    val currentAccount = onMain {
+                        CookieManager.advanceGeneration(app)
+                        CookieManager.snapshot().loginGeneration
+                    }
+                    await("The stale pending lookup is cancelled", timeoutMs = 4_000L) { cancelled.isCompleted }
+                    await("Both successors use the new login") {
+                        service.playingTrackKey()?.id == tracks[0] && service.player.isPlaying && service.player.mediaItemCount == 3 &&
+                            successors.map { link(it, currentAccount) } == (1..2).map {
+                                service.player.getMediaItemAt(it).localConfiguration?.uri?.toString()
+                            }
+                    }
+                    main {
+                        assertEquals(link(tracks[0], oldAccount), service.player.currentMediaItem?.localConfiguration?.uri?.toString())
+                        assertTrue(service.player.currentPosition >= 5_000L)
+                        successors.forEach { assertEquals(null, OfflineUrlStore.contentForUrl(app, link(it, oldAccount))) }
+                        controller.seekToNextMediaItem()
+                    }
+                    awaitPlaying(tracks[1])
+                }
+            } finally {
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun aPreparedControllerItemReportsStartOnlyWhenPlaybackActuallyBegins() {
         val active = prepareTracks(gapless = false).first()
         val tracks = listOf(961_095L, 961_096L).map { id ->
@@ -1635,6 +1705,7 @@ class BackgroundQueueTest {
                     controller.prepare()
                 }
                 awaitPlaying(selected)
+            await("The starting controller selection has its first three entries") { service.player.mediaItemCount == 3 }
                 main { controller.addMediaItem(items.last()) }
                 await("The append reached the controller playlist") { service.player.mediaItemCount == tracks.size }
                 main {

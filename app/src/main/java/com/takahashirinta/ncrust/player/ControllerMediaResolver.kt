@@ -2,6 +2,7 @@
 package com.takahashirinta.ncrust.player
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -17,12 +18,16 @@ import com.takahashirinta.ncrust.source.SourceRouter
 import com.takahashirinta.ncrust.source.TrackKey
 import com.takahashirinta.ncrust.source.isResolvable
 import com.takahashirinta.ncrust.source.playbackAccountRevision
+import com.takahashirinta.ncrust.source.playbackAccountRevisions
 import com.takahashirinta.ncrust.source.recoverPayload
 import com.takahashirinta.ncrust.source.songRefOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -49,6 +54,22 @@ internal fun MediaItem.LocalConfiguration.canReuseBrowseLink(context: Context, p
     return playPreviews || offlineContent(context)?.kind != OfflineContent.TRIAL
 }
 
+internal suspend fun <T : Any> resolveWithCurrentAccounts(
+    sources: Set<MusicSource>, deadline: Long, ownsRequest: () -> Boolean, lookup: suspend (Long) -> T,
+): T? {
+    while (ownsRequest()) {
+        val budget = deadline - SystemClock.elapsedRealtime()
+        if (budget <= 0L) break
+        val accounts = sources.associateWith { it.playbackAccountRevision() }
+        if (accounts.isEmpty()) return lookup(budget)
+        val result = resolveUntilInvalidated({
+            accounts.map { (source, account) -> source.playbackAccountRevisions().filter { it != account } }.merge().first()
+        }) { lookup(budget) }
+        if (result != null && accounts.all { (source, account) -> source.playbackAccountRevision() == account }) return result
+    }
+    return null
+}
+
 /** Resolves playlist items without owning the Media3 timeline or transport commands. */
 @android.annotation.SuppressLint("UnsafeOptInUsageError")
 internal class ControllerMediaResolver(
@@ -57,6 +78,17 @@ internal class ControllerMediaResolver(
     private val allowPreviews: () -> Boolean,
 ) {
     private data class BrowseResolution(val track: TrackKey, val link: SongUrlResult)
+
+    suspend fun resolveSupplement(
+        mediaItems: List<MediaItem>, ownsRequest: () -> Boolean, references: List<SongItem>?, preferredIndex: Int, deadline: Long,
+    ): BrowseBatch {
+        val sources = mediaItems.mapNotNull { item ->
+            item.browseDetails?.track?.source ?: SourceIds.parseMediaId(item.mediaId)?.first
+        }.toSet()
+        return resolveWithCurrentAccounts(sources, deadline, ownsRequest) { budget ->
+            resolve(mediaItems, ownsRequest, references, preferredIndex, budget, parallel = true)
+        } ?: BrowseBatch(emptyList(), emptySet())
+    }
 
     suspend fun resolve(
         mediaItems: List<MediaItem>,

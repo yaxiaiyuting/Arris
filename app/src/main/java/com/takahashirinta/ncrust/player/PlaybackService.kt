@@ -104,7 +104,6 @@ import com.takahashirinta.ncrust.source.TrackKey
 import com.takahashirinta.ncrust.source.isResolvable
 import com.takahashirinta.ncrust.source.musicSource
 import com.takahashirinta.ncrust.source.playbackAccountRevision
-import com.takahashirinta.ncrust.source.playbackAccountRevisions
 import com.takahashirinta.ncrust.source.songRefOf
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.stringsForCode
@@ -118,7 +117,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.updateAndGet
-import kotlinx.coroutines.selects.select
 import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
 import com.takahashirinta.ncrust.ui.theme.CoverThemeExtractor
 // v3.3.0 · 桌面播放卡片：只用到它的两个推送入口（push / pushFromPersistedState），
@@ -1292,20 +1290,11 @@ class PlaybackService : MediaLibraryService() {
         upcoming: ControllerQueueSegment,
         deadline: Long,
         ownsRestart: () -> Boolean,
-    ): ControllerRestartSelection? {
-        val source = current.musicSource
-        while (ownsRestart()) {
-            if (deadline <= SystemClock.elapsedRealtime()) break
-            val account = source.playbackAccountRevision()
-            val selection = resolveUntilInvalidated({ source.playbackAccountRevisions().first { it != account } }) {
-                val first = lookupControllerQueue(savedControllerSegment(listOf(current)), ownsRestart, deadline)
-                val skipped = 0 in first.blockedPreviews
-                val items = if (skipped) lookupControllerQueue(upcoming, ownsRestart, deadline).items else first.items
-                ControllerRestartSelection(items.map { it.value }, skipped)
-            }
-            if (selection != null && account == source.playbackAccountRevision()) return selection
-        }
-        return null
+    ): ControllerRestartSelection? = resolveWithCurrentAccounts(setOf(current.musicSource), deadline, ownsRestart) {
+        val first = lookupControllerQueue(savedControllerSegment(listOf(current)), ownsRestart, deadline)
+        val skipped = 0 in first.blockedPreviews
+        val items = if (skipped) lookupControllerQueue(upcoming, ownsRestart, deadline).items else first.items
+        ControllerRestartSelection(items.map { it.value }, skipped)
     }
 
     private fun savedControllerSegment(tracks: List<SongItem>) = ControllerQueueSegment(tracks.map(::songItem), tracks)
@@ -1316,8 +1305,11 @@ class PlaybackService : MediaLibraryService() {
     ): BrowseBatch {
         val budget = deadline - SystemClock.elapsedRealtime()
         if (segment.items.isEmpty() || budget <= 0L) return BrowseBatch(emptyList(), emptySet())
+        if (parallel) {
+            return controllerMediaResolver.resolveSupplement(segment.items, ownsRequest, segment.references, preferredIndex, deadline)
+        }
         return controllerMediaResolver.resolve(segment.items, ownsRequest, references = segment.references,
-            preferredIndex = preferredIndex, lookupBudgetMs = budget, parallel = parallel)
+            preferredIndex = preferredIndex, lookupBudgetMs = budget)
     }
 
     private fun ControllerQueueFill.matches(items: List<MediaItem>): Boolean =
@@ -1759,23 +1751,6 @@ class PlaybackService : MediaLibraryService() {
         future.addListener({ if (future.isCancelled) request.cancel() }, MoreExecutors.directExecutor())
         request.invokeOnCompletion { failure -> if (failure != null) future.setException(failure) }
         return future
-    }
-
-    private suspend fun <T : Any> resolveUntilInvalidated(
-        invalidated: suspend () -> Unit,
-        lookup: suspend () -> T,
-    ): T? = coroutineScope {
-        val changed = async { invalidated() }
-        val pending = async { lookup() }
-        try {
-            select<T?> {
-                changed.onAwait { null }
-                pending.onAwait { it }
-            }
-        } finally {
-            pending.cancel()
-            changed.cancel()
-        }
     }
 
     private fun rootItem(): MediaItem = folderItem(ROOT_ID, "Arris")
