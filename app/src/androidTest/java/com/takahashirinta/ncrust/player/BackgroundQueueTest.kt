@@ -907,6 +907,74 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun anAppendDuringControllerFillKeepsTheOriginalPendingOrder() {
+        val active = prepareTracks(gapless = false).first()
+        val tracks = (961_156L..961_159L).toList()
+        val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                if (song.id == tracks[2]) {
+                                    waiting.complete(Unit)
+                                    release.await()
+                                }
+                                return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                            }
+                        })
+                        controller.setMediaItems(items.take(3), 1, 5_000L)
+                        controller.prepare()
+                    }
+                    awaitPlaying(tracks[1])
+                    await("The original successor is still pending") { waiting.isCompleted }
+                    main { controller.addMediaItem(items.last()) }
+                    await("The appended item reaches the visible playlist") {
+                        service.player.mediaItemCount == 2 && service.player.getMediaItemAt(1).mediaId == "song:${tracks.last()}"
+                    }
+                    await("The durable queue keeps the original pending entries before the append", timeoutMs = 4_000L) {
+                        PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, tracks[1]))
+                            ?.let { it.index == 1 && it.tracks.map { song -> song.id } == tracks } == true
+                    }
+                    val replacement = "asset:///playback-regression-silence.wav?append=retry"
+                    main {
+                        assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app)
+                            .putExtra("songId", tracks[1]).putExtra("startPositionMs", 5_000L).putExtra("url", replacement)))
+                    }
+                    await("The same track and pending order survive replacing the current link") {
+                        service.player.currentMediaItem?.localConfiguration?.uri?.toString() == replacement &&
+                            PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, tracks[1]))
+                                ?.let { it.index == 1 && it.tracks.map { song -> song.id } == tracks } == true
+                    }
+                    release.complete(Unit)
+                    await("The full list has the original entries before the append") {
+                        List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == tracks.map { "song:$it" }
+                    }
+                    main {
+                        assertEquals(tracks[1], service.playingTrackKey()?.id)
+                        controller.seekToNextMediaItem()
+                    }
+                    awaitPlaying(tracks[2])
+                    main { controller.seekToNextMediaItem() }
+                    awaitPlaying(tracks.last())
+                }
+            } finally {
+                release.cancel()
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun aPreparedControllerItemReportsStartOnlyWhenPlaybackActuallyBegins() {
         val active = prepareTracks(gapless = false).first()
         val tracks = listOf(961_095L, 961_096L).map { id ->

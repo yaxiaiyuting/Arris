@@ -216,6 +216,7 @@ class PlaybackService : MediaLibraryService() {
         var upcoming: ControllerQueueSegment?,
         var installed: List<MediaItem>,
         val deadline: Long,
+        val upcomingInsertionIndex: Int,
     ) {
         var job: Job? = null
     }
@@ -726,7 +727,7 @@ class PlaybackService : MediaLibraryService() {
 
         player.addListener(object : Player.Listener {
             override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
-                startControllerQueueFill()
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) reconcileControllerQueueFill()
             }
 
             /**
@@ -1313,7 +1314,10 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun ControllerQueueFill.matches(items: List<MediaItem>): Boolean =
-        items.size == installed.size && items.indices.all { index ->
+        items.size == installed.size && hasInstalledPrefix(items)
+
+    private fun ControllerQueueFill.hasInstalledPrefix(items: List<MediaItem>): Boolean =
+        items.size >= installed.size && installed.indices.all { index ->
             val expected = installed[index]
             val actual = items[index]
             val details = expected.browseDetails
@@ -1323,17 +1327,24 @@ class PlaybackService : MediaLibraryService() {
 
     private fun buildControllerFill(
         earlier: ControllerQueueSegment, upcoming: ControllerQueueSegment?, installed: List<MediaItem>, deadline: Long,
+        upcomingInsertionIndex: Int = installed.size,
     ): ControllerQueueFill? {
         if (deadline <= SystemClock.elapsedRealtime() || installed.isEmpty()) return null
         val remaining = upcoming?.takeIf { it.items.isNotEmpty() }
         if (earlier.items.isEmpty() && remaining == null) return null
-        return ControllerQueueFill(earlier, remaining, installed, deadline)
+        return ControllerQueueFill(earlier, remaining, installed, deadline, upcomingInsertionIndex)
     }
 
-    private fun startControllerQueueFill() {
+    private fun reconcileControllerQueueFill() {
         val fill = pendingControllerFill ?: return
-        if (fill.job != null || !controllerOwnsQueue || !fill.matches(List(player.mediaItemCount, player::getMediaItemAt))) return
-        restoreControllerQueue(fill)
+        if (!controllerOwnsQueue) return
+        val timeline = List(player.mediaItemCount, player::getMediaItemAt)
+        if (fill.job == null) {
+            if (fill.matches(timeline)) restoreControllerQueue(fill)
+            return
+        }
+        if (!fill.hasInstalledPrefix(timeline)) cancelControllerFill()
+        else if (timeline.size > fill.installed.size) fill.installed = timeline
     }
 
     private fun restoreControllerQueue(fill: ControllerQueueFill) {
@@ -1347,8 +1358,8 @@ class PlaybackService : MediaLibraryService() {
                     if (!stillInstalled()) return@launch
                     fill.upcoming = null
                     if (next.isNotEmpty()) {
-                        fill.installed += next
-                        insertRestoredControllerItems(player.mediaItemCount, next)
+                        fill.installed = fill.installed.toMutableList().apply { addAll(fill.upcomingInsertionIndex, next) }
+                        insertRestoredControllerItems(fill.upcomingInsertionIndex, next)
                     }
                     persistPlaybackState(hasActivePlaybackIntent())
                 }
@@ -1578,8 +1589,13 @@ class PlaybackService : MediaLibraryService() {
         if (index < 0) return null
         val fill = playlist.pendingFill
         val history = fill?.earlier?.savedTracks().orEmpty()
+        val upcoming = fill?.upcoming?.savedTracks().orEmpty()
+        val upcomingIndex = fill?.upcomingInsertionIndex ?: playlist.items.size
+        val songs = referenced.mapTo(ArrayList(referenced.size + upcoming.size)) { it.value }
+        if (upcoming.isNotEmpty()) songs.addAll(referenced.count { it.index < upcomingIndex }, upcoming)
+        val current = history.size + index + if (playlist.index >= upcomingIndex) upcoming.size else 0
         return PlaybackStateManager.ControllerResumeQueue(
-            history + referenced.map { it.value } + fill?.upcoming?.savedTracks().orEmpty(), history.size + index,
+            history + songs, current,
             playlist.items[playlist.index].localConfiguration?.offlineContent(this),
         )
     }
@@ -1637,7 +1653,6 @@ class PlaybackService : MediaLibraryService() {
             controller: M3MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> {
-            cancelControllerFill()
             return resolveBrowseRequest(browseSelectionRevision.value, playRequestGeneration.current, lookup = { owns ->
                 controllerMediaResolver.resolve(mediaItems, owns).items
             }) { resolved ->
@@ -1681,11 +1696,7 @@ class PlaybackService : MediaLibraryService() {
             if (controllerOwnsQueue && player.currentMediaItem != null &&
                 playerCommands.contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)
             ) {
-                val fill = pendingControllerFill
-                if (fill?.job != null && !fill.matches(List(player.mediaItemCount, player::getMediaItemAt))) {
-                    cancelControllerFill()
-                }
-                startControllerQueueFill()
+                reconcileControllerQueueFill()
                 persistPlaybackState(player.playWhenReady)
             }
         }
@@ -2068,7 +2079,8 @@ class PlaybackService : MediaLibraryService() {
         val items = restored.map { it.value }
         cancelControllerFill()
         pendingControllerFill = playlist.pendingFill?.let { fill ->
-            buildControllerFill(fill.earlier, fill.upcoming, items, SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS)
+            buildControllerFill(fill.earlier, fill.upcoming, items, SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS,
+                upcomingInsertionIndex = restored.count { it.index < fill.upcomingInsertionIndex })
         }
         player.setMediaItems(items, index, positionMs)
     }
