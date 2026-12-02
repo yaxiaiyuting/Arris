@@ -1,5 +1,9 @@
 # Arris 主线源码查验与交接
 
+## 12 月 2 日 Android 16 实际重启进程后可离线使用新补齐的缓存
+
+在无声 Android 16 上，手机在 WAV 首尾均有缓存、中间缺段的 8000 毫秒处读错。结束应用进程后，系统自行将播放服务从 PID 9374 重启为 9502。新进程保留 8000 毫秒断点和原等待期限。通过 Media3 数据源提交完整标准档后，仍在断网状态从 8000 毫秒开始播放，并可切到队列中的原下一首。[系统与播放器日志](/home/duanjb666/.cache/arris-gapped-recovery-H0j2WR/gapped-process-activity-api36.log) [结果记录](/home/duanjb666/.cache/arris-gapped-recovery-H0j2WR/gapped-process-fill-api36.json)
+
 ## 12 月 2 日关闭试听时可使用整曲缓存尾段
 
 无声 Android 16 复现从 17 秒离线起播时，连续缓存的试听抢占了可读的整曲尾段。指定非零起点时先查符合试听设置的候选，保留只有试听时所需的提示信息。Android 14 和 16 均验证手机与车机从起播入口和服务重建入口打开整曲尾段，原有无试听尾段和同版本完整缓存用例也通过。
