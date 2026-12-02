@@ -14,6 +14,9 @@ import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.takahashirinta.ncrust.player.SongUrlResult
 
+/** An initial seek may name the previously played file variant. */
+internal data class CachedSeek(val variant: String? = null)
+
 /**
  * 播放 URL 的有界索引（v1.6.0 · D1）。**纯逻辑**，JVM 可单测。
  *
@@ -328,19 +331,23 @@ object OfflineUrlStore {
     /** Reopen the recorded variant only if Media3 can find bytes for it. */
     internal fun recallPlaybackResult(
         context: Context, songId: Long, level: String, preferNonPreview: Boolean = false,
-        resumeVariant: String? = null,
+        seek: CachedSeek? = null,
     ): SongUrlResult? {
         val (key, record) = synchronized(this) {
             val index = indexLocked(context)
-            // A cached prefix cannot guarantee that the saved seek is readable.
-            val complete = resumeVariant?.let { variant ->
-                index.recallRecord(songId, level, preferNonPreview) { key ->
-                    val content = index.record(key)?.content
-                    content?.variant == variant && (!preferNonPreview || content.kind != OfflineContent.TRIAL) &&
-                        OfflineAudioCache.isComplete(context, key)
-                }
+            fun cachedPrefix() = index.recallRecord(songId, level, preferNonPreview) {
+                OfflineAudioCache.coversStart(context, it)
             }
-            complete ?: index.recallRecord(songId, level, preferNonPreview) { OfflineAudioCache.coversStart(context, it) }
+            if (seek == null) return@synchronized cachedPrefix()
+            val first = if (seek.variant == null) cachedPrefix() else null
+            val variant = seek.variant ?: first?.second?.content?.variant ?: return@synchronized null
+            // A cached prefix cannot guarantee that the saved seek is readable.
+            val complete = index.recallRecord(songId, level, preferNonPreview) { key ->
+                val content = index.record(key)?.content
+                content?.variant == variant && (!preferNonPreview || content.kind != OfflineContent.TRIAL) &&
+                    OfflineAudioCache.isComplete(context, key)
+            }
+            complete ?: first ?: cachedPrefix()
         } ?: return null
         val storedLevel = OfflineKeys.levelOf(key)
         val actualLevel = storedLevel ?: level

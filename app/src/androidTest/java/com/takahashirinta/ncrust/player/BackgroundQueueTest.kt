@@ -26,6 +26,7 @@ import com.takahashirinta.ncrust.account.TrialPlaybackSetting
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.bili.BiliAuthStore
 import com.takahashirinta.ncrust.bili.BiliCredential
+import com.takahashirinta.ncrust.cache.CachedSeek
 import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineCacheDownload
 import com.takahashirinta.ncrust.cache.OfflineContent
@@ -2412,6 +2413,44 @@ class BackgroundQueueTest {
     fun systemRestartUsesCompleteCachedAudioAfterAControllerSeek() = verifyRestartWithCachedPrefix(controllerSelection = true)
 
     @Test
+    fun phoneStartsAnExplicitOfflineSeekUsingTheCompleteCachedFile() =
+        verifyExplicitOfflineSeek(controllerSelection = false)
+
+    @Test
+    fun controllerStartsAnExplicitOfflineSeekUsingTheCompleteCachedFile() =
+        verifyExplicitOfflineSeek(controllerSelection = true)
+
+    private fun verifyExplicitOfflineSeek(controllerSelection: Boolean) {
+        val warmup = prepareTracks(gapless = false).first()
+        val id = if (controllerSelection) 962_071L else 962_070L
+        val track = warmup.copy(id = id, name = "指定起播位置夹具 $id")
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val oldLevel = settings.getInt(QualityLadder.KEY_MOBILE, 1)
+        settings.edit().putInt(QualityLadder.KEY_MOBILE, 1).apply()
+        cacheSilence(id, cachedBytes = 32_044)
+        cacheSilence(id, level = "standard")
+        launchQueue(listOf(warmup)).use {
+            try {
+                awaitPlaying(warmup.id)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                if (controllerSelection) selectFixtureControllerQueue(service, listOf(track, warmup), 8_000L)
+                else main { app.playback.playSong(id, title = track.name, startPositionMs = 8_000L) }
+                await("The explicit seek uses the complete cache and keeps its position") {
+                    val uri = service.player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                    service.playingTrackKey()?.id == id && service.player.isPlaying &&
+                        OfflineKeys.keyOf(uri)?.let(OfflineKeys::levelOf) == "standard" &&
+                        service.player.currentPosition in 8_000L..10_999L
+                }
+            } finally {
+                main {
+                    settings.edit().putInt(QualityLadder.KEY_MOBILE, oldLevel).apply()
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun aCachedRangeFailureKeepsTheRestoredControllerQueueUntilNetworkReturns() =
         verifyCachedRangeWait(controllerSelection = true)
 
@@ -2605,10 +2644,11 @@ class BackgroundQueueTest {
         cacheSilence(id, preview, cachedBytes = 32_044)
         cacheSilence(id, OfflineContent(OfflineContent.TRIAL, 75, 90), level = "standard")
         cacheSilence(id, level = "standard")
-        fun reopen(preferNonPreview: Boolean = false) = requireNotNull(
-            OfflineUrlStore.recallPlaybackResult(app, id, "higher", preferNonPreview, resumeVariant = preview.variant),
+        fun reopen(preferNonPreview: Boolean = false, seek: CachedSeek = CachedSeek(preview.variant)) = requireNotNull(
+            OfflineUrlStore.recallPlaybackResult(app, id, "higher", preferNonPreview, seek = seek),
         )
         assertEquals("higher", reopen().actualLevel)
+        assertEquals(preview.variant, reopen(seek = CachedSeek()).offlineContent().variant)
         cacheSilence(id, preview, level = "lossless")
         assertEquals("lossless", reopen().actualLevel)
         assertEquals(preview.variant, reopen().offlineContent().variant)

@@ -39,6 +39,7 @@ import com.takahashirinta.ncrust.cache.OfflineCacheDownload
 import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.cache.OfflineUrlStore
+import com.takahashirinta.ncrust.cache.CachedSeek
 import com.takahashirinta.ncrust.cache.offlineContent
 import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.player.QualityAssessment
@@ -1824,7 +1825,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         // 「每首歌自动从 0 分 0 秒播放对齐」；有记录则从上次退出点续播。
         val resumeMs = if (startPositionMs >= 0) startPositionMs
         else PlaybackStateManager.getSongPosition(app, songId)
-        val cachedResumeVariant = resumeFileVariant?.takeIf { resumeMs > 0L }
+        val cachedSeek = if (resumeMs > 0L) CachedSeek(resumeFileVariant) else null
         latestRetryRequest = RetryRequest(
             track, fetchVersion, title, artist, artworkUrl, resumeMs, effectivePrivilege, roomGeneration, startPlaying, resumeFileVariant,
         )
@@ -1858,7 +1859,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         // Fast path: URL was preloaded and cached for THIS requested level — skip network round-trip.
         // 缓存条目带档位:播放失败降档重试时,绝不会把上一档(可能已证明播不出声)的 URL 原样喂回。
         val cachedEntry = freshPreload(track, selectedQuality)?.takeUnless {
-            cachedResumeVariant != null && !NetworkAvailability.isOnline(app)
+            cachedSeek != null && !NetworkAvailability.isOnline(app)
         }
         if (cachedEntry != null) {
             val cachedResult = cachedEntry.asResult()
@@ -1927,7 +1928,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
         playJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val outcome = fetchUrlOfflineFirst(ref, selectedQuality, cachedResumeVariant) {
+                val outcome = fetchUrlOfflineFirst(ref, selectedQuality, cachedSeek) {
                     ownsSelection() && track.source.playbackAccountRevision() == account
                 }
                 withContext(Dispatchers.Main) {
@@ -2006,7 +2007,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     private suspend fun fetchUrlOfflineFirst(
         ref: SongItem,
         level: String,
-        resumeVariant: String? = null,
+        seek: CachedSeek? = null,
         ownsResult: () -> Boolean,
     ): ResolveOutcome {
         val app = getApplication<Application>()
@@ -2016,7 +2017,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             source = TrackKey.of(ref.source, ref.id).source,
             offline = {
                 OfflineUrlStore.recallPlaybackResult(
-                    app, songId, level, preferNonPreview = !trialPlaybackEnabled(), resumeVariant = resumeVariant,
+                    app, songId, level, preferNonPreview = !trialPlaybackEnabled(), seek = seek,
                 )
             },
             preferredFile = { trialPlaybackEnabled() || it.offlineContent().kind != OfflineContent.TRIAL },

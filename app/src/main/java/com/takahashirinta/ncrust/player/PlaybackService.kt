@@ -65,6 +65,7 @@ import java.lang.ref.WeakReference
 import com.takahashirinta.ncrust.bili.BiliAuthStore
 import com.takahashirinta.ncrust.bili.BiliPrefs
 import com.takahashirinta.ncrust.network.BoundedParallel
+import com.takahashirinta.ncrust.cache.CachedSeek
 import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.OfflineKeys
@@ -1264,9 +1265,9 @@ class PlaybackService : MediaLibraryService() {
                 if (resumeEndedControllerQueue(selected, earlier, upcoming, deadline, revision)) return true
             } else {
                 val startPosition = savedPosition ?: PlaybackStateManager.getSongPosition(this, selected.id)
-                val resumeVariant = queue.content?.variant.orEmpty().takeIf { startPosition > 0L }
+                val seek = if (startPosition > 0L) CachedSeek(queue.content?.variant.orEmpty()) else null
                 val selection = resolveStandalonePlayback(revision) {
-                    resolveControllerRestartSelection(selected, upcoming, deadline, resumeVariant, ::ownsRestart)
+                    resolveControllerRestartSelection(selected, upcoming, deadline, seek, ::ownsRestart)
                 }
                 if (!ownsRestart()) return false
                 if (selection != null && selection.items.isNotEmpty()) {
@@ -1372,12 +1373,12 @@ class PlaybackService : MediaLibraryService() {
         current: SongItem,
         upcoming: ControllerQueueSegment,
         deadline: Long,
-        resumeVariant: String?,
+        seek: CachedSeek?,
         ownsRestart: () -> Boolean,
     ): ControllerRestartSelection? = resolveWithCurrentAccounts(setOf(current.musicSource), deadline, ownsRestart) { budget ->
         val first = controllerMediaResolver.resolve(
             listOf(songItem(current)), ownsRestart, references = listOf(current),
-            lookupBudgetMs = budget, resumeVariant = resumeVariant,
+            lookupBudgetMs = budget, seek = seek,
         )
         val skipped = 0 in first.blockedPreviews
         val items = if (skipped) lookupControllerQueue(upcoming, ownsRestart, deadline, parallel = true).items else first.items
@@ -1390,15 +1391,16 @@ class PlaybackService : MediaLibraryService() {
         segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long, preferredIndex: Int = C.INDEX_UNSET,
         parallel: Boolean = false,
         parallelism: Int = BoundedParallel.DEFAULT_MAX_CONCURRENCY,
+        seek: CachedSeek? = null,
     ): BrowseBatch {
         val budget = deadline - SystemClock.elapsedRealtime()
         if (segment.items.isEmpty() || budget <= 0L) return BrowseBatch(emptyList(), emptySet())
         if (parallel) {
             return controllerMediaResolver.resolveSupplement(segment.items, ownsRequest, segment.references,
-                preferredIndex, deadline, parallelism)
+                preferredIndex, deadline, parallelism, seek)
         }
         return controllerMediaResolver.resolve(segment.items, ownsRequest, references = segment.references,
-            preferredIndex = preferredIndex, lookupBudgetMs = budget)
+            preferredIndex = preferredIndex, lookupBudgetMs = budget, seek = seek)
     }
 
     private suspend fun lookupUpcomingControllerItems(
@@ -1925,6 +1927,7 @@ class PlaybackService : MediaLibraryService() {
         val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
         val selected = lookupControllerQueue(
             ControllerQueueSegment(listOf(mediaItems[requested])), ownsRequest, deadline, parallel = true,
+            seek = if (startPositionMs > 0L) CachedSeek() else null,
         ).items
         val following = ControllerQueueSegment(mediaItems.subList(requested + 1, mediaItems.size))
         val ready = selected.ifEmpty { lookupControllerQueue(following, ownsRequest, deadline, parallel = true).items }
