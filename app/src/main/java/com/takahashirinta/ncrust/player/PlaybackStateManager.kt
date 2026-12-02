@@ -46,6 +46,7 @@ object PlaybackStateManager {
     private const val KEY_IS_PLAYING = "is_playing"
     private const val KEY_RESUME_SERVICE = "resume_media_service"
     private const val KEY_CONTROLLER_QUEUE = "controller_queue_v1"
+    private const val KEY_CONTROLLER_POSITION = "controller_resume_position_ms"
     private const val KEY_HAS_STATE = "has_state"
 
     // 队列持久化 key
@@ -100,7 +101,7 @@ object PlaybackStateManager {
         resumeService: Boolean = false,
         controllerQueue: ControllerResumeQueue? = null,
     ) {
-        getPrefs(context).edit()
+        val editor = getPrefs(context).edit()
             .putBoolean(KEY_HAS_STATE, true)
             .putLong(KEY_SONG_ID, songId)
             .putString(KEY_SONG_NAME, title)
@@ -112,7 +113,17 @@ object PlaybackStateManager {
             .putString(KEY_SONG_MEDIA_ID, mediaId)
             .putBoolean(KEY_RESUME_SERVICE, resumeService)
             .putString(KEY_CONTROLLER_QUEUE, controllerQueue?.let { gson.toJson(it) })
-            .apply()
+        val position = controllerQueue?.positionMs
+        val selected = controllerQueue?.let { it.tracks.getOrNull(it.index) }?.let(TrackKey::ofSong)
+        val livePosition = if (position != null && selected == TrackKey.of(sourceKey, songId)) {
+            ControllerResumePosition(selected, position)
+        } else null
+        synchronized(positionLock) {
+            controllerResumePosition = livePosition
+            if (livePosition == null) editor.remove(KEY_CONTROLLER_POSITION)
+            else editor.putLong(KEY_CONTROLLER_POSITION, livePosition.positionMs)
+            editor.apply()
+        }
     }
 
     internal data class ControllerResumeQueue(
@@ -120,12 +131,17 @@ object PlaybackStateManager {
         @SerializedName("index") val index: Int,
         @SerializedName("content") val content: OfflineContent?,
         @SerializedName("advance_after_current") val advanceAfterCurrent: Boolean = false,
+        @Transient val positionMs: Long? = null,
     )
 
     internal fun controllerQueueForResume(context: Context, track: TrackKey): ControllerResumeQueue? = runCatching {
-        val json = getPrefs(context).getString(KEY_CONTROLLER_QUEUE, null) ?: return@runCatching null
+        val (snapshot, currentPosition) = synchronized(positionLock) {
+            getPrefs(context).all to controllerResumePosition?.takeIf { it.track == track }?.positionMs
+        }
+        val json = snapshot[KEY_CONTROLLER_QUEUE] as? String ?: return@runCatching null
         val queue = gson.fromJson(json, ControllerResumeQueue::class.java) ?: return@runCatching null
-        queue.takeIf { it.tracks.getOrNull(it.index)?.let { song -> TrackKey.ofSong(song) } == track }
+        queue.takeIf { it.tracks.getOrNull(it.index)?.let(TrackKey::ofSong) == track }
+            ?.copy(positionMs = currentPosition ?: (snapshot[KEY_CONTROLLER_POSITION] as? Long)?.takeIf { it >= 0L })
     }.getOrNull()
 
     /** v2.1.0 · C：上次播放曲目的音源身份（无记录时为 null ⇒ ncm）。 */
@@ -156,7 +172,8 @@ object PlaybackStateManager {
      * 循环模式被一起抹掉，下次启动读回 CYCLE（`getPlayMode` 的默认值）。队列与续播表也被清空，
      * 但内存里的 positionCache 没清 —— 冷热两套口径。
      */
-    fun clearState(context: Context) {
+    fun clearState(context: Context) = synchronized(positionLock) {
+        controllerResumePosition = null
         getPrefs(context).edit()
             .remove(KEY_SONG_ID)
             .remove(KEY_SONG_NAME)
@@ -168,6 +185,7 @@ object PlaybackStateManager {
             .remove(KEY_IS_PLAYING)
             .remove(KEY_RESUME_SERVICE)
             .remove(KEY_CONTROLLER_QUEUE)
+            .remove(KEY_CONTROLLER_POSITION)
             .remove(KEY_HAS_STATE)
             .apply()
     }
@@ -239,6 +257,8 @@ object PlaybackStateManager {
     )
 
     private val positionLock = Any()
+    private data class ControllerResumePosition(val track: TrackKey, val positionMs: Long)
+    private var controllerResumePosition: ControllerResumePosition? = null
     private var positionGeneration = 0L
     @Volatile private var positionCache: MutableMap<Long, PositionEntry>? = null
     private var posFlushJob: Job? = null
@@ -312,15 +332,22 @@ object PlaybackStateManager {
         songId: Long,
         positionMs: Long,
         durationMs: Long = 0L,
+        controllerTrack: TrackKey? = null,
     ) {
         if (songId <= 0) return
-        if (positionMs < MIN_RESUMABLE_MS || (durationMs > 0L && positionMs >= durationMs)) {
-            // 显式回到不可续播区间 = 旧记录已经不代表「上次听到哪」⇒ 撤销，而不是忽略本次更新。
-            clearSongPosition(context, songId)
-            return
-        }
+        val withinDuration = durationMs <= 0L || positionMs < durationMs
         val map = ensurePositionsLoaded(context)
         synchronized(positionLock) {
+            val activePosition = controllerResumePosition
+            val livePosition = if (withinDuration) positionMs.coerceAtLeast(0L) else 0L
+            val changedController = activePosition?.takeIf {
+                controllerTrack?.id == songId && controllerTrack == it.track && it.positionMs != livePosition
+            }
+            if (changedController != null) controllerResumePosition = changedController.copy(positionMs = livePosition)
+            if (!withinDuration || positionMs < MIN_RESUMABLE_MS) {
+                if (map.remove(songId) != null || changedController != null) schedulePositionFlushLocked(context)
+                return
+            }
             map[songId] = PositionEntry(positionMs, System.currentTimeMillis())
             map.trimOldest(MAX_SONG_POSITIONS) { it.savedAtMs }
             schedulePositionFlushLocked(context)
@@ -357,7 +384,9 @@ object PlaybackStateManager {
             withContext(Dispatchers.IO) {
                 synchronized(positionLock) {
                     if (positionGeneration == generation) {
-                        getPrefs(context).edit().putString(KEY_SONG_POSITIONS, json).apply()
+                        val editor = getPrefs(context).edit().putString(KEY_SONG_POSITIONS, json)
+                        controllerResumePosition?.let { editor.putLong(KEY_CONTROLLER_POSITION, it.positionMs) }
+                        editor.apply()
                     }
                 }
             }

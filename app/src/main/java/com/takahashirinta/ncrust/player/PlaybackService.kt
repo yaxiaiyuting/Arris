@@ -1255,7 +1255,7 @@ class PlaybackService : MediaLibraryService() {
                     val position = if (selection.startsAtBeginning) 0L else {
                         val updated = selection.items[0].localConfiguration?.offlineContent(this)
                         positionForReplacementFile(selected.id, queue.content, updated) {
-                            PlaybackStateManager.getSongPosition(this, selected.id)
+                            queue.positionMs ?: PlaybackStateManager.getSongPosition(this, selected.id)
                         }
                     }
                     val remaining = upcoming.takeUnless { selection.startsAtBeginning }
@@ -1740,6 +1740,7 @@ class PlaybackService : MediaLibraryService() {
             history + songs, current,
             playlist.items[playlist.index].localConfiguration?.offlineContent(this),
             advanceAfterCurrent = fill != null && waitingForControllerSuccessor(),
+            positionMs = if (player.currentMediaItem != null) player.currentPosition.coerceAtLeast(0L) else failedPlayback?.positionMs,
         )
     }
 
@@ -3129,8 +3130,8 @@ class PlaybackService : MediaLibraryService() {
     private fun savePlaybackCheckpoint(positionMs: Long, durationMs: Long, explicit: Boolean = false) {
         if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) return
         if (!checkpoint.record(positionMs, explicit)) return
-        val songId = playingTrackKey()?.id ?: return
-        PlaybackStateManager.saveSongPosition(this, songId, positionMs, durationMs)
+        val track = playingTrackKey() ?: return
+        PlaybackStateManager.saveSongPosition(this, track.id, positionMs, durationMs, controllerTrack = track.takeIf { controllerOwnsQueue })
     }
 
     private fun startProgressUpdates() {

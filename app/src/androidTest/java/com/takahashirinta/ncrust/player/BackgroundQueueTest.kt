@@ -2092,6 +2092,59 @@ class BackgroundQueueTest {
     fun systemRestartReopensTheControllerPlaylistFromCacheWhileOffline() = verifyControllerRestart(ControllerRestart.CACHED)
 
     @Test
+    fun systemRestartStartsANewlyAdvancedControllerTrackBeforeItsOldOffset() =
+        verifyControllerStartCheckpoint(automatic = true)
+
+    @Test
+    fun systemRestartUsesTheControllersExplicitStartPositionBeforeTheFirstProgressTick() =
+        verifyControllerStartCheckpoint(automatic = false)
+
+    private fun verifyControllerStartCheckpoint(automatic: Boolean) {
+        val active = prepareTracks(gapless = false).first()
+        val first = if (automatic) 961_200L else 961_202L
+        val selected = first + 1
+        val ids = listOf(first, selected)
+        ids.forEach(::cacheSilence)
+        val items = ids.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val startPosition = if (automatic) 0L else 6_000L
+        val scenario = launchQueue(listOf(active))
+        try {
+            awaitPlaying(active.id)
+            PlaybackStateManager.saveSongPosition(app, selected, 13_000L)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            withController { controller ->
+                main {
+                    controller.setMediaItems(items, if (automatic) 0 else 1, startPosition)
+                    controller.prepare()
+                }
+                awaitPlaying(if (automatic) first else selected)
+                await("The offline controller has installed both tracks") { service.player.mediaItemCount == items.size }
+            }
+            removeTask(scenario)
+            if (automatic) {
+                finishCurrentTrack()
+                awaitPlaying(selected)
+            }
+            main {
+                assertTrue(service.player.currentPosition in startPosition..startPosition + 2_999L)
+                service.stopSelf()
+            }
+            await("The service with the newly prepared track was released") { PlaybackService.instance == null }
+            val restarted = startServiceForSystemCallback(Service.START_STICKY)
+            awaitPlaying(selected)
+            main {
+                assertTrue("Restart must use the active track's start position, observed ${restarted.player.currentPosition}",
+                    restarted.player.currentPosition in startPosition..startPosition + 2_999L)
+            }
+        } finally {
+            scenario.close()
+            ActivityScenario.launch(MainActivity::class.java).use { restart ->
+                restart.onActivity { app.playback.stopService() }
+            }
+        }
+    }
+
+    @Test
     fun systemRestartKeepsTheReadyControllerItemsWhenAnotherLookupTimesOut() =
         verifyControllerRestart(ControllerRestart.SLOW_HISTORY)
 
