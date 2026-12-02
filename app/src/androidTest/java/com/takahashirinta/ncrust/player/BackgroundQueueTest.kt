@@ -1215,6 +1215,54 @@ class BackgroundQueueTest {
     fun aControllerCanSelectAnOfflineTrackWithoutLookingUpItsProvider() = verifyControllerCachedSelection(online = false)
 
     @Test
+    fun aControllerSelectsTheCachedFullFileWhenThePreferredQualityIsAHiddenPreview() =
+        verifyOfflineFullInsteadOfPreview(controllerSelection = true)
+
+    @Test
+    fun thePhoneSelectsTheCachedFullFileWhenThePreferredQualityIsAHiddenPreview() =
+        verifyOfflineFullInsteadOfPreview(controllerSelection = false)
+
+    private fun verifyOfflineFullInsteadOfPreview(controllerSelection: Boolean) {
+        val active = prepareTracks(gapless = false).first()
+        val selected = active.copy(id = if (controllerSelection) 962_034L else 962_035L)
+        cacheSilence(selected.id, OfflineContent(OfflineContent.TRIAL, 60, 75), level = "lossless")
+        cacheSilence(selected.id, level = "standard")
+        val settings = app.getSharedPreferences(QualityLadder.PREFS, 0)
+        val previews = TrialPlaybackSetting.read(settings)
+        val mobileQuality = settings.getInt(QualityLadder.KEY_MOBILE, -1).takeIf { settings.contains(QualityLadder.KEY_MOBILE) }
+        settings.edit().putBoolean(TrialPlaybackSetting.KEY, false)
+            .putInt(QualityLadder.KEY_MOBILE, QualityLadder.LEVELS.indexOf("lossless")).apply()
+        try {
+            launchQueue(listOf(if (controllerSelection) active else selected)).use {
+                if (controllerSelection) {
+                    awaitPlaying(active.id)
+                    withController { controller ->
+                        main {
+                            controller.setMediaItem(MediaItem.Builder().setMediaId("song:${selected.id}").build())
+                            controller.prepare()
+                        }
+                        awaitPlaying(selected.id)
+                    }
+                } else awaitPlaying(selected.id)
+                main {
+                    val service = requireNotNull(PlaybackService.instance)
+                    assertEquals(OfflineContent.FULL, service.currentOfflineContent()?.kind)
+                    val file = service.player.currentMediaItem?.localConfiguration?.uri.toString()
+                    assertEquals("standard", OfflineKeys.keyOf(file)?.let(OfflineKeys::levelOf))
+                }
+            }
+        } finally {
+            main {
+                val edit = settings.edit().putBoolean(TrialPlaybackSetting.KEY, previews)
+                if (mobileQuality == null) edit.remove(QualityLadder.KEY_MOBILE)
+                else edit.putInt(QualityLadder.KEY_MOBILE, mobileQuality)
+                edit.apply()
+                app.playback.stopService()
+            }
+        }
+    }
+
+    @Test
     fun aControllerUsesItsCachedFileWhenAnOnlineLookupFails() = verifyControllerCachedSelection(online = true)
 
     @Test
@@ -3240,13 +3288,13 @@ class BackgroundQueueTest {
         assertEquals(Lifecycle.State.DESTROYED, scenario.state)
     }
 
-    private fun cacheSilence(songId: Long, content: OfflineContent = OfflineContent(OfflineContent.FULL)) {
+    private fun cacheSilence(songId: Long, content: OfflineContent = OfflineContent(OfflineContent.FULL), level: String = "higher") {
         val silence = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
-        val url = OfflineKeys.withContentKey("https://offline.invalid/$songId.wav", songId, "higher", content)
+        val url = OfflineKeys.withContentKey("https://offline.invalid/$songId.wav", songId, level, content)
         val key = requireNotNull(OfflineKeys.keyOf(url))
         val cache = OfflineAudioCache.get(app)
         cache.removeResource(key)
-        OfflineUrlStore.rememberResult(app, SongUrlResult(url, "higher", 0L, "wav", null, cachedContent = content))
+        OfflineUrlStore.rememberResult(app, SongUrlResult(url, level, 0L, "wav", null, cachedContent = content))
         writeCacheSpan(key, 0L, silence)
         cache.applyContentMetadataMutations(key, ContentMetadataMutations().also {
             ContentMetadataMutations.setContentLength(it, silence.size.toLong())

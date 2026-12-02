@@ -201,7 +201,7 @@ internal class ControllerMediaResolver(
     ).result
 
     private suspend fun recallLocalPlayback(songId: Long, level: String): SongUrlResult? = withContext(Dispatchers.IO) {
-        OfflineUrlStore.recallPlaybackResult(context, songId, level)
+        OfflineUrlStore.recallPlaybackResult(context, songId, level, preferNonPreview = !allowPreviews())
     }
 
     private fun applyBrowseResolution(

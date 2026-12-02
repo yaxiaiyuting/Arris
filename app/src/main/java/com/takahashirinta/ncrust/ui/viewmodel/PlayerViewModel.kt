@@ -2010,7 +2010,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         return com.takahashirinta.ncrust.player.resolveOfflineFirst(
             online = NetworkAvailability.isOnline(app),
             source = TrackKey.of(ref.source, ref.id).source,
-            offline = { OfflineUrlStore.recallPlaybackResult(app, songId, level) },
+            offline = { OfflineUrlStore.recallPlaybackResult(app, songId, level, preferNonPreview = !trialPlaybackEnabled()) },
             network = {
                 val outcome = SourceRouter.resolveUrlOutcome(ref, level)
                 currentCoroutineContext().ensureActive()

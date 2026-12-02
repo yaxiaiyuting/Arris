@@ -98,6 +98,18 @@ class OfflineContentRecoveryTest {
         )
         assertEquals("lower", hit?.second?.url)
     }
+
+    @Test fun aDisabledPreviewCanYieldToAnotherQualityWithoutLosingPreviewEvidence() {
+        val index = OfflineUrlIndex()
+        val preview = key("lossless~trial_0_45")
+        val full = key("standard")
+        index.put(preview, "preview", OfflineContent(OfflineContent.TRIAL, 0, 45))
+        index.put(full, "full", OfflineContent(OfflineContent.FULL))
+
+        assertEquals(preview, index.recallRecord(42, "lossless") { true }?.first)
+        assertEquals(full, index.recallRecord(42, "lossless", preferNonPreview = true) { true }?.first)
+        assertEquals(preview, index.recallRecord(42, "lossless", preferNonPreview = true) { it == preview }?.first)
+    }
     @Test fun fullDownloadKeepsHistoricalKeySoExistingFilesStillHit() {
         val url=OfflineKeys.withContentKey("https://x/a",42,"lossless",OfflineContent(OfflineContent.FULL))
         assertEquals(OfflineKeys.key(42,"lossless"),OfflineKeys.keyOf(url))

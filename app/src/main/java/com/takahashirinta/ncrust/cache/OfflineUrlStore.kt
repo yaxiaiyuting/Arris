@@ -142,6 +142,7 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
     fun recallRecord(
         songId: Long,
         preferredLevel: String?,
+        preferNonPreview: Boolean = false,
         usable: (String) -> Boolean,
     ): Pair<String, OfflineUrlRecord>? {
         val songKeys = keysBySong[songId] ?: return null
@@ -152,22 +153,26 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
             return if (key !in failedKeys && usable(key)) key to map.getValue(key) else null
         }
         val level = preferredLevel?.takeUnless { ':' in it }?.substringBefore('~')?.ifEmpty { null }
-        if (level != null) {
-            findUsable(songKeys, level, preferred = true, usable)?.let { return it }
+        fun find(kinds: Array<String>): Pair<String, OfflineUrlRecord>? {
+            if (level != null) findUsable(songKeys, level, preferred = true, kinds, usable)?.let { return it }
+            return findUsable(songKeys, level, preferred = false, kinds, usable)
         }
-        return findUsable(songKeys, level, preferred = false, usable)
+        if (!preferNonPreview) return find(recallKinds)
+        // Keep known preview evidence for the caller when no other cached file is usable.
+        return find(nonPreviewKinds) ?: find(previewKinds)
     }
 
     private fun findUsable(
         keys: Set<String>,
         level: String?,
         preferred: Boolean,
+        kinds: Array<String>,
         usable: (String) -> Boolean,
     ): Pair<String, OfflineUrlRecord>? {
         // 每档只有三种内容优先级，直接按优先级扫描，避免为候选项分配对象并排序。
         // `key !in failedKeys` 与 `usable(key)`（缓存里有没有开头的字节）是两道独立的闸：
         // 前者是「这条 URL 已经试过播不出来」，后者是「这份字节根本不在盘上」。
-        for (kind in recallKinds) {
+        for (kind in kinds) {
             for (key in keys) {
                 val record = map.getValue(key)
                 val actualKind = if (record.content.known) record.content.kind else OfflineContent.UNKNOWN
@@ -191,6 +196,8 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
         private val gson = Gson()
         private val unknownContent = OfflineContent()
         private val recallKinds = arrayOf(OfflineContent.FULL, OfflineContent.TRIAL, OfflineContent.UNKNOWN)
+        private val nonPreviewKinds = arrayOf(OfflineContent.FULL, OfflineContent.UNKNOWN)
+        private val previewKinds = arrayOf(OfflineContent.TRIAL)
 
         fun fromJson(json: String?): OfflineUrlIndex {
             val idx = OfflineUrlIndex()
@@ -313,13 +320,16 @@ object OfflineUrlStore {
         context: Context,
         songId: Long,
         level: String,
+        preferNonPreview: Boolean = false,
         usable: (String) -> Boolean,
     ): Pair<String, OfflineUrlRecord>? =
-        synchronized(this) { indexLocked(context).recallRecord(songId, level, usable) }
+        synchronized(this) { indexLocked(context).recallRecord(songId, level, preferNonPreview, usable) }
 
     /** Reopen the recorded variant only if Media3 can find bytes for it. */
-    internal fun recallPlaybackResult(context: Context, songId: Long, level: String): SongUrlResult? {
-        val (key, record) = recallRecord(context, songId, level) { OfflineAudioCache.coversStart(context, it) }
+    internal fun recallPlaybackResult(
+        context: Context, songId: Long, level: String, preferNonPreview: Boolean = false,
+    ): SongUrlResult? {
+        val (key, record) = recallRecord(context, songId, level, preferNonPreview) { OfflineAudioCache.coversStart(context, it) }
             ?: return null
         val storedLevel = OfflineKeys.levelOf(key)
         val actualLevel = storedLevel ?: level
