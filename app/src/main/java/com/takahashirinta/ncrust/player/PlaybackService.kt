@@ -2152,7 +2152,7 @@ class PlaybackService : MediaLibraryService() {
             NetworkAvailability.isOnline(this)
         ) return false
         val key = OfflineKeys.keyOf(uri.toString()) ?: return false
-        return OfflineAudioCache.coversStart(this, key) && !OfflineAudioCache.isComplete(this, key)
+        return OfflineAudioCache.hasIncompleteFile(this, key)
     }
 
     private fun clearFailedMedia(waitForNetwork: Boolean = false) {

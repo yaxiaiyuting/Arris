@@ -2459,6 +2459,110 @@ class BackgroundQueueTest {
         verifyCachedRangeWait(controllerSelection = false)
 
     @Test
+    fun aHoleBetweenCachedSpansKeepsThePhoneCheckpoint() = verifyGappedCacheRecovery(controllerSelection = false)
+
+    @Test
+    fun aHoleBetweenCachedSpansKeepsTheControllerQueue() = verifyGappedCacheRecovery(controllerSelection = true)
+
+    private fun verifyGappedCacheRecovery(controllerSelection: Boolean) {
+        val successor = prepareTracks(gapless = false).first()
+        val track = successor.copy(id = if (controllerSelection) 962_081L else 962_080L, name = "音频缺段夹具")
+        val initial = if (controllerSelection) listOf(successor) else listOf(track, successor)
+        val url = OfflineKeys.withKey("https://offline.invalid/${track.id}.wav", track.id, "higher")
+        val key = requireNotNull(OfflineKeys.keyOf(url))
+        val content = OfflineContent(OfflineContent.FULL)
+        val failures = LinkedBlockingQueue<PlaybackFailure>()
+        val requests = LinkedBlockingQueue<Long>()
+        assertTrue(OfflineAudioCache.removeSong(app, track.id))
+        cacheSilence(track.id)
+        assertFalse(OfflineAudioCache.hasIncompleteFile(app, key))
+        launchQueue(initial).use {
+            awaitPlaying(initial.first().id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val provider = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val originalError = onMain { requireNotNull(PlaybackService.onPlaybackError) }
+            val future = if (controllerSelection) onMain {
+                val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                MediaController.Builder(app, token).buildAsync()
+            } else null
+            try {
+                if (!controllerSelection) main {
+                    service.player.stop()
+                    service.player.clearMediaItems()
+                }
+                cacheSilence(track.id, cachedBytes = 32_044)
+                val audio = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
+                val suffixStart = 256_044
+                writeCacheSpan(key, suffixStart.toLong(), audio.copyOfRange(suffixStart, audio.size))
+                assertFalse(OfflineAudioCache.coversStart(app, key))
+                assertFalse(OfflineAudioCache.isComplete(app, key))
+                val controller = future?.get(8, TimeUnit.SECONDS)
+                main {
+                    PlaybackService.onPlaybackError = { id, failure, failedUrl ->
+                        originalError(id, failure, failedUrl)
+                        if (id == track.id) failures.add(failure)
+                    }
+                    SourceRouter.register(object : MusicSourceProvider by provider {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                            requests.add(song.id)
+                            return if (NetworkAvailability.isOnline(app)) {
+                                SongUrlResult("asset:///playback-regression-silence.wav?gapped=${song.id}", level, cachedContent = content)
+                            } else null
+                        }
+
+                        override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome =
+                            resolveUrl(song, level)?.let(ResolveOutcome::ok)
+                                ?: ResolveOutcome.failed(ResolveFailureKind.NETWORK, MusicSource.NETEASE)
+                    })
+                    if (controller != null) {
+                        val current = MediaItem.Builder().setMediaId("song:${track.id}").setUri(url).build()
+                        val next = MediaItem.Builder().setMediaId("song:${successor.id}").build()
+                        controller.setMediaItems(listOf(current, next), 0, 8_000L)
+                        controller.prepare()
+                        controller.play()
+                    } else {
+                        val revision = app.playback.beginUserPlayIntent()
+                        val command = PlaybackCommands.intent(app).putExtra("url", url)
+                            .putExtra("songId", track.id).putExtra("title", track.name)
+                            .putExtra("startPositionMs", 8_000L).putExtra("playRevision", revision)
+                        PlaybackCommands.putFileContent(command, content)
+                        service.onStartCommand(command, 0, 0)
+                    }
+                }
+                assertTrue(failures.poll(12, TimeUnit.SECONDS)?.looksLikeSource == true)
+                main {
+                    assertTrue("The failed seek must wait for the missing range", service.waitingForUncachedAudio)
+                    val saved = requireNotNull(PlaybackStateManager.serviceResumeState(app))
+                    assertEquals(track.id, saved.songId)
+                    assertEquals(8_000L, saved.resumePositionMs)
+                    assertTrue(requireNotNull(saved.resumeNetworkDeadlineMs) > System.currentTimeMillis())
+                }
+                assertTrue(requests.isEmpty())
+                setFixtureWifi(true)
+                val requested: Long? = requests.poll(6, TimeUnit.SECONDS)
+                assertEquals(track.id, requested)
+                awaitPlaying(track.id)
+                main {
+                    assertEquals(controllerSelection, service.controllerOwnsQueue)
+                    assertTrue(service.player.currentPosition in 8_000L..10_999L)
+                    if (controllerSelection) requireNotNull(controller).seekToNextMediaItem()
+                    else app.playback.queue.skip(forward = true)
+                }
+                awaitPlaying(successor.id)
+            } finally {
+                main {
+                    future?.let(MediaController::releaseFuture)
+                    PlaybackService.onPlaybackError = originalError
+                    SourceRouter.register(provider)
+                    app.playback.stopService()
+                }
+                setFixtureWifi(false)
+                OfflineAudioCache.removeSong(app, track.id)
+            }
+        }
+    }
+
+    @Test
     fun offlineControllerCacheMissRetainsTheCheckpointThroughAnotherServiceRecreation() =
         verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.RECREATE)
 
@@ -3752,11 +3856,13 @@ class BackgroundQueueTest {
         try {
             OfflineLibrary.record(app, songId, "正在写入", null, null, cacheKey = key, level = "higher")
             assertTrue("The range is reserved by the writer", key in cache.keys)
+            assertFalse(OfflineAudioCache.hasIncompleteFile(app, key))
             assertFalse(OfflineAudioCache.librarySnapshot(app).tracks.any { it.songId == songId })
 
             val file = cache.startFile(key, 0L, 128L)
             file.writeBytes(ByteArray(128))
             cache.commitFile(file, 128L)
+            assertTrue(OfflineAudioCache.hasIncompleteFile(app, key))
 
             val snapshot = OfflineAudioCache.librarySnapshot(app)
             assertEquals("正在写入", snapshot.tracks.single { it.songId == songId }.name)

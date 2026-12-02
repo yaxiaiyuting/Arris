@@ -181,11 +181,19 @@ object OfflineAudioCache {
 
     internal fun isComplete(context: Context, key: String): Boolean = runCatching {
         val current = get(context)
-        synchronized(current) {
-            val length = ContentMetadata.getContentLength(current.getContentMetadata(key))
-            length > 0L && current.isCached(key, 0L, length)
-        }
+        synchronized(current) { current.coversEntireFile(key) }
     }.getOrDefault(false)
+
+    /** Committed spans can be disjoint or start after byte zero. */
+    internal fun hasIncompleteFile(context: Context, key: String): Boolean = runCatching {
+        val current = get(context)
+        synchronized(current) { current.getCachedSpans(key).isNotEmpty() && !current.coversEntireFile(key) }
+    }.getOrDefault(false)
+
+    private fun SimpleCache.coversEntireFile(key: String): Boolean {
+        val length = ContentMetadata.getContentLength(getContentMetadata(key))
+        return length > 0L && isCached(key, 0L, length)
+    }
 
     /** 已用字节数。 */
     fun sizeBytes(context: Context): Long =
