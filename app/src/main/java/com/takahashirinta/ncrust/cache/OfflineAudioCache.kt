@@ -179,6 +179,9 @@ object OfflineAudioCache {
         }
     }.getOrDefault(false)
 
+    internal fun hasStartBytes(context: Context, key: String): Boolean =
+        runCatching { get(context).isCached(key, 0L, 1L) }.getOrDefault(false)
+
     internal fun isComplete(context: Context, key: String): Boolean = runCatching {
         val current = get(context)
         synchronized(current) { current.coversEntireFile(key) }

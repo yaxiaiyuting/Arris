@@ -339,7 +339,12 @@ object OfflineUrlStore {
                 OfflineAudioCache.coversStart(context, it)
             }
             if (seek == null) return@synchronized cachedPrefix()
-            val first = if (seek.variant == null) cachedPrefix() else null
+            fun cacheForSeek() = index.recallRecord(songId, level, preferNonPreview) { key ->
+                val content = index.record(key)?.content
+                content != null && (!preferNonPreview || content.kind != OfflineContent.TRIAL) &&
+                    (seek.variant == null || content.variant == seek.variant) && OfflineAudioCache.hasStartBytes(context, key)
+            }
+            val first = if (seek.variant == null) cachedPrefix() ?: cacheForSeek() else null
             val variant = seek.variant ?: first?.second?.content?.variant ?: return@synchronized null
             // A cached prefix cannot guarantee that the saved seek is readable.
             val complete = index.recallRecord(songId, level, preferNonPreview) { key ->
@@ -347,7 +352,7 @@ object OfflineUrlStore {
                 content?.variant == variant && (!preferNonPreview || content.kind != OfflineContent.TRIAL) &&
                     OfflineAudioCache.isComplete(context, key)
             }
-            complete ?: if (seek.completeOnly) null else first ?: cachedPrefix()
+            complete ?: if (seek.completeOnly) null else first ?: cachedPrefix() ?: cacheForSeek()
         } ?: return null
         val storedLevel = OfflineKeys.levelOf(key)
         val actualLevel = storedLevel ?: level

@@ -1238,7 +1238,7 @@ class PlaybackService : MediaLibraryService() {
             if (!playRequestGeneration.isCurrent(revision)) return@launch
             val resumed = awaitSavedCacheMissSource(saved, revision) &&
                 if (controller != null) resumeControllerPlaylist(controller, revision, saved.resumePositionMs)
-                else awaitAppRestartSource(savedTrack, revision) &&
+                else awaitAppRestartSource(saved, revision) &&
                     playback.resumeAfterServiceRestart(savedTrack, revision, saved)
             if (!resumed && playRequestGeneration.isCurrent(revision) &&
                 !hasActivePlaybackIntent() && !hasPendingPlayback()
@@ -1334,13 +1334,18 @@ class PlaybackService : MediaLibraryService() {
             }.first { it }
         }, lookup)
 
-    private suspend fun awaitAppRestartSource(track: TrackKey, revision: Int): Boolean {
+    private suspend fun awaitAppRestartSource(saved: PlaybackStateManager.SavedState, revision: Int): Boolean {
         if (!ownsServiceRestart(revision)) return false
         val routes = DefaultNetworkObserver(this)
         if (!routes.snapshot().online) {
             val level = currentQualityLevel()
             val playableOffline = withContext(Dispatchers.IO) {
-                OfflineUrlStore.recallPlaybackResult(applicationContext, track.id, level) != null
+                val position = saved.resumePositionMs ?: PlaybackStateManager.getSongPosition(applicationContext, saved.songId)
+                OfflineUrlStore.recallPlaybackResult(
+                    applicationContext, saved.songId, level,
+                    preferNonPreview = !TrialPlaybackSetting.read(settings),
+                    seek = if (position > 0L) CachedSeek(saved.resumeFileVariant) else null,
+                ) != null
             }
             if (!ownsServiceRestart(revision)) return false
             if (!playableOffline && !routes.snapshot().online) awaitRestartNetwork(routes, revision)
