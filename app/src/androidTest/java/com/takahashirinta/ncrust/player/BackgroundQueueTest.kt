@@ -2354,9 +2354,18 @@ class BackgroundQueueTest {
     fun aCachedRangeFailureKeepsTheRestoredPhoneQueueUntilNetworkReturns() =
         verifyCachedRangeWait(controllerSelection = false)
 
-    private fun verifyCachedRangeWait(controllerSelection: Boolean) {
+    @Test
+    fun offlineControllerCacheMissRetainsTheCheckpointThroughAnotherServiceRecreation() =
+        verifyCachedRangeWait(controllerSelection = true, recreateWhileWaiting = true)
+
+    @Test
+    fun offlinePhoneCacheMissRetainsTheCheckpointThroughAnotherServiceRecreation() =
+        verifyCachedRangeWait(controllerSelection = false, recreateWhileWaiting = true)
+
+    private fun verifyCachedRangeWait(controllerSelection: Boolean, recreateWhileWaiting: Boolean = false) {
         val successor = prepareTracks(gapless = false).first()
-        val track = successor.copy(id = if (controllerSelection) 962_053L else 962_054L, name = "部分缓存夹具")
+        val firstId = if (recreateWhileWaiting) 962_055L else 962_053L
+        val track = successor.copy(id = if (controllerSelection) firstId else firstId + 1L, name = "部分缓存夹具")
         assertTrue(OfflineAudioCache.removeSong(app, track.id))
         cacheSilence(track.id)
         val errors = LinkedBlockingQueue<PlaybackFailure>()
@@ -2398,14 +2407,36 @@ class BackgroundQueueTest {
                                 ?: ResolveOutcome.failed(ResolveFailureKind.NETWORK, MusicSource.NETEASE)
                     })
                 }
-                val service = startServiceForSystemCallback(Service.START_STICKY)
+                var service = startServiceForSystemCallback(Service.START_STICKY)
                 assertTrue(errors.poll(12, TimeUnit.SECONDS)?.looksLikeSource == true)
                 SystemClock.sleep(3_000L)
                 main {
                     assertEquals(controllerSelection, service.controllerOwnsQueue)
                     assertFalse("The retry must wait instead of reopening the incomplete cache", service.hasPlayableItem())
                 }
-                assertEquals("A confirmed offline miss must wait for a route", null, requests.poll(17, TimeUnit.SECONDS))
+                if (recreateWhileWaiting) {
+                    val before = onMain { PlaybackStateManager.serviceResumeState(app) }
+                    assertEquals("The failed seek must remain restorable", track.id, before?.songId)
+                    val position = requireNotNull(before?.resumePositionMs)
+                    val deadline = requireNotNull(before?.resumeNetworkDeadlineMs)
+                    assertTrue(position in 8_000L..12_000L)
+                    assertTrue(deadline > System.currentTimeMillis())
+                    main {
+                        assertEquals(Service.START_STICKY, service.onStartCommand(PlaybackCommands.intent(app), 0, 0))
+                        service.stopSelf()
+                    }
+                    await("The service waiting after a cache miss was released") { PlaybackService.instance == null }
+                    service = startServiceForSystemCallback(Service.START_STICKY)
+                    await("A second service retains the same failed seek while offline", timeoutMs = 4_000L) {
+                        val checkpoint = PlaybackStateManager.serviceResumeState(app)
+                        !service.hasPlayableItem() && checkpoint?.resumePositionMs == position &&
+                            checkpoint.resumeNetworkDeadlineMs == deadline
+                    }
+                    assertEquals("The next service must not open the same missing range", null, errors.poll(6, TimeUnit.SECONDS))
+                    assertTrue(requests.isEmpty())
+                } else {
+                    assertEquals("A confirmed offline miss must wait for a route", null, requests.poll(17, TimeUnit.SECONDS))
+                }
                 setFixtureWifi(true)
                 assertEquals(track.id, requests.poll(6, TimeUnit.SECONDS))
                 await("The original item resumes at its failed seek") {

@@ -48,6 +48,7 @@ object PlaybackStateManager {
     private const val KEY_CONTROLLER_QUEUE = "controller_queue_v1"
     private const val KEY_SERVICE_POSITION = "resume_media_service_position_ms"
     private const val KEY_SERVICE_FILE_VARIANT = "resume_media_service_file_variant"
+    private const val KEY_SERVICE_NETWORK_DEADLINE = "resume_media_service_network_deadline_ms"
     private const val KEY_LEGACY_CONTROLLER_POSITION = "controller_resume_position_ms"
     private const val KEY_HAS_STATE = "has_state"
 
@@ -104,6 +105,7 @@ object PlaybackStateManager {
         controllerQueue: ControllerResumeQueue? = null,
         resumePositionMs: Long? = null,
         resumeFileVariant: String? = null,
+        resumeNetworkDeadlineMs: Long? = null,
     ) {
         val editor = getPrefs(context).edit()
             .putBoolean(KEY_HAS_STATE, true)
@@ -119,6 +121,8 @@ object PlaybackStateManager {
             .putString(KEY_CONTROLLER_QUEUE, controllerQueue?.let { gson.toJson(it) })
             .putString(KEY_SERVICE_FILE_VARIANT, resumeFileVariant)
             .remove(KEY_LEGACY_CONTROLLER_POSITION)
+        if (resumeNetworkDeadlineMs == null) editor.remove(KEY_SERVICE_NETWORK_DEADLINE)
+        else editor.putLong(KEY_SERVICE_NETWORK_DEADLINE, resumeNetworkDeadlineMs)
         val livePosition = resumePositionMs?.let { ServiceResumePosition(TrackKey.of(sourceKey, songId), it) }
         synchronized(positionLock) {
             serviceResumePosition = livePosition
@@ -160,6 +164,8 @@ object PlaybackStateManager {
     internal fun serviceResumeState(context: Context): SavedState? = synchronized(positionLock) {
         val prefs = getPrefs(context)
         if (!prefs.getBoolean(KEY_RESUME_SERVICE, false)) return@synchronized null
+        val networkDeadline = prefs.getLong(KEY_SERVICE_NETWORK_DEADLINE, 0L).takeIf { it > 0L }
+        if (networkDeadline != null && networkDeadline <= System.currentTimeMillis()) return@synchronized null
         val saved = getState(context)?.takeIf { it.songId > 0 } ?: return@synchronized null
         val track = TrackKey.of(prefs.getString(KEY_SONG_SOURCE, null), saved.songId)
         val live = serviceResumePosition?.takeIf { it.track == track }?.positionMs
@@ -167,7 +173,10 @@ object PlaybackStateManager {
             ?: if (prefs.contains(KEY_CONTROLLER_QUEUE)) {
                 prefs.getLong(KEY_LEGACY_CONTROLLER_POSITION, -1L).takeIf { it >= 0L }
             } else null
-        saved.copy(resumePositionMs = position, resumeFileVariant = prefs.getString(KEY_SERVICE_FILE_VARIANT, null))
+        saved.copy(
+            resumePositionMs = position, resumeFileVariant = prefs.getString(KEY_SERVICE_FILE_VARIANT, null),
+            resumeNetworkDeadlineMs = networkDeadline,
+        )
     }
 
     /**
@@ -192,6 +201,7 @@ object PlaybackStateManager {
             .remove(KEY_CONTROLLER_QUEUE)
             .remove(KEY_SERVICE_POSITION)
             .remove(KEY_SERVICE_FILE_VARIANT)
+            .remove(KEY_SERVICE_NETWORK_DEADLINE)
             .remove(KEY_LEGACY_CONTROLLER_POSITION)
             .remove(KEY_HAS_STATE)
             .apply()
@@ -209,6 +219,7 @@ object PlaybackStateManager {
         val isPlaying: Boolean,
         val resumePositionMs: Long? = null,
         val resumeFileVariant: String? = null,
+        val resumeNetworkDeadlineMs: Long? = null,
     )
 
     fun getState(context: Context): SavedState? {

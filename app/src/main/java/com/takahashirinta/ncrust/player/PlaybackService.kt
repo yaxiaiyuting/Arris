@@ -1196,14 +1196,16 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun playbackStartMode(): Int =
-        if (hasActivePlaybackIntent() || hasPendingPlayback() || playbackTransitionJob?.isActive == true) {
+        if (hasActivePlaybackIntent() || hasPendingPlayback() || playbackTransitionJob?.isActive == true ||
+            remainingCacheMissWaitMs() > 0L
+        ) {
             START_STICKY
         } else {
             START_NOT_STICKY
         }
 
     private fun resumeSystemRestart(startId: Int): Int {
-        if (hasActivePlaybackIntent() || hasPendingPlayback() || playbackTransitionJob?.isActive == true) return START_STICKY
+        if (playbackStartMode() == START_STICKY) return START_STICKY
         val saved = PlaybackStateManager.serviceResumeState(this)
         if (saved == null) {
             stopSelfResult(startId)
@@ -1230,7 +1232,8 @@ class PlaybackService : MediaLibraryService() {
                 PlaybackStateManager.controllerQueueForResume(this@PlaybackService, savedTrack)
             }
             if (!playRequestGeneration.isCurrent(revision)) return@launch
-            val resumed = if (controller != null) resumeControllerPlaylist(controller, revision, saved.resumePositionMs)
+            val resumed = awaitSavedCacheMissNetwork(saved.resumeNetworkDeadlineMs, revision) &&
+                if (controller != null) resumeControllerPlaylist(controller, revision, saved.resumePositionMs)
                 else awaitAppRestartSource(savedTrack, revision) &&
                     playback.resumeAfterServiceRestart(savedTrack, revision, saved)
             if (!resumed && playRequestGeneration.isCurrent(revision) &&
@@ -1347,6 +1350,17 @@ class PlaybackService : MediaLibraryService() {
             route.online || member.generation != null || playback != revision
         }.first { it }
         PlaybackStateManager.saveServiceResumeIntent(this, false)
+    }
+
+    private suspend fun awaitSavedCacheMissNetwork(deadlineMs: Long?, revision: Int): Boolean {
+        if (deadlineMs == null) return true
+        val routes = DefaultNetworkObserver(this)
+        val ready = withTimeoutOrNull(deadlineMs - System.currentTimeMillis()) {
+            while (ownsServiceRestart(revision) && !routes.snapshot().online) awaitRestartNetwork(routes, revision)
+            ownsServiceRestart(revision)
+        } == true
+        if (!ready && ownsServiceRestart(revision)) PlaybackStateManager.saveServiceResumeIntent(this, false)
+        return ready
     }
 
     private data class ControllerRestartSelection(val items: List<MediaItem>, val startsAtBeginning: Boolean)
@@ -1558,6 +1572,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun persistServiceResumeIntent() {
+        val remaining = remainingCacheMissWaitMs()
+        if (remaining > 0L) {
+            persistPlaybackState(playing = false, resumeNetworkDeadlineMs = System.currentTimeMillis() + remaining)
+            return
+        }
         val track = playingTrackKey()
         val active = canRestoreCurrentItem && track != null && track.id == mediaSongId && hasActivePlaybackIntent()
         if (controllerAdvanceSaved || canRestoreCurrentItem && waitingForControllerSuccessor()) persistPlaybackState(active)
@@ -1722,7 +1741,9 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun persistPlaybackState(playing: Boolean, startPosition: Long? = null, startFileVariant: String? = null) {
+    private fun persistPlaybackState(
+        playing: Boolean, startPosition: Long? = null, startFileVariant: String? = null, resumeNetworkDeadlineMs: Long? = null,
+    ) {
         val songId = mediaSongId?.takeIf { it > 0L } ?: return
         val queue = controllerQueueForResume()
         val track = TrackKey.of(mediaSourceKey, songId)
@@ -1738,10 +1759,11 @@ class PlaybackService : MediaLibraryService() {
             sourceKey = mediaSourceKey,
             sourceId = mediaSourceId,
             mediaId = mediaMediaId,
-            resumeService = canRestoreCurrentItem && (playing || controllerAdvanceSaved),
+            resumeService = canRestoreCurrentItem && (playing || controllerAdvanceSaved || resumeNetworkDeadlineMs != null),
             controllerQueue = queue,
             resumePositionMs = position,
             resumeFileVariant = if (position != null) startFileVariant ?: variant.orEmpty() else null,
+            resumeNetworkDeadlineMs = resumeNetworkDeadlineMs,
         )
     }
 
@@ -2125,6 +2147,7 @@ class PlaybackService : MediaLibraryService() {
         cancelControllerFill()
         player.stop()
         player.clearMediaItems()
+        if (waitForNetwork) persistServiceResumeIntent()
     }
 
     private fun resetPlaybackRecovery() {
@@ -2151,6 +2174,12 @@ class PlaybackService : MediaLibraryService() {
             player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
             (player.currentMediaItem != null || failedPlayback != null) &&
             playbackRecovery.wantsRecovery(nowMs, player.playWhenReady)
+
+    private fun remainingCacheMissWaitMs(): Long {
+        if (!canRestoreCurrentItem || !waitingForUncachedAudio) return 0L
+        val now = SystemClock.elapsedRealtime()
+        return if (canRecoverPlayback(now)) playbackRecovery.remainingWindowMs(now) else 0L
+    }
 
     private fun launchPlaybackRecovery(nowMs: Long) {
         if (playbackRecoveryJob?.isActive == true) return

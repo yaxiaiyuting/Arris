@@ -39,8 +39,10 @@ internal class PlaybackRecovery {
     }
 
     fun wantsRecovery(nowMs: Long, playWhenReady: Boolean): Boolean =
-        (playWhenReady || failurePaused) &&
-            (windowStartedAtMs == UNSET || nowMs - windowStartedAtMs <= RETRY_WINDOW_MS)
+        (playWhenReady || failurePaused) && remainingWindowMs(nowMs) >= 0L
+
+    fun remainingWindowMs(nowMs: Long): Long =
+        if (windowStartedAtMs == UNSET) RETRY_WINDOW_MS else RETRY_WINDOW_MS - (nowMs - windowStartedAtMs)
 
     fun isAttemptDue(nowMs: Long, eligible: Boolean, confirmedReadFailure: Boolean = false): Boolean {
         if (!eligible) {
