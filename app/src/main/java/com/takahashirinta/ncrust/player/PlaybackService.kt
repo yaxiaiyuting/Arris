@@ -1254,7 +1254,7 @@ class PlaybackService : MediaLibraryService() {
                 return true
             }
             if (online && routes.snapshot().online) return false
-            awaitRestartNetwork(routes)
+            awaitRestartNetwork(routes, revision)
         }
         return false
     }
@@ -1271,15 +1271,15 @@ class PlaybackService : MediaLibraryService() {
                 OfflineUrlStore.recallPlaybackResult(applicationContext, track.id, level) != null
             }
             if (!ownsServiceRestart(revision)) return false
-            if (!playableOffline && !routes.snapshot().online) awaitRestartNetwork(routes)
+            if (!playableOffline && !routes.snapshot().online) awaitRestartNetwork(routes, revision)
         }
         return ownsServiceRestart(revision)
     }
 
-    private suspend fun awaitRestartNetwork(routes: DefaultNetworkObserver) {
+    private suspend fun awaitRestartNetwork(routes: DefaultNetworkObserver, revision: Int) {
         PlaybackStateManager.saveServiceResumeIntent(this, true)
-        routes.changes().combine(TogetherSession.memberPlayback) { route, member ->
-            route.online || member.generation != null
+        combine(routes.changes(), TogetherSession.memberPlayback, playRequestGeneration.changes) { route, member, playback ->
+            route.online || member.generation != null || playback != revision
         }.first { it }
         PlaybackStateManager.saveServiceResumeIntent(this, false)
     }

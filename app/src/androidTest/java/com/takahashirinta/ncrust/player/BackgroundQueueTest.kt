@@ -1703,7 +1703,12 @@ class BackgroundQueueTest {
     }
 
     @Test
-    fun appQueueRetainsItsRestartCheckpointAcrossAnOfflineServiceRecreation() {
+    fun appQueueRetainsItsRestartCheckpointAcrossAnOfflineServiceRecreation() = verifyAppOfflineRestart(newIntent = false)
+
+    @Test
+    fun aNewAppIntentRevokesTheOfflineRestartBeforeTheNewTrackIsKnown() = verifyAppOfflineRestart(newIntent = true)
+
+    private fun verifyAppOfflineRestart(newIntent: Boolean) {
         val tracks = prepareTracks(gapless = false)
         val selected = tracks[1]
         val requested = LinkedBlockingQueue<Long>()
@@ -1730,6 +1735,19 @@ class BackgroundQueueTest {
             val waiting = startServiceForSystemCallback(Service.START_STICKY)
             await("The offline wait preserves the app queue restart checkpoint", timeoutMs = 4_000L) {
                 PlaybackStateManager.serviceResumeState(app)?.songId == selected.id && !waiting.hasPlayableItem()
+            }
+            if (newIntent) {
+                main { app.playback.beginUserPlayIntent() }
+                await("The obsolete restart loses its saved qualification", timeoutMs = 4_000L) {
+                    PlaybackStateManager.serviceResumeState(app) == null &&
+                        waiting.onStartCommand(PlaybackCommands.intent(app), 0, 0) == Service.START_NOT_STICKY
+                }
+                setFixtureWifi(true)
+                main {
+                    assertFalse(waiting.hasPlayableItem())
+                    assertTrue(requested.isEmpty())
+                }
+                return
             }
             main {
                 assertTrue(requested.isEmpty())
