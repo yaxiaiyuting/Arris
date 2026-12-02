@@ -328,6 +328,8 @@ class BackgroundQueueTest {
     fun browsePreviewChangesTrialStateOnlyWhenItsMediaItemTakesOver() = runBlocking {
         val song = prepareTracks(gapless = false).first()
         val previewUri = "asset:///playback-regression-silence.wav"
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = TrialPlaybackSetting.read(settings)
         launchQueue(listOf(song)).use {
             awaitPlaying(song.id)
             val service = onMain { requireNotNull(PlaybackService.instance) }
@@ -335,6 +337,7 @@ class BackgroundQueueTest {
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
                 val preview = withContext(Dispatchers.Main) {
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
                     SourceRouter.register(object : MusicSourceProvider by original {
                         override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult =
                             SongUrlResult(
@@ -369,6 +372,7 @@ class BackgroundQueueTest {
                 main {
                     SourceRouter.register(original)
                     app.playback.stopService()
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, previous).apply()
                 }
             }
         }
