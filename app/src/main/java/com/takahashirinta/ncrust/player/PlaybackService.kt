@@ -93,6 +93,7 @@ import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.DefaultNetworkObserver
+import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
@@ -199,8 +200,10 @@ class PlaybackService : MediaLibraryService() {
         val positionMs: Long,
         val content: OfflineContent?,
         val controllerPlaylist: ControllerPlaylist?,
+        val waitForNetwork: Boolean,
     )
     private var failedPlayback: FailedPlayback? = null
+    internal val waitingForUncachedAudio: Boolean get() = failedPlayback?.waitForNetwork == true
     private var playbackRecoveryJob: Job? = null
 
     private val checkpoint = PlaybackCheckpoint()
@@ -875,7 +878,8 @@ class PlaybackService : MediaLibraryService() {
                 // UI 还显示"在播",实际既没声音也不跳歌。现在上报给 ViewModel
                 // 降档重试,最低档仍失败则由 ViewModel 跳歌。
                 val failure = failureOf(error)
-                val failedUrl = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                val failedUri = player.currentMediaItem?.localConfiguration?.uri
+                val failedUrl = failedUri?.toString()
                 Log.e(
                     "PlaybackService",
                     "Playback error for songId=$mediaSongId code=${error.errorCodeName}" +
@@ -891,7 +895,7 @@ class PlaybackService : MediaLibraryService() {
                 //   * reset 让 sink 有机会回到可配置状态；
                 //   * abandon 让**音频焦点立刻释放**，用户正在看的视频不会一直被我们攥着。
                 // 旧实现什么都不做，于是重试必然失败、而且每次重试都重新抢一次焦点。
-                runCatching { clearFailedMedia() }
+                runCatching { clearFailedMedia(hasOfflineCacheMiss(failure, failedUri)) }
                     .onFailure { Log.w("PlaybackService", "stop after error failed", it) }
                 onPlaybackError?.invoke(mediaSongId ?: -1L, failure, failedUrl)
             }
@@ -2099,10 +2103,18 @@ class PlaybackService : MediaLibraryService() {
         return ControllerPlaylist(track, items, player.currentMediaItemIndex, pendingControllerFill?.takeIf { it.matches(items) })
     }
 
-    private fun clearFailedMedia() {
+    private fun hasOfflineCacheMiss(failure: PlaybackFailure, uri: Uri?): Boolean {
+        if (!failure.looksLikeSource || (uri?.scheme != "https" && uri?.scheme != "http") ||
+            NetworkAvailability.isOnline(this)
+        ) return false
+        val key = OfflineKeys.keyOf(uri.toString()) ?: return false
+        return OfflineAudioCache.coversStart(this, key) && !OfflineAudioCache.isComplete(this, key)
+    }
+
+    private fun clearFailedMedia(waitForNetwork: Boolean = false) {
         if (player.currentMediaItem != null) {
             failedPlayback = recoveryTrack()?.let {
-                FailedPlayback(it, recoveryPositionMs(), currentOfflineContent(), controllerPlaylist())
+                FailedPlayback(it, recoveryPositionMs(), currentOfflineContent(), controllerPlaylist(), waitForNetwork)
             }
             if (failedPlayback != null && player.playWhenReady &&
                 player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
@@ -3074,7 +3086,10 @@ class PlaybackService : MediaLibraryService() {
             ),
         )
         if (reading.stalled) handlePlaybackStall(positionMs, bufferedMs, state)
-        if (playbackRecovery.isAttemptDue(nowMs, canRecoverPlayback(nowMs))) {
+        val cacheMiss = waitingForUncachedAudio
+        if ((!cacheMiss || NetworkAvailability.isOnline(this)) &&
+            playbackRecovery.isAttemptDue(nowMs, canRecoverPlayback(nowMs), confirmedReadFailure = cacheMiss)
+        ) {
             launchPlaybackRecovery(nowMs)
         }
         if (!intent) {

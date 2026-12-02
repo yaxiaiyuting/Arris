@@ -42,13 +42,13 @@ internal class PlaybackRecovery {
         (playWhenReady || failurePaused) &&
             (windowStartedAtMs == UNSET || nowMs - windowStartedAtMs <= RETRY_WINDOW_MS)
 
-    fun isAttemptDue(nowMs: Long, eligible: Boolean): Boolean {
+    fun isAttemptDue(nowMs: Long, eligible: Boolean, confirmedReadFailure: Boolean = false): Boolean {
         if (!eligible) {
             resetObservation()
             return false
         }
         if (silentSinceMs == UNSET) silentSinceMs = nowMs
-        if (nowMs - silentSinceMs < DEAD_AFTER_MS) return false
+        if (!confirmedReadFailure && nowMs - silentSinceMs < DEAD_AFTER_MS) return false
         return lastAttemptAtMs == UNSET ||
             nowMs - lastAttemptAtMs >= BACKOFF_MS[attempts.coerceAtMost(BACKOFF_MS.lastIndex)]
     }

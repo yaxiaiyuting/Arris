@@ -2171,7 +2171,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             )
         }
         if (failure.looksLikeSource) {
-            if (PlaybackService.instance?.controllerOwnsQueue == true) return
+            val service = PlaybackService.instance
+            if (service?.controllerOwnsQueue == true || service?.waitingForUncachedAudio == true) return
             currentTrack?.let(preloadCache::remove)
             latestRetryRequest = latestRetryRequest?.copy(positionMs = currentPosition.value)
             onUrlUnavailable(songId, lastRequestedLevel, lastPlayOrigin,
