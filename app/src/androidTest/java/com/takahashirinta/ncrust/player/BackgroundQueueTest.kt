@@ -772,7 +772,7 @@ class BackgroundQueueTest {
                 assertEquals(trackIds[1], requests.poll(5, TimeUnit.SECONDS))
                 assertEquals(trackIds[2], requests.poll(5, TimeUnit.SECONDS))
                 assertEquals(trackIds[0], requests.poll(5, TimeUnit.SECONDS))
-                awaitPlaying(trackIds[1], timeoutMs = 20_000L)
+                awaitPlaying(trackIds[1], timeoutMs = 8_000L)
                 main {
                     assertEquals(2, service.player.mediaItemCount)
                     assertEquals(0, service.player.currentMediaItemIndex)
@@ -783,6 +783,52 @@ class BackgroundQueueTest {
             } finally {
                 main {
                     MediaController.releaseFuture(controllerFuture)
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun anExplicitControllerSelectionStartsWhileTheNextLookupIsPending() {
+        val active = prepareTracks(gapless = false).first()
+        val tracks = (961_134L..961_136L).toList()
+        val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val releaseNext = CompletableDeferred<Unit>()
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                if (song.id == tracks[2]) releaseNext.await()
+                                return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                            }
+                        })
+                        controller.setMediaItems(items, 1, 5_000L)
+                        controller.prepare()
+                    }
+                    awaitPlaying(tracks[1], timeoutMs = 8_000L)
+                    main {
+                        assertEquals(1, service.player.mediaItemCount)
+                        assertTrue(service.player.currentPosition >= 5_000L)
+                        assertEquals(tracks, PlaybackStateManager.controllerQueueForResume(app,
+                            TrackKey.of(MusicSource.NETEASE.key, tracks[1]))?.tracks?.map { it.id })
+                        releaseNext.complete(Unit)
+                    }
+                    await("The remaining items join the selected controller list in order") {
+                        List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == tracks.map { "song:$it" }
+                    }
+                    main { controller.seekToNextMediaItem() }
+                    awaitPlaying(tracks[2])
+                }
+            } finally {
+                releaseNext.cancel()
+                main {
                     SourceRouter.register(original)
                     app.playback.stopService()
                 }
