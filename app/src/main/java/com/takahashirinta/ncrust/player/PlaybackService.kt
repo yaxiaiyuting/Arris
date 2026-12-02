@@ -221,6 +221,13 @@ class PlaybackService : MediaLibraryService() {
     private var pcmDemandJob: Job? = null
     private var isServiceStarted = false
     private var playbackTransitionJob: Job? = null
+    private data class ServiceRestart(
+        val saved: PlaybackStateManager.SavedState,
+        val track: TrackKey,
+        val revision: Int,
+        val startId: Int,
+    )
+    private var cacheMissRestart: ServiceRestart? = null
     private var controllerTrialSkip: ControllerTrialSkip? = null
     private var canRestoreCurrentItem = true
     private var controllerAdvanceSaved = false
@@ -1157,7 +1164,7 @@ class PlaybackService : MediaLibraryService() {
             }
             "pause" -> {
                 PlaybackStateManager.saveServiceResumeIntent(this, false)
-                interruptPlayback(rememberControllerQueue = true)
+                interruptPlayback(rememberForResume = true)
                 player.pause()
             }
             "resume" -> { resumePlayback() }
@@ -1231,23 +1238,32 @@ class PlaybackService : MediaLibraryService() {
         RetrofitClient.init(this)
         NeteaseTokenRefresher.init(this)
         QqMusicSourceProvider.registerForPlayback(this)
-        val revision = playRequestGeneration.current
-        playbackTransitionJob = scope.launch {
-            val playback = (application as NcrustApplication).playback
-            val savedTrack = TrackKey.of(PlaybackStateManager.getSourceKey(this@PlaybackService), saved.songId)
-            val controller = withContext(Dispatchers.IO) {
-                PlaybackStateManager.controllerQueueForResume(this@PlaybackService, savedTrack)
-            }
-            if (!playRequestGeneration.isCurrent(revision)) return@launch
-            val resumed = awaitSavedCacheMissSource(saved, revision) &&
-                if (controller != null) resumeControllerPlaylist(controller, revision, saved.resumePositionMs)
-                else awaitAppRestartSource(saved, revision) &&
-                    playback.resumeAfterServiceRestart(savedTrack, revision, saved)
-            if (!resumed && playRequestGeneration.isCurrent(revision) &&
-                !hasActivePlaybackIntent() && !hasPendingPlayback()
-            ) stopSelfResult(startId)
-        }
+        val savedTrack = TrackKey.of(PlaybackStateManager.getSourceKey(this), saved.songId)
+        launchServiceRestart(ServiceRestart(saved, savedTrack, playRequestGeneration.current, startId))
         return START_STICKY
+    }
+
+    private fun launchServiceRestart(restart: ServiceRestart) {
+        val (saved, savedTrack, revision, startId) = restart
+        cacheMissRestart = restart.takeIf { saved.resumeNetworkDeadlineMs != null }
+        playbackTransitionJob = scope.launch {
+            try {
+                val playback = (application as NcrustApplication).playback
+                val controller = withContext(Dispatchers.IO) {
+                    PlaybackStateManager.controllerQueueForResume(this@PlaybackService, savedTrack)
+                }
+                if (!playRequestGeneration.isCurrent(revision)) return@launch
+                val resumed = awaitSavedCacheMissSource(saved, revision) &&
+                    if (controller != null) resumeControllerPlaylist(controller, revision, saved.resumePositionMs)
+                    else awaitAppRestartSource(saved, revision) &&
+                        playback.resumeAfterServiceRestart(savedTrack, revision, saved)
+                if (!resumed && playRequestGeneration.isCurrent(revision) &&
+                    !hasActivePlaybackIntent() && !hasPendingPlayback()
+                ) stopSelfResult(startId)
+            } finally {
+                if (cacheMissRestart === restart) cacheMissRestart = null
+            }
+        }
     }
 
     private suspend fun resumeControllerPlaylist(
@@ -1599,6 +1615,7 @@ class PlaybackService : MediaLibraryService() {
     private fun cancelPlaybackTransition() {
         controllerTrialSkip = null
         pausedControllerCacheMiss = null
+        cacheMissRestart = null
         val pending = playbackTransitionJob
         playbackTransitionJob = null
         if (pending?.isActive == true) {
@@ -2199,8 +2216,10 @@ class PlaybackService : MediaLibraryService() {
         playbackRecoveryJob = null
     }
 
-    private fun interruptPlayback(rememberControllerQueue: Boolean = false) {
-        val rememberQueue = rememberControllerQueue && controllerOwnsQueue && !hasPlayableItem()
+    private fun interruptPlayback(rememberForResume: Boolean = false) {
+        val rememberUnprepared = rememberForResume && !hasPlayableItem()
+        val restart = cacheMissRestart?.takeIf { rememberUnprepared && ownsServiceRestart(it.revision) }
+        val rememberQueue = rememberUnprepared && controllerOwnsQueue
         val skip = controllerTrialSkip?.takeIf { rememberQueue && ownsServiceRestart(it.revision) }
         val cacheMiss = if (rememberQueue && ownsServiceRestart(playRequestGeneration.current)) {
             failedPlayback?.takeIf { it.waitForNetwork && it.controllerPlaylist != null }
@@ -2209,10 +2228,11 @@ class PlaybackService : MediaLibraryService() {
         cancelPlaybackTransition()
         resetPlaybackRecovery()
         onPlaybackInterrupted?.invoke()
-        // Pause revokes automatic playback; an explicit play can resume this queue.
+        // Pause revokes automatic playback while retaining the queue for an explicit play.
         val revision = playRequestGeneration.current
         controllerTrialSkip = skip?.copy(revision = revision)
         pausedControllerCacheMiss = cacheMiss?.let { PausedControllerCacheMiss(it, revision) }
+        cacheMissRestart = restart?.copy(revision = revision)
     }
 
     /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
@@ -3049,7 +3069,15 @@ class PlaybackService : MediaLibraryService() {
         return track
     }
 
-    internal fun resumePendingControllerPlayback(): Boolean {
+    internal fun resumePendingServicePlayback(): Boolean {
+        val restart = cacheMissRestart
+        if (restart != null && !hasPlayableItem() && ownsServiceRestart(restart.revision) &&
+            (restart.saved.resumeNetworkDeadlineMs ?: 0L) > System.currentTimeMillis()
+        ) {
+            if (playbackTransitionJob?.isActive != true) launchServiceRestart(restart)
+            return true
+        }
+        cacheMissRestart = null
         if (controllerOwnsQueue && remainingCacheMissWaitMs() > 0L) return true
         val paused = pausedControllerCacheMiss
         pausedControllerCacheMiss = null
@@ -3073,7 +3101,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun resumePlayback() {
-        if (playbackTransitionJob?.isActive == true || resumePendingControllerPlayback()) return
+        if (playbackTransitionJob?.isActive == true || resumePendingServicePlayback()) return
         resetPlaybackRecovery()
         if (onPlaybackResumeRequested?.invoke() == true) return
         // **空播放列表绝不能 play()**（v3.8.1 修）。

@@ -1,5 +1,9 @@
 # Arris 主线源码查验与交接
 
+## 12 月 2 日重建后暂停等待仍可手动恢复车机队列
+
+无声 Android 14 复现服务在缓存缺口后重建，暂停等待再点播放时，原车机列表没有恢复。服务现在保留受播放意图与等待期限约束的续播记录。Android 14 和 16 均验证暂停后联网保持安静，手机或车机随后点播放，从约 8 秒恢复原曲并能前往原下一首。新的手机点播、自动等待过期以及普通离线列表的暂停继续通过定向回归。
+
 ## 12 月 2 日使用 Android 回调传递的默认网络状态
 
 无声 Android 16 的回归中，Wi-Fi 断开后有一次在途取链未取消。另一次探针记录显示，应用收到掉线回调时同步查询仍返回同一 Wi-Fi 在线。现在观察器通过系统传来的网络能力、访问阻断状态和掉线事件更新默认路由，并按网络身份忽略已切出的路由事件。Android 14 和 16 均验证掉线取消在途取链，联网后恢复原断点。[探针日志](/home/duanjb666/.cache/arris-gapped-recovery-H0j2WR/route-probe-events-2-api36.log) [Android 回调文档](https://developer.android.com/reference/android/net/ConnectivityManager.NetworkCallback)

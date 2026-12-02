@@ -2719,8 +2719,17 @@ class BackgroundQueueTest {
     fun phonePlayResumesThePausedControllerQueueAfterACachedRangeFailure() =
         verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.PHONE_PLAY)
 
+    @Test
+    fun controllerPlayResumesThePausedCacheMissAfterRecreatingTheService() =
+        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.RECREATED_CONTROLLER_PLAY)
+
+    @Test
+    fun phonePlayResumesThePausedControllerCacheMissAfterRecreatingTheService() =
+        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.RECREATED_PHONE_PLAY)
+
     private enum class CachedRangeFollowUp {
-        WAIT, RECREATE, COMPLETE_CACHE, FILL_LIVE_CACHE, FILL_RECREATED_CACHE, LOSE_ROUTE, CONTROLLER_PLAY, PHONE_PLAY,
+        WAIT, RECREATE, COMPLETE_CACHE, FILL_LIVE_CACHE, FILL_RECREATED_CACHE, LOSE_ROUTE,
+        CONTROLLER_PLAY, PHONE_PLAY, RECREATED_CONTROLLER_PLAY, RECREATED_PHONE_PLAY,
     }
 
     private fun verifyCachedRangeWait(
@@ -2736,8 +2745,14 @@ class BackgroundQueueTest {
             CachedRangeFollowUp.LOSE_ROUTE -> 962_058L
             CachedRangeFollowUp.CONTROLLER_PLAY -> 962_064L
             CachedRangeFollowUp.PHONE_PLAY -> 962_065L
+            CachedRangeFollowUp.RECREATED_CONTROLLER_PLAY -> 962_091L
+            CachedRangeFollowUp.RECREATED_PHONE_PLAY -> 962_092L
         }
-        val manualPlay = followUp == CachedRangeFollowUp.CONTROLLER_PLAY || followUp == CachedRangeFollowUp.PHONE_PLAY
+        val manualPlayAfterRestart = followUp == CachedRangeFollowUp.RECREATED_CONTROLLER_PLAY ||
+            followUp == CachedRangeFollowUp.RECREATED_PHONE_PLAY
+        val manualPlay = manualPlayAfterRestart || followUp == CachedRangeFollowUp.CONTROLLER_PLAY ||
+            followUp == CachedRangeFollowUp.PHONE_PLAY
+        val usesPhonePlay = followUp == CachedRangeFollowUp.PHONE_PLAY || followUp == CachedRangeFollowUp.RECREATED_PHONE_PLAY
         val cacheAddedForRestart = followUp == CachedRangeFollowUp.COMPLETE_CACHE
         val cacheAddedLive = followUp == CachedRangeFollowUp.FILL_LIVE_CACHE
         val cacheAddedAfterRestart = followUp == CachedRangeFollowUp.FILL_RECREATED_CACHE
@@ -2800,7 +2815,7 @@ class BackgroundQueueTest {
                     assertEquals(controllerSelection, service.controllerOwnsQueue)
                     assertFalse("The retry must wait instead of reopening the incomplete cache", service.hasPlayableItem())
                 }
-                if (followUp == CachedRangeFollowUp.RECREATE || cacheAddedForRestart || cacheAddedAfterRestart) {
+                if (followUp == CachedRangeFollowUp.RECREATE || cacheAddedForRestart || cacheAddedAfterRestart || manualPlayAfterRestart) {
                     val before = onMain { PlaybackStateManager.serviceResumeState(app) }
                     assertEquals("The failed seek must remain restorable", track.id, before?.songId)
                     val position = requireNotNull(before?.resumePositionMs)
@@ -2830,7 +2845,7 @@ class BackgroundQueueTest {
                     assertEquals("A confirmed offline miss must wait for a route", null, requests.poll(17, TimeUnit.SECONDS))
                 }
                 if (!cacheAdded) {
-                    if (manualPlay) resumePausedCacheMiss(service, requests, usePhone = followUp == CachedRangeFollowUp.PHONE_PLAY)
+                    if (manualPlay) resumePausedCacheMiss(service, requests, usePhone = usesPhonePlay)
                     else setFixtureWifi(true)
                     val request: Long? = requests.poll(6, TimeUnit.SECONDS)
                     assertEquals("Playback requests the original track", track.id, request)
