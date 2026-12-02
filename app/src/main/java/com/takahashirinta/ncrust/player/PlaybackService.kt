@@ -203,10 +203,14 @@ class PlaybackService : MediaLibraryService() {
     private data class PendingCompletion(val revision: Int, val item: MediaItem)
     private var pendingSelection: PendingSelection? = null
     private var browseSelectionRevision = 0L
-    private class ControllerHistory(val tracks: List<SongItem>, val forwardItems: List<MediaItem>) {
+    private class ControllerQueueFill(
+        val earlier: List<SongItem>,
+        var upcoming: List<SongItem>,
+        var installed: List<MediaItem>,
+    ) {
         var job: Job? = null
     }
-    private var pendingControllerHistory: ControllerHistory? = null
+    private var pendingControllerFill: ControllerQueueFill? = null
     private enum class PlaylistOwner { APP, CONTROLLER_SELECTION, CONTROLLER_QUEUE }
     private var playlistOwner = PlaylistOwner.APP
     internal val controllerOwnsQueue: Boolean get() = playlistOwner == PlaylistOwner.CONTROLLER_QUEUE
@@ -1126,7 +1130,7 @@ class PlaybackService : MediaLibraryService() {
             "resume" -> { resumePlayback() }
             "stop" -> {
                 interruptPlayback()
-                cancelControllerHistory()
+                cancelControllerFill()
                 PlaybackStateManager.clearState(this)
                 isServiceStarted = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1213,34 +1217,32 @@ class PlaybackService : MediaLibraryService() {
         fun ownsRestart() = playRequestGeneration.isCurrent(revision) && TogetherSession.memberPlayback.value.generation == null
         val routes = DefaultNetworkObserver(this)
         val forward = queue.tracks.subList(queue.index, queue.tracks.size)
-        val requestedItems = forward.map(::songItem)
+        val earlier = queue.tracks.subList(0, queue.index)
+        val upcoming = forward.subList(1, forward.size)
         while (ownsRestart()) {
             val online = routes.snapshot().online
             val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
-            val batch = resolveControllerRestartBatch(requestedItems, forward, deadline, ::ownsRestart)
-            val resolved = batch?.items.orEmpty()
+            val selection = resolveControllerRestartSelection(forward.first(), upcoming, deadline, ::ownsRestart)
             if (!ownsRestart()) return false
-            val index = if (batch?.blockedPreviews?.contains(0) == true) resolved.indexOfFirst { it.index > 0 }
-                else resolved.indexOfFirst { it.index == 0 }
-            if (index >= 0) {
-                val selected = resolved[index]
-                val position = if (selected.index != 0) 0L else {
+            if (selection != null && selection.items.isNotEmpty()) {
+                val position = if (selection.skippedPreview) 0L else {
                     val songId = forward.first().id
-                    val updated = selected.value.localConfiguration?.offlineContent()
+                    val updated = selection.items[0].localConfiguration?.offlineContent()
                     positionForReplacementFile(songId, queue.content, updated) {
                         PlaybackStateManager.getSongPosition(this, songId)
                     }
                 }
                 acceptBrowseSelection(PlaylistOwner.CONTROLLER_QUEUE)
-                val items = resolved.map { it.value }
                 val budget = deadline - SystemClock.elapsedRealtime()
-                val history = if (queue.index > 0 && budget > 0L) ControllerHistory(queue.tracks.subList(0, queue.index), items)
-                    else null
-                pendingControllerHistory = history
-                player.setMediaItems(items, index, position)
+                val remaining = if (selection.skippedPreview) emptyList() else upcoming
+                val fill = if (budget > 0L && (earlier.isNotEmpty() || remaining.isNotEmpty())) {
+                    ControllerQueueFill(earlier, remaining, selection.items)
+                } else null
+                pendingControllerFill = fill
+                player.setMediaItems(selection.items, 0, position)
                 player.playWhenReady = true
                 player.prepare()
-                if (history != null) restoreControllerHistory(history, deadline)
+                if (fill != null) restoreControllerQueue(fill, deadline)
                 return true
             }
             if (online && routes.snapshot().online) return false
@@ -1253,24 +1255,28 @@ class PlaybackService : MediaLibraryService() {
         return false
     }
 
-    private suspend fun resolveControllerRestartBatch(
-        mediaItems: List<MediaItem>,
-        tracks: List<SongItem>,
+    private data class ControllerRestartSelection(val items: List<MediaItem>, val skippedPreview: Boolean)
+
+    private suspend fun resolveControllerRestartSelection(
+        current: SongItem,
+        upcoming: List<SongItem>,
         deadline: Long,
         ownsRestart: () -> Boolean,
-    ): BrowseBatch? {
-        val source = tracks.first().musicSource
+    ): ControllerRestartSelection? {
+        val source = current.musicSource
         while (ownsRestart()) {
-            val budget = deadline - SystemClock.elapsedRealtime()
-            if (budget <= 0L) break
+            if (deadline <= SystemClock.elapsedRealtime()) break
             val account = source.playbackAccountRevision()
-            val batch = coroutineScope {
+            val selection = coroutineScope {
                 val accountChanged = async { source.playbackAccountRevisions().first { it != account } }
                 val lookup = async {
-                    resolveBrowseBatch(mediaItems, ownsRestart, references = tracks, lookupBudgetMs = budget)
+                    val first = lookupControllerQueue(listOf(current), ownsRestart, deadline)
+                    val skipped = 0 in first.blockedPreviews
+                    val items = if (skipped) lookupControllerQueue(upcoming, ownsRestart, deadline).items else first.items
+                    ControllerRestartSelection(items.map { it.value }, skipped)
                 }
                 try {
-                    select<BrowseBatch?> {
+                    select<ControllerRestartSelection?> {
                         accountChanged.onAwait { null }
                         lookup.onAwait { it }
                     }
@@ -1279,38 +1285,73 @@ class PlaybackService : MediaLibraryService() {
                     accountChanged.cancel()
                 }
             }
-            if (batch != null && account == source.playbackAccountRevision()) return batch
+            if (selection != null && account == source.playbackAccountRevision()) return selection
         }
         return null
     }
 
-    private fun ControllerHistory.matches(items: List<MediaItem>): Boolean =
-        items.size == forwardItems.size && items.indices.all { items[it].browseDetails === forwardItems[it].browseDetails }
+    private suspend fun lookupControllerQueue(
+        tracks: List<SongItem>, ownsRequest: () -> Boolean, deadline: Long, preferredIndex: Int = C.INDEX_UNSET,
+    ): BrowseBatch {
+        val budget = deadline - SystemClock.elapsedRealtime()
+        if (tracks.isEmpty() || budget <= 0L) return BrowseBatch(emptyList(), emptySet())
+        return resolveBrowseBatch(tracks.map(::songItem), ownsRequest, references = tracks,
+            preferredIndex = preferredIndex, lookupBudgetMs = budget)
+    }
 
-    private fun restoreControllerHistory(history: ControllerHistory, deadline: Long) {
-        fun ownsHistory() = pendingControllerHistory === history && controllerOwnsQueue
-        history.job = scope.launch {
+    private fun ControllerQueueFill.matches(items: List<MediaItem>): Boolean =
+        items.size == installed.size && items.indices.all { items[it].browseDetails === installed[it].browseDetails }
+
+    private fun restoreControllerQueue(fill: ControllerQueueFill, deadline: Long) {
+        fun ownsFill() = pendingControllerFill === fill && controllerOwnsQueue
+        fun stillInstalled() = ownsFill() && fill.matches(List(player.mediaItemCount, player::getMediaItemAt))
+        fill.job = scope.launch {
             try {
-                val budget = deadline - SystemClock.elapsedRealtime()
-                val earlier = if (budget > 0L) resolveBrowseBatch(
-                    history.tracks.map(::songItem), ::ownsHistory, references = history.tracks,
-                    preferredIndex = history.tracks.lastIndex, lookupBudgetMs = budget,
-                ).items else emptyList()
-                val timeline = List(player.mediaItemCount, player::getMediaItemAt)
-                if (!ownsHistory() || !history.matches(timeline)) return@launch
-                pendingControllerHistory = null
-                if (earlier.isNotEmpty()) player.addMediaItems(0, earlier.map { it.value })
+                if (fill.upcoming.isNotEmpty()) {
+                    val next = lookupControllerQueue(fill.upcoming, ::ownsFill, deadline).items.map { it.value }
+                    if (!stillInstalled()) return@launch
+                    fill.upcoming = emptyList()
+                    if (next.isNotEmpty()) {
+                        fill.installed += next
+                        insertRestoredControllerItems(player.mediaItemCount, next)
+                    }
+                    persistPlaybackState(hasActivePlaybackIntent())
+                }
+                val earlier = lookupControllerQueue(fill.earlier, ::ownsFill, deadline, fill.earlier.lastIndex).items
+                if (!stillInstalled()) return@launch
+                pendingControllerFill = null
+                insertRestoredControllerItems(0, earlier.map { it.value })
                 persistPlaybackState(hasActivePlaybackIntent())
             } finally {
-                if (pendingControllerHistory === history) pendingControllerHistory = null
+                if (pendingControllerFill === fill) pendingControllerFill = null
             }
         }
     }
 
-    private fun cancelControllerHistory() {
-        val history = pendingControllerHistory ?: return
-        pendingControllerHistory = null
-        history.job?.cancel()
+    private fun insertRestoredControllerItems(index: Int, items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        if (player.playbackState != Player.STATE_ENDED) {
+            player.addMediaItems(index, items)
+            return
+        }
+        // Adding items directly can report loading and ENDED together to Media3's session wrapper.
+        val current = player.currentMediaItemIndex
+        val advance = index > current && player.playWhenReady
+        val cursor = when {
+            advance -> current + 1
+            index <= current -> current + items.size
+            else -> current
+        }
+        val timeline = MutableList(player.mediaItemCount, player::getMediaItemAt)
+        timeline.addAll(index, items)
+        player.setMediaItems(timeline, cursor, if (advance) 0L else player.currentPosition)
+        player.prepare()
+    }
+
+    private fun cancelControllerFill() {
+        val fill = pendingControllerFill ?: return
+        pendingControllerFill = null
+        fill.job?.cancel()
     }
 
     private fun cancelServiceRestart() {
@@ -1333,7 +1374,7 @@ class PlaybackService : MediaLibraryService() {
             room != null && !TogetherSession.isCurrentFollow(room)
         ) return
         cancelServiceRestart()
-        cancelControllerHistory()
+        cancelControllerFill()
         playlistOwner = PlaylistOwner.APP
         resetPlaybackRecovery()
         clearPendingNext()
@@ -1344,7 +1385,7 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun stagePausedSelection(track: TrackKey, title: String, artist: String, artwork: String) {
         cancelServiceRestart()
-        cancelControllerHistory()
+        cancelControllerFill()
         playlistOwner = PlaylistOwner.APP
         resetPlaybackRecovery()
         PlaybackStateManager.saveServiceResumeIntent(this, false)
@@ -1446,7 +1487,7 @@ class PlaybackService : MediaLibraryService() {
         val continuesSelection = room == null && recoveryTrack() == identity
         val controllerPlaylist = if (continuesSelection) controllerPlaylist() else null
         if (!continuesSelection) {
-            cancelControllerHistory()
+            cancelControllerFill()
             playlistOwner = PlaylistOwner.APP
         }
         pendingSelection = null
@@ -1508,9 +1549,10 @@ class PlaybackService : MediaLibraryService() {
         }
         val index = referenced.indexOfFirst { it.index == playlist.index }
         if (index < 0) return null
-        val history = pendingControllerHistory?.takeIf { it.matches(playlist.items) }?.tracks.orEmpty()
+        val fill = pendingControllerFill?.takeIf { it.matches(playlist.items) }
+        val history = fill?.earlier.orEmpty()
         return PlaybackStateManager.ControllerResumeQueue(
-            history + referenced.map { it.value }, history.size + index,
+            history + referenced.map { it.value } + fill?.upcoming.orEmpty(), history.size + index,
             playlist.items[playlist.index].localConfiguration?.offlineContent(),
         )
     }
@@ -1554,7 +1596,7 @@ class PlaybackService : MediaLibraryService() {
             controller: M3MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> {
-            cancelControllerHistory()
+            cancelControllerFill()
             val selection = browseSelectionRevision
             val playback = playRequestGeneration.current
             return resolveBrowseRequest(mediaItems, ownsRequest = {
@@ -1576,7 +1618,7 @@ class PlaybackService : MediaLibraryService() {
             startPositionMs: Long,
         ): ListenableFuture<M3MediaSession.MediaItemsWithStartPosition> {
             cancelServiceRestart()
-            cancelControllerHistory()
+            cancelControllerFill()
             val selection = ++browseSelectionRevision
             val playback = playRequestGeneration.current
             return resolveBrowseRequest(
@@ -1609,14 +1651,14 @@ class PlaybackService : MediaLibraryService() {
             if (controllerOwnsQueue && player.currentMediaItem != null &&
                 playerCommands.contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)
             ) {
-                cancelControllerHistory()
+                cancelControllerFill()
                 persistPlaybackState(player.playWhenReady)
             }
         }
     }
 
     private fun acceptBrowseSelection(owner: PlaylistOwner) {
-        cancelControllerHistory()
+        cancelControllerFill()
         playlistOwner = owner
         resetPlaybackRecovery()
         pendingSelection = null
@@ -3349,6 +3391,9 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun hasPendingPlayback(): Boolean {
+        if (pendingControllerFill?.upcoming?.isNotEmpty() == true && controllerOwnsQueue &&
+            player.playWhenReady && player.playbackState == Player.STATE_ENDED
+        ) return true
         val selection = pendingSelection
         if (selection != null && playRequestGeneration.isCurrent(selection.revision) &&
             (selection.roomGeneration == null ||

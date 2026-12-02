@@ -1362,6 +1362,14 @@ class BackgroundQueueTest {
         verifyControllerRestart(ControllerRestart.REPLACED_HISTORY)
 
     @Test
+    fun systemRestartAdvancesWhenThePendingSuccessorArrivesAfterTheCurrentTrackEnds() =
+        verifyControllerRestart(ControllerRestart.LATE_SUCCESSOR)
+
+    @Test
+    fun mediaControllerPausePreventsStartingTheLateSuccessor() =
+        verifyControllerRestart(ControllerRestart.PAUSED_SUCCESSOR)
+
+    @Test
     fun systemRestartSkipsAConfirmedDisabledPreviewWithinTheControllerPlaylist() =
         verifyControllerRestart(ControllerRestart.SKIP_PREVIEW)
 
@@ -1393,12 +1401,14 @@ class BackgroundQueueTest {
         FRESH(961_050L), CACHED(961_054L), SLOW_HISTORY(961_058L), SKIP_PREVIEW(961_062L), MISSING_CURRENT(961_066L),
         RECREATED_OFFLINE(961_074L), PAUSED_OFFLINE(961_078L), CHANGED_ACCOUNT(961_086L),
         FULL_FROM_PREVIEW(961_100L), SAME_PREVIEW(961_104L), DEFERRED_HISTORY(961_114L), REPLACED_HISTORY(961_118L),
+        LATE_SUCCESSOR(961_122L), PAUSED_SUCCESSOR(961_126L),
     }
 
     private fun verifyControllerRestart(mode: ControllerRestart) {
         val active = prepareTracks(gapless = false).first()
         val fromCache = mode == ControllerRestart.CACHED
         val startsInPreview = mode == ControllerRestart.FULL_FROM_PREVIEW || mode == ControllerRestart.SAME_PREVIEW
+        val waitsForSuccessor = mode == ControllerRestart.LATE_SUCCESSOR || mode == ControllerRestart.PAUSED_SUCCESSOR
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val previousPreviews = TrialPlaybackSetting.read(settings)
         val tracks = (mode.firstId..mode.firstId + 3).toList()
@@ -1412,6 +1422,7 @@ class BackgroundQueueTest {
         val cancelledOldAccount = CompletableDeferred<Unit>()
         val releaseHistory = CompletableDeferred<Unit>()
         val cancelledHistory = CompletableDeferred<Unit>()
+        val releaseSuccessor = CompletableDeferred<Unit>()
         var restarted = false
         val silent = "asset:///playback-regression-silence.wav"
         val scenario = launchQueue(listOf(active))
@@ -1433,6 +1444,7 @@ class BackgroundQueueTest {
                                 song.id == selected && requestedAfterRestart.isEmpty()
                             if (restarted) {
                                 requestedAfterRestart.add(song.id)
+                                if (waitsForSuccessor && song.id == tracks[2]) releaseSuccessor.await()
                                 if (song.id == tracks.first()) {
                                     if (mode == ControllerRestart.SLOW_HISTORY) awaitCancellation()
                                     if (mode == ControllerRestart.DEFERRED_HISTORY || mode == ControllerRestart.REPLACED_HISTORY) {
@@ -1518,7 +1530,7 @@ class BackgroundQueueTest {
             val expectedRequests = when (mode) {
                 ControllerRestart.CACHED -> emptyList()
                 ControllerRestart.CHANGED_ACCOUNT -> listOf(selected) + tracks.drop(1) + tracks.first()
-                ControllerRestart.MISSING_CURRENT -> tracks.drop(1)
+                ControllerRestart.MISSING_CURRENT -> listOf(selected)
                 else -> tracks.drop(1) + tracks.first()
             }
             if (mode == ControllerRestart.MISSING_CURRENT) {
@@ -1533,6 +1545,10 @@ class BackgroundQueueTest {
             val skippedPreview = mode == ControllerRestart.SKIP_PREVIEW
             val resumedId = if (skippedPreview) tracks[2] else selected
             awaitPlaying(resumedId, timeoutMs = 8_000L)
+            if (waitsForSuccessor) {
+                verifyLateControllerSuccessor(fresh, tracks, releaseSuccessor, mode == ControllerRestart.PAUSED_SUCCESSOR)
+                return
+            }
             if (mode == ControllerRestart.REPLACED_HISTORY) {
                 await("The restored queue is still fetching its earlier item") { tracks.first() in requestedAfterRestart }
                 setFixtureWifi(false)
@@ -1604,17 +1620,55 @@ class BackgroundQueueTest {
         }
     }
 
+    private fun verifyLateControllerSuccessor(
+        service: PlaybackService,
+        tracks: List<Long>,
+        releaseSuccessor: CompletableDeferred<Unit>,
+        pause: Boolean,
+    ) {
+        main {
+            assertEquals(1, service.player.mediaItemCount)
+            assertEquals(tracks, PlaybackStateManager.controllerQueueForResume(app,
+                TrackKey.of(MusicSource.NETEASE.key, tracks[1]))?.tracks?.map { it.id })
+        }
+        finishCurrentTrack()
+        await("The current track ends while its successor is still pending") {
+            service.player.playbackState == Player.STATE_ENDED && service.playingTrackKey()?.id == tracks[1]
+        }
+        if (!pause) main { service.onTaskRemoved(null) }
+        if (pause) {
+            withController { controller -> main { controller.pause() } }
+            await("The controller withdraws playback intent") { !service.player.playWhenReady }
+        }
+        releaseSuccessor.complete(Unit)
+        if (!pause) awaitPlaying(tracks[2], timeoutMs = 6_000L)
+        await("All late items join their original positions") {
+            List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == tracks.map { "song:$it" }
+        }
+        main {
+            if (pause) {
+                assertFalse(service.player.isPlaying)
+                assertEquals(tracks[1], service.playingTrackKey()?.id)
+            } else assertEquals(tracks[2], service.playingTrackKey()?.id)
+        }
+    }
+
     private fun pauseControllerRestart(service: PlaybackService) {
+        withController { controller ->
+            main { controller.pause() }
+            await("The media controller pause cancels the waiting restart") {
+                service.onStartCommand(PlaybackCommands.intent(app), 0, 0) == Service.START_NOT_STICKY
+            }
+        }
+    }
+
+    private fun withController(check: (MediaController) -> Unit) {
         val future = onMain {
             val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
             MediaController.Builder(app, token).buildAsync()
         }
         try {
-            val controller = future.get(8, TimeUnit.SECONDS)
-            main { controller.pause() }
-            await("The media controller pause cancels the waiting restart") {
-                service.onStartCommand(PlaybackCommands.intent(app), 0, 0) == Service.START_NOT_STICKY
-            }
+            check(future.get(8, TimeUnit.SECONDS))
         } finally {
             main { MediaController.releaseFuture(future) }
         }
