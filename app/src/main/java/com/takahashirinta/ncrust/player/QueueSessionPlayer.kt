@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 yaxiaiyuting. Arris fork modification, GPL-3.0. */
 package com.takahashirinta.ncrust.player
 
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.Player
 import com.google.common.util.concurrent.Futures
@@ -15,7 +16,14 @@ internal class QueueSessionPlayer(
     private val pauseOrStopAction: () -> Unit = {},
     private val resumeAction: () -> Boolean = { false },
     private val usesControllerQueue: () -> Boolean = { false },
-) : ForwardingSimpleBasePlayer(player) {
+) : ForwardingSimpleBasePlayer(object : ForwardingPlayer(player) {
+    // ExoPlayer can transiently report loading while an ended timeline is being extended.
+    // The session's immutable State accepts loading only in BUFFERING or READY.
+    override fun isLoading(): Boolean = when (playbackState) {
+        Player.STATE_IDLE, Player.STATE_ENDED -> false
+        else -> super.isLoading()
+    }
+}) {
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         if (playWhenReady && resumeAction()) return Futures.immediateVoidFuture()
         if (!playWhenReady) pauseOrStopAction()

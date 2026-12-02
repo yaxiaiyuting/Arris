@@ -898,6 +898,51 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aMediaControllerCanAppendAfterThePausedQueueHasEnded() {
+        val active = prepareTracks(gapless = false).first()
+        val tracks = (961_130L..961_132L).toList()
+        val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String) =
+                                SongUrlResult("asset:///playback-regression-silence.wav", level)
+                        })
+                        controller.setMediaItems(items.take(2), 1, 0L)
+                        controller.prepare()
+                    }
+                    awaitPlaying(tracks[1])
+                    finishCurrentTrack()
+                    await("The media controller playlist finishes") { service.player.playbackState == Player.STATE_ENDED }
+                    main { controller.pause() }
+                    await("The ended playlist is explicitly paused") { !service.player.playWhenReady }
+                    main { controller.addMediaItem(items.last()) }
+                    await("The paused controller accepts the append") {
+                        service.player.mediaItemCount == 3 && service.player.getMediaItemAt(2).mediaId == "song:${tracks.last()}"
+                    }
+                    main {
+                        assertFalse(service.player.isPlaying)
+                        assertEquals(tracks[1], service.playingTrackKey()?.id)
+                        controller.seekToNextMediaItem()
+                        controller.play()
+                    }
+                    awaitPlaying(tracks.last())
+                }
+            } finally {
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun returningToAnEarlierControllerItemRestoresItsCatalogMetadata() {
         val active = prepareTracks(gapless = false).first()
         val ids = listOf(961_048L, 961_049L)
