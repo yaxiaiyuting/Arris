@@ -1013,7 +1013,12 @@ class BackgroundQueueTest {
     }
 
     @Test
-    fun anAppendDuringControllerFillKeepsTheOriginalPendingOrder() {
+    fun anAppendDuringControllerFillKeepsTheOriginalPendingOrder() = verifyAppendDuringControllerFill(removeAppend = false)
+
+    @Test
+    fun removingAnAppendedControllerItemKeepsTheOriginalPendingTracks() = verifyAppendDuringControllerFill(removeAppend = true)
+
+    private fun verifyAppendDuringControllerFill(removeAppend: Boolean) {
         val active = prepareTracks(gapless = false).first()
         val tracks = (961_156L..961_159L).toList()
         val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
@@ -1048,27 +1053,39 @@ class BackgroundQueueTest {
                         PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, tracks[1]))
                             ?.let { it.index == 1 && it.tracks.map { song -> song.id } == tracks } == true
                     }
-                    val replacement = "asset:///playback-regression-silence.wav?append=retry"
-                    main {
-                        assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app)
-                            .putExtra("songId", tracks[1]).putExtra("startPositionMs", 5_000L).putExtra("url", replacement)))
-                    }
-                    await("The same track and pending order survive replacing the current link") {
-                        service.player.currentMediaItem?.localConfiguration?.uri?.toString() == replacement &&
-                            PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, tracks[1]))
-                                ?.let { it.index == 1 && it.tracks.map { song -> song.id } == tracks } == true
+                    val expected = if (removeAppend) tracks.dropLast(1) else tracks
+                    if (removeAppend) {
+                        main { controller.removeMediaItem(1) }
+                        await("The explicit removal retains the other saved tracks") {
+                            service.player.mediaItemCount == 1 &&
+                                PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, tracks[1]))
+                                    ?.let { it.index == 1 && it.tracks.map { song -> song.id } == expected } == true
+                        }
+                    } else {
+                        val replacement = "asset:///playback-regression-silence.wav?append=retry"
+                        main {
+                            assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app)
+                                .putExtra("songId", tracks[1]).putExtra("startPositionMs", 5_000L).putExtra("url", replacement)))
+                        }
+                        await("The same track and pending order survive replacing the current link") {
+                            service.player.currentMediaItem?.localConfiguration?.uri?.toString() == replacement &&
+                                PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, tracks[1]))
+                                    ?.let { it.index == 1 && it.tracks.map { song -> song.id } == expected } == true
+                        }
                     }
                     release.complete(Unit)
-                    await("The full list has the original entries before the append") {
-                        List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == tracks.map { "song:$it" }
+                    await("The other tracks retain the original order") {
+                        List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == expected.map { "song:$it" }
                     }
                     main {
                         assertEquals(tracks[1], service.playingTrackKey()?.id)
                         controller.seekToNextMediaItem()
                     }
                     awaitPlaying(tracks[2])
-                    main { controller.seekToNextMediaItem() }
-                    awaitPlaying(tracks.last())
+                    if (!removeAppend) {
+                        main { controller.seekToNextMediaItem() }
+                        awaitPlaying(tracks.last())
+                    }
                 }
             } finally {
                 release.cancel()

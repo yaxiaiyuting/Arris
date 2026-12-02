@@ -220,11 +220,6 @@ class PlaybackService : MediaLibraryService() {
         var upcomingInsertionIndex: Int,
     ) {
         var job: Job? = null
-
-        fun removeInstalledItems(from: Int, to: Int) {
-            installed = installed.toMutableList().apply { subList(from, to).clear() }
-            upcomingInsertionIndex -= (minOf(to, upcomingInsertionIndex) - from).coerceAtLeast(0)
-        }
     }
     private var pendingControllerFill: ControllerQueueFill? = null
     private enum class PlaylistOwner { APP, CONTROLLER_SELECTION, CONTROLLER_QUEUE }
@@ -1330,13 +1325,28 @@ class PlaybackService : MediaLibraryService() {
         items.size == installed.size && hasInstalledPrefix(items)
 
     private fun ControllerQueueFill.hasInstalledPrefix(items: List<MediaItem>): Boolean =
-        items.size >= installed.size && installed.indices.all { index ->
-            val expected = installed[index]
-            val actual = items[index]
-            val details = expected.browseDetails
-            if (details != null) actual.browseDetails === details else actual.mediaId == expected.mediaId &&
-                actual.localConfiguration?.uri == expected.localConfiguration?.uri
+        items.size >= installed.size && installed.indices.all { sameControllerLink(installed[it], items[it]) }
+
+    private fun sameControllerLink(expected: MediaItem, actual: MediaItem): Boolean {
+        val details = expected.browseDetails
+        return if (details != null) actual.browseDetails === details else actual.mediaId == expected.mediaId &&
+            actual.localConfiguration?.uri == expected.localConfiguration?.uri
+    }
+
+    private fun ControllerQueueFill.adoptDeletions(items: List<MediaItem>): Boolean {
+        if (items.isEmpty() || items.size >= installed.size) return false
+        var originalIndex = 0
+        var insertion = 0
+        for (item in items) {
+            while (originalIndex < installed.size && !sameControllerLink(installed[originalIndex], item)) originalIndex++
+            if (originalIndex == installed.size) return false
+            if (originalIndex < upcomingInsertionIndex) insertion++
+            originalIndex++
         }
+        installed = items
+        upcomingInsertionIndex = insertion
+        return true
+    }
 
     private fun buildControllerFill(
         earlier: ControllerQueueSegment, upcoming: ControllerQueueSegment?, installed: List<MediaItem>, deadline: Long,
@@ -1356,8 +1366,9 @@ class PlaybackService : MediaLibraryService() {
             if (fill.matches(timeline)) restoreControllerQueue(fill)
             return
         }
-        if (!fill.hasInstalledPrefix(timeline)) cancelControllerFill()
-        else if (timeline.size > fill.installed.size) fill.installed = timeline
+        if (fill.hasInstalledPrefix(timeline)) {
+            if (timeline.size > fill.installed.size) fill.installed = timeline
+        } else if (!fill.adoptDeletions(timeline)) cancelControllerFill()
     }
 
     private fun restoreControllerQueue(fill: ControllerQueueFill) {
@@ -2322,27 +2333,19 @@ class PlaybackService : MediaLibraryService() {
     private fun removeQueuedItems(remove: (MediaItem) -> Boolean): Boolean {
         if (player.currentMediaItem == null) return false
         val current = player.currentMediaItemIndex
-        val fill = pendingControllerFill?.takeIf {
-            controllerOwnsQueue && it.matches(List(player.mediaItemCount, player::getMediaItemAt))
-        }
-        fun removeGroup(from: Int, to: Int) {
-            // Policy removals carry the remaining work over to the updated timeline.
-            fill?.removeInstalledItems(from, to)
-            player.removeMediaItems(from, to)
-        }
         var end = -1
         var removed = false
         for (index in player.mediaItemCount - 1 downTo 0) {
             if (index != current && remove(player.getMediaItemAt(index))) {
                 if (end < 0) end = index + 1
             } else if (end >= 0) {
-                removeGroup(index + 1, end)
+                player.removeMediaItems(index + 1, end)
                 end = -1
                 removed = true
             }
         }
         if (end >= 0) {
-            removeGroup(0, end)
+            player.removeMediaItems(0, end)
             removed = true
         }
         return removed
