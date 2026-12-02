@@ -47,6 +47,7 @@ object PlaybackStateManager {
     private const val KEY_RESUME_SERVICE = "resume_media_service"
     private const val KEY_CONTROLLER_QUEUE = "controller_queue_v1"
     private const val KEY_SERVICE_POSITION = "resume_media_service_position_ms"
+    private const val KEY_SERVICE_FILE_VARIANT = "resume_media_service_file_variant"
     private const val KEY_LEGACY_CONTROLLER_POSITION = "controller_resume_position_ms"
     private const val KEY_HAS_STATE = "has_state"
 
@@ -102,6 +103,7 @@ object PlaybackStateManager {
         resumeService: Boolean = false,
         controllerQueue: ControllerResumeQueue? = null,
         resumePositionMs: Long? = null,
+        resumeFileVariant: String? = null,
     ) {
         val editor = getPrefs(context).edit()
             .putBoolean(KEY_HAS_STATE, true)
@@ -115,6 +117,7 @@ object PlaybackStateManager {
             .putString(KEY_SONG_MEDIA_ID, mediaId)
             .putBoolean(KEY_RESUME_SERVICE, resumeService)
             .putString(KEY_CONTROLLER_QUEUE, controllerQueue?.let { gson.toJson(it) })
+            .putString(KEY_SERVICE_FILE_VARIANT, resumeFileVariant)
             .remove(KEY_LEGACY_CONTROLLER_POSITION)
         val livePosition = resumePositionMs?.let { ServiceResumePosition(TrackKey.of(sourceKey, songId), it) }
         synchronized(positionLock) {
@@ -160,11 +163,11 @@ object PlaybackStateManager {
         val saved = getState(context)?.takeIf { it.songId > 0 } ?: return@synchronized null
         val track = TrackKey.of(prefs.getString(KEY_SONG_SOURCE, null), saved.songId)
         val live = serviceResumePosition?.takeIf { it.track == track }?.positionMs
-        val disk = prefs.getLong(KEY_SERVICE_POSITION, -1L).takeIf { it >= 0L }
-        val legacy = if (prefs.contains(KEY_CONTROLLER_QUEUE)) {
-            prefs.getLong(KEY_LEGACY_CONTROLLER_POSITION, -1L).takeIf { it >= 0L }
-        } else null
-        saved.copy(resumePositionMs = live ?: disk ?: legacy)
+        val position = live ?: prefs.getLong(KEY_SERVICE_POSITION, -1L).takeIf { it >= 0L }
+            ?: if (prefs.contains(KEY_CONTROLLER_QUEUE)) {
+                prefs.getLong(KEY_LEGACY_CONTROLLER_POSITION, -1L).takeIf { it >= 0L }
+            } else null
+        saved.copy(resumePositionMs = position, resumeFileVariant = prefs.getString(KEY_SERVICE_FILE_VARIANT, null))
     }
 
     /**
@@ -188,6 +191,7 @@ object PlaybackStateManager {
             .remove(KEY_RESUME_SERVICE)
             .remove(KEY_CONTROLLER_QUEUE)
             .remove(KEY_SERVICE_POSITION)
+            .remove(KEY_SERVICE_FILE_VARIANT)
             .remove(KEY_LEGACY_CONTROLLER_POSITION)
             .remove(KEY_HAS_STATE)
             .apply()
@@ -204,6 +208,7 @@ object PlaybackStateManager {
         val songArtwork: String,
         val isPlaying: Boolean,
         val resumePositionMs: Long? = null,
+        val resumeFileVariant: String? = null,
     )
 
     fun getState(context: Context): SavedState? {

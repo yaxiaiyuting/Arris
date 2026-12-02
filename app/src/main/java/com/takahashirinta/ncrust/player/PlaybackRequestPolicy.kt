@@ -29,6 +29,9 @@ internal fun admitPreload(generationCurrent: Boolean, owner: TrackKey?, playing:
 /** The VM and Service share the same epoch, including commands waiting in Android's queue. */
 internal val playRequestGeneration = com.takahashirinta.ncrust.ui.viewmodel.PlayRequestGate()
 
+/** A legacy checkpoint may lack file evidence; a known preview must match its exact interval. */
+internal fun matchesPlaybackFileVariant(saved: String?, resolved: String): Boolean = saved == null || saved == resolved
+
 internal suspend fun <T> resolveUntilInvalidated(
     invalidated: suspend () -> Unit,
     lookup: suspend () -> T,

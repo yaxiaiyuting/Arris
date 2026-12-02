@@ -2064,6 +2064,71 @@ class BackgroundQueueTest {
         }
     }
 
+    @Test
+    fun systemRestartResetsThePhoneOffsetWhenAFullFileBecomesAPreview() =
+        verifyPhoneRestartFileVariant(962_031L, OfflineContent(OfflineContent.FULL), OfflineContent(OfflineContent.TRIAL, 60, 75))
+
+    @Test
+    fun systemRestartResetsThePhoneOffsetWhenAPreviewBecomesAFullFile() =
+        verifyPhoneRestartFileVariant(962_032L, OfflineContent(OfflineContent.TRIAL, 60, 75), OfflineContent(OfflineContent.FULL))
+
+    @Test
+    fun systemRestartKeepsThePhoneOffsetInTheSamePreview() {
+        val preview = OfflineContent(OfflineContent.TRIAL, 60, 75)
+        verifyPhoneRestartFileVariant(962_033L, preview, preview)
+    }
+
+    private fun verifyPhoneRestartFileVariant(id: Long, initial: OfflineContent, updated: OfflineContent) {
+        val track = prepareTracks(gapless = false).first().copy(id = id)
+        cacheSilence(id, initial)
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = TrialPlaybackSetting.read(settings)
+        settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
+        val scenario = launchQueue(listOf(track))
+        val provider = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        try {
+            awaitPlaying(id)
+            val first = onMain { requireNotNull(PlaybackService.instance) }
+            main {
+                assertEquals(initial.variant, first.currentOfflineContent()?.variant)
+                first.onStartCommand(PlaybackCommands.intent(app).putExtra("action", "seek").putExtra("position", 8_000L), 0, 0)
+            }
+            removeTask(scenario)
+            main { first.stopSelf() }
+            await("The original phone service was released before the file changed") { PlaybackService.instance == null }
+            val url = OfflineKeys.withContentKey("asset:///playback-regression-silence.wav?file=phone-restart", id, "standard", updated)
+            main {
+                SourceRouter.register(object : MusicSourceProvider by provider {
+                    override suspend fun resolveUrlOutcome(song: SongItem, level: String) =
+                        ResolveOutcome.ok(SongUrlResult(url, "standard", cachedContent = updated))
+                })
+            }
+            setFixtureWifi(true)
+            val fresh = startServiceForSystemCallback(Service.START_STICKY)
+            awaitPlaying(id)
+            main {
+                assertEquals(updated.variant, fresh.currentOfflineContent()?.variant)
+                assertEquals(updated.kind == OfflineContent.TRIAL, app.playback.currentIsTrial.value)
+                val position = fresh.player.currentPosition
+                if (initial.variant == updated.variant) assertTrue(position in 8_000L..10_999L)
+                else {
+                    assertTrue("A changed file must start at the beginning, observed ${position}ms", position < 3_000L)
+                    assertEquals(0L, PlaybackStateManager.getSongPosition(app, id))
+                }
+            }
+        } finally {
+            setFixtureWifi(false)
+            scenario.close()
+            ActivityScenario.launch(MainActivity::class.java).use { reopened ->
+                reopened.onActivity {
+                    SourceRouter.register(provider)
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, previous).apply()
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
     private fun verifyAppOfflineRestart(newIntent: Boolean) {
         val tracks = prepareTracks(gapless = false)
         val selected = tracks[1]

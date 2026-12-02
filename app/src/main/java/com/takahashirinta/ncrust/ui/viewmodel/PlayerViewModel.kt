@@ -39,6 +39,7 @@ import com.takahashirinta.ncrust.cache.OfflineCacheDownload
 import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.cache.OfflineUrlStore
+import com.takahashirinta.ncrust.cache.offlineContent
 import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.player.QualityAssessment
 import com.takahashirinta.ncrust.player.QualityAccessEvidence
@@ -108,6 +109,7 @@ import com.takahashirinta.ncrust.player.maySkipOnUrlFailure
 import com.takahashirinta.ncrust.player.resolveFailureAction
 import com.takahashirinta.ncrust.player.resolveFailureTextFor
 import com.takahashirinta.ncrust.player.PlaybackStateManager
+import com.takahashirinta.ncrust.player.matchesPlaybackFileVariant
 import com.takahashirinta.ncrust.player.PlaybackQueueController
 import com.takahashirinta.ncrust.player.songParams
 import com.takahashirinta.ncrust.stats.StatsRecorder
@@ -284,6 +286,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         val track: TrackKey, val revision: Int, val title: String, val artist: String,
         val artwork: String, val positionMs: Long, val privilege: SongPrivilege?,
         val roomGeneration: Long? = null, val startPlaying: Boolean = true,
+        val resumeFileVariant: String? = null,
     )
     private var latestRetryRequest: RetryRequest? = null
 
@@ -306,7 +309,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             playSong(saved.track.id, saved.title, saved.artist, saved.artwork, level,
                 saved.track.source.key, saved.track.sourceId, saved.track.mediaId,
                 saved.positionMs, PlayOrigin.QUALITY_RETRY, saved.privilege,
-                roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying)
+                roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying, resumeFileVariant = saved.resumeFileVariant)
         }
     }
 
@@ -368,7 +371,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         playSong(saved.track.id, saved.title, saved.artist, saved.artwork, lastRequestedLevel,
             saved.track.source.key, saved.track.sourceId, saved.track.mediaId,
             position, PlayOrigin.QUALITY_RETRY, saved.privilege,
-            roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying)
+            roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying, resumeFileVariant = saved.resumeFileVariant)
     }
 
     private fun submitResolvedPlayback(intent: Intent) {
@@ -1699,6 +1702,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         privilege: SongPrivilege? = null,
         roomGeneration: Long? = null,
         startPlaying: Boolean = true,
+        resumeFileVariant: String? = null,
     ) {
         fun roomStillOwnsRequest() = roomGeneration == null ||
             com.takahashirinta.ncrust.listen.TogetherSession.isCurrentFollow(roomGeneration)
@@ -1808,16 +1812,28 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         val resumeMs = if (startPositionMs >= 0) startPositionMs
         else PlaybackStateManager.getSongPosition(getApplication(), songId)
         latestRetryRequest = RetryRequest(
-            track, fetchVersion, title, artist, artworkUrl, resumeMs, effectivePrivilege, roomGeneration, startPlaying,
+            track, fetchVersion, title, artist, artworkUrl, resumeMs, effectivePrivilege, roomGeneration, startPlaying, resumeFileVariant,
         )
         currentPosition.value = resumeMs
         resumedFromMs.value = resumeMs
-        if (resumeMs > 0 && roomGeneration == null) {
-            // GUI 提示：明确告诉用户这是「从上次退出的时间点续播」，
-            // 而不是进度条/歌词出了错（B4）。
+        fun announceResume(positionMs: Long) {
+            if (positionMs <= 0L || roomGeneration != null) return
             val app = getApplication<Application>()
-            val text = stringsForCode(getSavedLanguageCode(app)).resumeFromFormat(formatDuration(resumeMs))
+            val text = stringsForCode(getSavedLanguageCode(app)).resumeFromFormat(formatDuration(positionMs))
             Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
+        }
+        if (resumeFileVariant == null) announceResume(resumeMs)
+        fun startPositionForFile(variant: String): Long {
+            if (resumeFileVariant == null) return resumeMs
+            val position = if (matchesPlaybackFileVariant(resumeFileVariant, variant)) resumeMs else {
+                PlaybackStateManager.clearSongPosition(getApplication(), songId)
+                currentPosition.value = 0L
+                resumedFromMs.value = 0L
+                0L
+            }
+            latestRetryRequest = latestRetryRequest?.copy(positionMs = position, resumeFileVariant = null)
+            announceResume(position)
+            return position
         }
         // 显式传入 quality 的调用来自「播放失败降档重试」，那不是用户偏好，不能覆盖偏好档位。
         if (quality.isEmpty()) preferredQualityIndex.value = qIdx
@@ -1856,6 +1872,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             currentSongName.value = title
             currentSongArtist.value = artist
             currentSongArtwork.value = artworkUrl
+            val variant = cachedResult.offlineContent().variant
+            val position = startPositionForFile(variant)
             val intent = com.takahashirinta.ncrust.player.PlaybackCommands.intent(getApplication()).apply {
                 putExtra("playRevision", playGate.current)
                 roomGeneration?.let {
@@ -1867,7 +1885,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 putExtra("artist", artist)
                 putExtra("artwork", artworkUrl)
                 putExtra("songId", songId)
-                putExtra("startPositionMs", resumeMs)
+                putExtra("startPositionMs", position)
+                putExtra("fileVariant", variant)
                 // v2.1.0 · C：音源身份随 Intent 一起交给 PlaybackService（车机/通知要用）
                 putExtra("sourceKey", ref.source)
                 putExtra("sourceId", sourceId)
@@ -1887,7 +1906,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 songId, title, artist, artworkUrl, quality,
                 sourceKey = ref.source, sourceId = sourceId, mediaId = mediaId,
                 startPositionMs = resumeMs, origin = origin, privilege = effectivePrivilege,
-                roomGeneration = roomGeneration, startPlaying = startPlaying,
+                roomGeneration = roomGeneration, startPlaying = startPlaying, resumeFileVariant = resumeFileVariant,
             )
             return true
         }
@@ -1925,6 +1944,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     currentSongArtist.value = artist
                     currentSongArtwork.value = artworkUrl
 
+                    val variant = result.offlineContent().variant
+                    val position = startPositionForFile(variant)
                     val intent = com.takahashirinta.ncrust.player.PlaybackCommands.intent(getApplication()).apply {
                         putExtra("playRevision", playGate.current)
                         roomGeneration?.let {
@@ -1936,7 +1957,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                         putExtra("artist", artist)
                         putExtra("artwork", artworkUrl)
                         putExtra("songId", songId)
-                        putExtra("startPositionMs", resumeMs)
+                        putExtra("startPositionMs", position)
+                        putExtra("fileVariant", variant)
                         putExtra("sourceKey", ref.source)
                         putExtra("sourceId", sourceId)
                         putExtra("mediaId", mediaId)
@@ -2912,17 +2934,19 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         playSong(songId, currentSongName.value.orEmpty(), currentSongArtist.value.orEmpty(),
             currentSongArtwork.value.orEmpty(), sourceKey = currentSongSourceKey,
             sourceId = currentSongSourceId, mediaId = currentSongMediaId,
-            startPositionMs = saved?.positionMs ?: currentPosition.value, privilege = lastSongPrivilege)
+            startPositionMs = saved?.positionMs ?: currentPosition.value, privilege = lastSongPrivilege,
+            resumeFileVariant = saved?.resumeFileVariant)
         return true
     }
 
-    internal suspend fun resumeAfterServiceRestart(savedTrack: TrackKey, revision: Int, positionMs: Long?): Boolean {
+    internal suspend fun resumeAfterServiceRestart(savedTrack: TrackKey, revision: Int, saved: PlaybackStateManager.SavedState): Boolean {
         queue.awaitRestored()
         val track = currentTrack?.takeIf { it == savedTrack && playGate.isCurrent(revision) } ?: return false
         if (TogetherSession.memberPlayback.value.generation != null) return false
         playSong(track.id, currentSongName.value.orEmpty(), currentSongArtist.value.orEmpty(),
             currentSongArtwork.value.orEmpty(), sourceKey = track.source.key,
-            sourceId = track.sourceId, mediaId = track.mediaId, startPositionMs = positionMs ?: -1L, privilege = lastSongPrivilege)
+            sourceId = track.sourceId, mediaId = track.mediaId, startPositionMs = saved.resumePositionMs ?: -1L,
+            privilege = lastSongPrivilege, resumeFileVariant = saved.resumeFileVariant)
         return true
     }
 
