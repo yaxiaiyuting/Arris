@@ -1275,13 +1275,8 @@ class PlaybackService : MediaLibraryService() {
     ): Boolean {
         fun ownsRestart() = ownsServiceRestart(revision)
         var fill: ControllerQueueFill? = null
-        fun ownsLookup() = fill?.let { pendingControllerFill === it && controllerOwnsQueue } ?: ownsRestart()
-        val remaining = upcoming.takeIf { it.items.isNotEmpty() }?.let { segment ->
-            scope.async {
-                lookupControllerQueue(segment, ::ownsLookup, deadline, parallel = true,
-                    parallelism = BoundedParallel.DEFAULT_MAX_CONCURRENCY - 1)
-            }
-        }
+        fun ownsLookup() = fill?.let(::ownsControllerFill) ?: ownsRestart()
+        val remaining = scope.lookupControllerTail(upcoming, ::ownsLookup, deadline)
         try {
             val first = resolveStandalonePlayback(revision) {
                 lookupControllerQueue(savedControllerSegment(listOf(successor)), ::ownsRestart, deadline, parallel = true)
@@ -1391,6 +1386,15 @@ class PlaybackService : MediaLibraryService() {
         return lookupControllerQueue(segment, ownsRequest, deadline, parallel = true).items.map { it.value }
     }
 
+    private fun CoroutineScope.lookupControllerTail(
+        segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long,
+    ): Deferred<BrowseBatch>? = segment.takeIf { it.items.isNotEmpty() }?.let {
+        async {
+            lookupControllerQueue(it, ownsRequest, deadline, parallel = true,
+                parallelism = BoundedParallel.DEFAULT_MAX_CONCURRENCY - 1)
+        }
+    }
+
     private fun ControllerQueueFill.matches(items: List<MediaItem>): Boolean =
         items.size == installed.size && hasInstalledPrefix(items)
 
@@ -1443,24 +1447,12 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun restoreControllerQueue(fill: ControllerQueueFill) {
-        fun ownsFill() = pendingControllerFill === fill && controllerOwnsQueue
-        fun stillInstalled() = ownsFill() && fill.matches(List(player.mediaItemCount, player::getMediaItemAt))
         fill.job = scope.launch {
             try {
-                val upcoming = fill.upcoming
-                if (upcoming != null) {
-                    val next = lookupUpcomingControllerItems(upcoming, ::ownsFill, fill.deadline, fill.upcomingLookup)
-                    if (!stillInstalled()) return@launch
-                    fill.upcoming = null
-                    if (next.isNotEmpty()) {
-                        fill.installed = fill.installed.toMutableList().apply { addAll(fill.upcomingInsertionIndex, next) }
-                        insertRestoredControllerItems(fill.upcomingInsertionIndex, next)
-                    }
-                    persistPlaybackState(hasActivePlaybackIntent())
-                }
-                val earlier = lookupControllerQueue(fill.earlier, ::ownsFill, fill.deadline,
+                if (!restoreControllerSuccessors(fill)) return@launch
+                val earlier = lookupControllerQueue(fill.earlier, { ownsControllerFill(fill) }, fill.deadline,
                     fill.earlier.items.lastIndex, parallel = true).items
-                if (!stillInstalled()) return@launch
+                if (!controllerFillStillInstalled(fill)) return@launch
                 pendingControllerFill = null
                 insertRestoredControllerItems(0, earlier.map { it.value })
                 persistPlaybackState(hasActivePlaybackIntent())
@@ -1468,6 +1460,50 @@ class PlaybackService : MediaLibraryService() {
                 if (pendingControllerFill === fill) pendingControllerFill = null
             }
         }
+    }
+
+    private fun ownsControllerFill(fill: ControllerQueueFill): Boolean =
+        pendingControllerFill === fill && controllerOwnsQueue
+
+    private fun controllerFillStillInstalled(fill: ControllerQueueFill): Boolean =
+        ownsControllerFill(fill) && fill.matches(List(player.mediaItemCount, player::getMediaItemAt))
+
+    private suspend fun restoreControllerSuccessors(fill: ControllerQueueFill): Boolean {
+        val upcoming = fill.upcoming ?: return true
+        fun ownsFill() = ownsControllerFill(fill)
+        if (fill.upcomingLookup != null || upcoming.items.size < 2) {
+            val ready = lookupUpcomingControllerItems(upcoming, ::ownsFill, fill.deadline, fill.upcomingLookup)
+            return attachControllerSuccessors(fill, ready, null)
+        }
+        // A held link later in the list must not delay the immediate successor.
+        return coroutineScope {
+            val head = ControllerQueueSegment(listOf(upcoming.items.first()), upcoming.references?.take(1))
+            val rest = ControllerQueueSegment(upcoming.items.drop(1), upcoming.references?.drop(1))
+            val first = async(start = CoroutineStart.UNDISPATCHED) {
+                lookupControllerQueue(head, ::ownsFill, fill.deadline, parallel = true).items.map { it.value }
+            }
+            val remaining = lookupControllerTail(rest, ::ownsFill, fill.deadline)
+            if (!attachControllerSuccessors(fill, first.await(), rest)) {
+                remaining?.cancel()
+                return@coroutineScope false
+            }
+            attachControllerSuccessors(fill, lookupUpcomingControllerItems(rest, ::ownsFill, fill.deadline, remaining), null)
+        }
+    }
+
+    private fun attachControllerSuccessors(
+        fill: ControllerQueueFill, ready: List<MediaItem>, remaining: ControllerQueueSegment?,
+    ): Boolean {
+        if (!controllerFillStillInstalled(fill)) return false
+        fill.upcoming = remaining
+        if (ready.isNotEmpty()) {
+            val insertion = fill.upcomingInsertionIndex
+            fill.installed = fill.installed.toMutableList().apply { addAll(insertion, ready) }
+            fill.upcomingInsertionIndex += ready.size
+            insertRestoredControllerItems(insertion, ready)
+        }
+        persistPlaybackState(hasActivePlaybackIntent())
+        return true
     }
 
     private fun insertRestoredControllerItems(index: Int, items: List<MediaItem>) {

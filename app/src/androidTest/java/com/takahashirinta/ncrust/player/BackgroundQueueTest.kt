@@ -1013,6 +1013,57 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aControllerCanAdvanceToAReadyTrackWhileTheLaterLinkIsPending() {
+        val active = prepareTracks(gapless = false).first()
+        val tracks = (961_196L..961_198L).toList()
+        val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                if (song.id == tracks.last()) {
+                                    waiting.complete(Unit)
+                                    release.await()
+                                }
+                                return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                            }
+                        })
+                        controller.setMediaItems(items)
+                        controller.prepare()
+                    }
+                    awaitPlaying(tracks[0])
+                    await("The later track is still being resolved") { waiting.isCompleted }
+                    finishCurrentTrack()
+                    awaitPlaying(tracks[1], timeoutMs = 5_000L)
+                    await("The unresolved later track remains in the saved order") {
+                        PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, tracks[1]))
+                            ?.let { it.index == 1 && it.tracks.map { song -> song.id } == tracks } == true
+                    }
+                    release.complete(Unit)
+                    await("The late item arrives in its original position") {
+                        controller.mediaItemCount == items.size && service.player.getMediaItemAt(2).mediaId == items.last().mediaId
+                    }
+                    main { controller.seekToNextMediaItem() }
+                    awaitPlaying(tracks.last())
+                }
+            } finally {
+                release.cancel()
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun anAppendDuringControllerFillKeepsTheOriginalPendingOrder() = verifyAppendDuringControllerFill(removeAppend = false)
 
     @Test
