@@ -1435,6 +1435,62 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun appQueueRetainsItsRestartCheckpointAcrossAnOfflineServiceRecreation() {
+        val tracks = prepareTracks(gapless = false)
+        val selected = tracks[1]
+        val requested = LinkedBlockingQueue<Long>()
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        val scenario = launchQueue(tracks, startIndex = 1)
+        try {
+            awaitPlaying(selected.id)
+            val first = onMain { requireNotNull(PlaybackService.instance) }
+            main {
+                first.onStartCommand(PlaybackCommands.intent(app).putExtra("action", "seek")
+                    .putExtra("position", 8_000L), 0, 0)
+                assertTrue(OfflineAudioCache.removeSong(app, selected.id))
+                SourceRouter.register(object : MusicSourceProvider by original {
+                    override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome {
+                        requested.add(song.id)
+                        return ResolveOutcome.ok(SongUrlResult("asset:///playback-regression-silence.wav?restart=phone", level))
+                    }
+                })
+            }
+            removeTask(scenario)
+            main { first.stopSelf() }
+            await("The original app queue service was released") { PlaybackService.instance == null }
+
+            val waiting = startServiceForSystemCallback(Service.START_STICKY)
+            await("The offline wait preserves the app queue restart checkpoint", timeoutMs = 4_000L) {
+                PlaybackStateManager.serviceResumeState(app)?.songId == selected.id && !waiting.hasPlayableItem()
+            }
+            main {
+                assertTrue(requested.isEmpty())
+                waiting.onTaskRemoved(null)
+                waiting.stopSelf()
+            }
+            await("The offline waiting service was released") { PlaybackService.instance == null }
+
+            val restarted = startServiceForSystemCallback(Service.START_STICKY)
+            setFixtureWifi(true)
+            assertEquals(selected.id, requested.poll(8, TimeUnit.SECONDS))
+            awaitPlaying(selected.id)
+            main {
+                assertTrue(restarted.player.currentPosition >= 8_000L)
+                assertEquals(1, app.playback.queue.index)
+            }
+        } finally {
+            setFixtureWifi(false)
+            scenario.close()
+            ActivityScenario.launch(MainActivity::class.java).use {
+                it.onActivity {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun systemRestartReopensTheActiveControllerPlaylistWithFreshLinks() = verifyControllerRestart(ControllerRestart.FRESH)
 
     @Test

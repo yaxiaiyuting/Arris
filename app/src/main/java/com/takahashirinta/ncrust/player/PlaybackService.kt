@@ -1214,7 +1214,7 @@ class PlaybackService : MediaLibraryService() {
             }
             if (!playRequestGeneration.isCurrent(revision)) return@launch
             val resumed = if (controller != null) resumeControllerPlaylist(controller, revision)
-                else playback.resumeAfterServiceRestart(saved.songId, revision)
+                else awaitAppRestartSource(savedTrack, revision) && playback.resumeAfterServiceRestart(saved.songId, revision)
             if (!resumed && playRequestGeneration.isCurrent(revision) &&
                 !hasActivePlaybackIntent() && !hasPendingPlayback()
             ) stopSelfResult(startId)
@@ -1223,7 +1223,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private suspend fun resumeControllerPlaylist(queue: PlaybackStateManager.ControllerResumeQueue, revision: Int): Boolean {
-        fun ownsRestart() = playRequestGeneration.isCurrent(revision) && TogetherSession.memberPlayback.value.generation == null
+        fun ownsRestart() = ownsServiceRestart(revision)
         val routes = DefaultNetworkObserver(this)
         val forward = queue.tracks.subList(queue.index, queue.tracks.size)
         val earlier = savedControllerSegment(queue.tracks.subList(0, queue.index))
@@ -1250,13 +1250,34 @@ class PlaybackService : MediaLibraryService() {
                 return true
             }
             if (online && routes.snapshot().online) return false
-            PlaybackStateManager.saveServiceResumeIntent(this, true)
-            routes.changes().combine(TogetherSession.memberPlayback) { route, member ->
-                route.online || member.generation != null
-            }.first { it }
-            PlaybackStateManager.saveServiceResumeIntent(this, false)
+            awaitRestartNetwork(routes)
         }
         return false
+    }
+
+    private fun ownsServiceRestart(revision: Int): Boolean =
+        playRequestGeneration.isCurrent(revision) && TogetherSession.memberPlayback.value.generation == null
+
+    private suspend fun awaitAppRestartSource(track: TrackKey, revision: Int): Boolean {
+        if (!ownsServiceRestart(revision)) return false
+        val routes = DefaultNetworkObserver(this)
+        if (!routes.snapshot().online) {
+            val level = currentQualityLevel()
+            val playableOffline = withContext(Dispatchers.IO) {
+                OfflineUrlStore.recallPlaybackResult(applicationContext, track.id, level) != null
+            }
+            if (!ownsServiceRestart(revision)) return false
+            if (!playableOffline && !routes.snapshot().online) awaitRestartNetwork(routes)
+        }
+        return ownsServiceRestart(revision)
+    }
+
+    private suspend fun awaitRestartNetwork(routes: DefaultNetworkObserver) {
+        PlaybackStateManager.saveServiceResumeIntent(this, true)
+        routes.changes().combine(TogetherSession.memberPlayback) { route, member ->
+            route.online || member.generation != null
+        }.first { it }
+        PlaybackStateManager.saveServiceResumeIntent(this, false)
     }
 
     private data class ControllerRestartSelection(val items: List<MediaItem>, val skippedPreview: Boolean)
