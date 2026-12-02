@@ -2191,6 +2191,7 @@ class PlaybackService : MediaLibraryService() {
         val revision = playRequestGeneration.current
         val room = TogetherSession.memberPlayback.value.generation
         val account = track.source.playbackAccountRevision()
+        val waitForNetwork = waitingForUncachedAudio
         val attempt = playbackRecovery.beginAttempt(nowMs)
         Log.w(
             "PlaybackService",
@@ -2200,7 +2201,12 @@ class PlaybackService : MediaLibraryService() {
         playbackRecoveryJob = scope.launch {
             val level = currentQualityLevel()
             val result = resolveUntilInvalidated({
-                track.source.playbackAccountRevisions().first { it != account }
+                val accounts = track.source.playbackAccountRevisions()
+                if (waitForNetwork) {
+                    combine(accounts, DefaultNetworkObserver(this@PlaybackService).changes()) { current, route ->
+                        current != account || !route.online
+                    }.first { it }
+                } else accounts.first { it != account }
             }) {
                 try {
                     SourceRouter.resolveUrl(song, level)
@@ -2211,6 +2217,7 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             if (!isActive) return@launch
+            if (waitForNetwork && !NetworkAvailability.isOnline(this@PlaybackService)) return@launch
             if (!playRequestGeneration.isCurrent(revision) ||
                 TogetherSession.memberPlayback.value.generation != room ||
                 !canRecoverPlayback(SystemClock.elapsedRealtime()) || recoveryTrack() != track

@@ -2363,14 +2363,26 @@ class BackgroundQueueTest {
     fun offlinePhoneCacheMissRetainsTheCheckpointThroughAnotherServiceRecreation() =
         verifyCachedRangeWait(controllerSelection = false, recreateWhileWaiting = true)
 
-    private fun verifyCachedRangeWait(controllerSelection: Boolean, recreateWhileWaiting: Boolean = false) {
+    @Test
+    fun losingTheDefaultRouteCancelsTheInFlightCachedRangeRecovery() =
+        verifyCachedRangeWait(controllerSelection = true, dropNetworkDuringRetry = true)
+
+    private fun verifyCachedRangeWait(
+        controllerSelection: Boolean, recreateWhileWaiting: Boolean = false, dropNetworkDuringRetry: Boolean = false,
+    ) {
         val successor = prepareTracks(gapless = false).first()
-        val firstId = if (recreateWhileWaiting) 962_055L else 962_053L
+        val firstId = when {
+            dropNetworkDuringRetry -> 962_058L
+            recreateWhileWaiting -> 962_055L
+            else -> 962_053L
+        }
         val track = successor.copy(id = if (controllerSelection) firstId else firstId + 1L, name = "部分缓存夹具")
         assertTrue(OfflineAudioCache.removeSong(app, track.id))
         cacheSilence(track.id)
         val errors = LinkedBlockingQueue<PlaybackFailure>()
         val requests = LinkedBlockingQueue<Long>()
+        val firstRetry = CompletableDeferred<Unit>()
+        val firstRetryCancelled = CompletableDeferred<Unit>()
         val url = "asset:///playback-regression-silence.wav?after=range-failure"
         val initial = if (controllerSelection) listOf(successor) else listOf(track, successor)
         launchQueue(initial).use { scenario ->
@@ -2400,6 +2412,13 @@ class BackgroundQueueTest {
                         override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
                             requests.add(song.id)
                             if (!NetworkAvailability.isOnline(app)) return null
+                            if (dropNetworkDuringRetry && song.id == track.id && firstRetry.complete(Unit)) {
+                                try {
+                                    awaitCancellation()
+                                } finally {
+                                    firstRetryCancelled.complete(Unit)
+                                }
+                            }
                             return SongUrlResult(url, level, cachedContent = OfflineContent(OfflineContent.FULL))
                         }
 
@@ -2440,6 +2459,16 @@ class BackgroundQueueTest {
                 }
                 setFixtureWifi(true)
                 assertEquals(track.id, requests.poll(6, TimeUnit.SECONDS))
+                if (dropNetworkDuringRetry) {
+                    await("The first recovery lookup is suspended") { firstRetry.isCompleted }
+                    setFixtureWifi(false)
+                    await("Losing the default route cancels the lookup", timeoutMs = 4_000L) {
+                        firstRetryCancelled.isCompleted && !service.hasPlayableItem()
+                    }
+                    assertEquals(null, requests.poll(3, TimeUnit.SECONDS))
+                    setFixtureWifi(true)
+                    assertEquals(track.id, requests.poll(6, TimeUnit.SECONDS))
+                }
                 await("The original item resumes at its failed seek") {
                     val queueRestored = if (controllerSelection) service.player.mediaItemCount == 2 else app.playback.queue.index == 0
                     queueRestored && service.controllerOwnsQueue == controllerSelection && service.player.isPlaying &&
