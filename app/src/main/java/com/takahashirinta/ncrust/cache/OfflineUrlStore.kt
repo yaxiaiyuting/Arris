@@ -351,7 +351,9 @@ object OfflineUrlStore {
             }
             fun allowedStart() = cachedPrefix() ?: cacheForSeek()
             val first = if (seek.variant == null) allowedStart() else null
-            val variant = seek.variant ?: first?.second?.content?.variant
+            val previousVariant = seek.variant ?: first?.second?.content?.variant
+            // A disabled preview can be replaced by a full file. The caller checks the offset against the new variant.
+            val variant = if (preferNonPreview && previousVariant != null) "" else previousVariant
             // A cached prefix cannot guarantee that the saved seek is readable.
             val complete = if (variant == null) null else index.recallRecord(songId, level, preferNonPreview) { key ->
                 val content = index.record(key)?.content

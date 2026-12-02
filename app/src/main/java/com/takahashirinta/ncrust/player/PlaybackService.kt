@@ -154,6 +154,7 @@ class PlaybackService : MediaLibraryService() {
     private var mediaSession: MediaLibrarySession? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val settings by lazy { getSharedPreferences("ncrust_settings", MODE_PRIVATE) }
+    private val trialPlaybackAllowed by lazy { MutableStateFlow(TrialPlaybackSetting.read(settings)) }
     private val controllerMediaResolver by lazy {
         ControllerMediaResolver(applicationContext, ::currentQualityLevel) { TrialPlaybackSetting.read(settings) }
     }
@@ -163,14 +164,18 @@ class PlaybackService : MediaLibraryService() {
             sessionMetadataFollowsLyrics = prefs.getBoolean(SESSION_LYRIC_PREF, true)
             updatePlaybackState()
         }
-        if ((key == TrialPlaybackSetting.KEY || key == null) && !TrialPlaybackSetting.read(prefs)) {
-            if (controllerOwnsQueue) {
-                removeControllerItems { it.localConfiguration?.offlineContent(this)?.kind == OfflineContent.TRIAL }
-            } else if (removeQueuedItems {
-                val config = it.localConfiguration
-                config?.tag === PreviewPreload || config?.offlineContent(this)?.kind == OfflineContent.TRIAL
-            }) {
-                clearPendingNext()
+        if (key == TrialPlaybackSetting.KEY || key == null) {
+            val allowed = TrialPlaybackSetting.read(prefs)
+            trialPlaybackAllowed.value = allowed
+            if (!allowed) {
+                if (controllerOwnsQueue) {
+                    removeControllerItems { it.localConfiguration?.offlineContent(this)?.kind == OfflineContent.TRIAL }
+                } else if (removeQueuedItems {
+                    val config = it.localConfiguration
+                    config?.tag === PreviewPreload || config?.offlineContent(this)?.kind == OfflineContent.TRIAL
+                }) {
+                    clearPendingNext()
+                }
             }
         }
     }
@@ -1387,14 +1392,14 @@ class PlaybackService : MediaLibraryService() {
             if (ownsServiceRestart(revision) && !routes.snapshot().online) {
                 PlaybackStateManager.saveServiceResumeIntent(this@PlaybackService, true)
                 combine(
-                    routes.changes(), OfflineAudioCache.playbackChanges, TogetherSession.memberPlayback,
-                    playRequestGeneration.changes,
-                ) { route, _, member, playback ->
+                    routes.changes(), OfflineAudioCache.playbackChanges, trialPlaybackAllowed,
+                    TogetherSession.memberPlayback, playRequestGeneration.changes,
+                ) { route, _, _, member, playback ->
                     route.online || member.generation != null || playback != revision
                 }.first { done ->
                     done || completeRecoveryCache(
                         saved.songId, currentQualityLevel(), saved.resumeFileVariant,
-                        TrialPlaybackSetting.read(settings),
+                        trialPlaybackAllowed.value,
                     ) != null
                 }
             }
@@ -2255,7 +2260,7 @@ class PlaybackService : MediaLibraryService() {
             source = song.musicSource,
             offline = {
                 val allowTrial = TrialPlaybackSetting.read(settings)
-                completeRecoveryCache(song.id, level, if (allowTrial) previousVariant else "", allowTrial)
+                completeRecoveryCache(song.id, level, previousVariant, allowTrial)
             },
             network = {
                 val result = try {

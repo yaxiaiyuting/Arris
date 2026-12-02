@@ -2785,11 +2785,19 @@ class BackgroundQueueTest {
 
     @Test
     fun aPhoneCacheMissResumesAfterTheCompleteCacheIsMarkedUsable() =
-        verifyCachedRangeWait(controllerSelection = false, CachedRangeFollowUp.FILL_LIVE_CACHE, revalidateCache = true)
+        verifyCachedRangeWait(controllerSelection = false, CachedRangeFollowUp.FILL_LIVE_CACHE, ReplacementCache.REVALIDATED)
 
     @Test
     fun aRecreatedControllerResumesAfterTheCompleteCacheIsMarkedUsable() =
-        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.FILL_RECREATED_CACHE, revalidateCache = true)
+        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.FILL_RECREATED_CACHE, ReplacementCache.REVALIDATED)
+
+    @Test
+    fun aPhoneCacheMissStartsTheCompleteFileWhenPreviewsAreDisabledDuringTheWait() =
+        verifyCachedRangeWait(controllerSelection = false, CachedRangeFollowUp.FILL_LIVE_CACHE, ReplacementCache.FULL_AFTER_PREVIEW)
+
+    @Test
+    fun aRecreatedControllerStartsTheCompleteFileWhenPreviewsAreDisabledDuringTheWait() =
+        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.FILL_RECREATED_CACHE, ReplacementCache.FULL_AFTER_PREVIEW)
 
     @Test
     fun anExpiredCacheMissCheckpointDoesNotRestartPlayback() {
@@ -2842,9 +2850,11 @@ class BackgroundQueueTest {
         CONTROLLER_PLAY, PHONE_PLAY, RECREATED_CONTROLLER_PLAY, RECREATED_PHONE_PLAY,
     }
 
+    private enum class ReplacementCache { SAME_FILE, REVALIDATED, FULL_AFTER_PREVIEW }
+
     private fun verifyCachedRangeWait(
         controllerSelection: Boolean, followUp: CachedRangeFollowUp = CachedRangeFollowUp.WAIT,
-        revalidateCache: Boolean = false,
+        replacement: ReplacementCache = ReplacementCache.SAME_FILE,
     ) {
         val successor = prepareTracks(gapless = false).first()
         val firstId = when (followUp) {
@@ -2868,9 +2878,15 @@ class BackgroundQueueTest {
         val cacheAddedLive = followUp == CachedRangeFollowUp.FILL_LIVE_CACHE
         val cacheAddedAfterRestart = followUp == CachedRangeFollowUp.FILL_RECREATED_CACHE
         val cacheAdded = cacheAddedForRestart || cacheAddedLive || cacheAddedAfterRestart
+        val switchesToFull = replacement == ReplacementCache.FULL_AFTER_PREVIEW
+        val initialContent = if (switchesToFull) OfflineContent(OfflineContent.TRIAL, 60, 75)
+            else OfflineContent(OfflineContent.FULL)
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val allowedPreviews = TrialPlaybackSetting.read(settings)
+        if (switchesToFull) settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
         val track = successor.copy(id = if (controllerSelection) firstId else firstId + 1L, name = "部分缓存夹具")
         assertTrue(OfflineAudioCache.removeSong(app, track.id))
-        cacheSilence(track.id)
+        cacheSilence(track.id, initialContent)
         val errors = LinkedBlockingQueue<PlaybackFailure>()
         val requests = LinkedBlockingQueue<Long>()
         val firstRetry = CompletableDeferred<Unit>()
@@ -2894,7 +2910,7 @@ class BackgroundQueueTest {
                 removeTask(scenario)
                 main { original.stopSelf() }
                 await("The original controller service was released") { PlaybackService.instance == null }
-                cacheSilence(track.id, cachedBytes = 32_044)
+                cacheSilence(track.id, initialContent, cachedBytes = 32_044)
                 main {
                     PlaybackService.onPlaybackError = { id, failure, failedUrl ->
                         if (id == track.id) errors.add(failure)
@@ -2921,12 +2937,16 @@ class BackgroundQueueTest {
                 }
                 var service = startServiceForSystemCallback(Service.START_STICKY)
                 fun fillCache() {
-                    val url = cacheWholeFixtureThroughDataSource(track.id, initiallyUsable = !revalidateCache)
-                    if (!revalidateCache) return
+                    if (switchesToFull) cacheSilence(track.id, cachedBytes = 32_044)
+                    val url = cacheWholeFixtureThroughDataSource(
+                        track.id, initiallyUsable = replacement != ReplacementCache.REVALIDATED,
+                    )
+                    if (replacement == ReplacementCache.SAME_FILE) return
                     SystemClock.sleep(3_500L)
-                    main { assertFalse("A cache marked unplayable remains ineligible", service.hasPlayableItem()) }
+                    main { assertFalse("The new file remains ineligible before the policy change", service.hasPlayableItem()) }
                     assertTrue(requests.isEmpty())
-                    OfflineUrlStore.setPlaybackUsable(url, true)
+                    if (switchesToFull) settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
+                    else OfflineUrlStore.setPlaybackUsable(url, true)
                 }
                 assertTrue(errors.poll(12, TimeUnit.SECONDS)?.looksLikeSource == true)
                 SystemClock.sleep(3_000L)
@@ -2934,6 +2954,9 @@ class BackgroundQueueTest {
                     assertEquals(controllerSelection, service.controllerOwnsQueue)
                     assertFalse("The retry must wait instead of reopening the incomplete cache", service.hasPlayableItem())
                 }
+                if (switchesToFull) assertEquals(
+                    initialContent.variant, PlaybackStateManager.serviceResumeState(app)?.resumeFileVariant,
+                )
                 if (followUp == CachedRangeFollowUp.RECREATE || cacheAddedForRestart || cacheAddedAfterRestart || manualPlayAfterRestart) {
                     val before = onMain { PlaybackStateManager.serviceResumeState(app) }
                     assertEquals("The failed seek must remain restorable", track.id, before?.songId)
@@ -2980,10 +3003,11 @@ class BackgroundQueueTest {
                     val renewed: Long? = requests.poll(6, TimeUnit.SECONDS)
                     assertEquals(track.id, renewed)
                 }
-                await("The original item resumes at its failed seek") {
+                await("The original item resumes at the position for the selected file") {
                     val queueRestored = if (controllerSelection) service.player.mediaItemCount == 2 else app.playback.queue.index == 0
+                    val expectedPosition = if (switchesToFull) 0L..2_999L else 8_000L..12_999L
                     queueRestored && service.controllerOwnsQueue == controllerSelection && service.player.isPlaying &&
-                        service.playingTrackKey()?.id == track.id && service.player.currentPosition in 8_000L..12_999L
+                        service.playingTrackKey()?.id == track.id && service.player.currentPosition in expectedPosition
                 }
                 main {
                     if (cacheAdded) {
@@ -3006,6 +3030,7 @@ class BackgroundQueueTest {
                 }
                 setFixtureWifi(false)
                 OfflineAudioCache.removeSong(app, track.id)
+                if (switchesToFull) settings.edit().putBoolean(TrialPlaybackSetting.KEY, allowedPreviews).apply()
             }
         }
     }
