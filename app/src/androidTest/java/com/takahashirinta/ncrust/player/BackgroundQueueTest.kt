@@ -2534,11 +2534,19 @@ class BackgroundQueueTest {
 
     @Test
     fun phoneRestartResumesWhenItsFirstCacheFileArrivesOffline() =
-        verifyRestartWithCachedPrefix(controllerSelection = false, awaitingCache = true)
+        verifyRestartWithCachedPrefix(controllerSelection = false, cacheArrival = RestartCacheArrival.WHILE_WAITING)
 
     @Test
     fun controllerRestartResumesWhenItsFirstCacheFileArrivesOffline() =
-        verifyRestartWithCachedPrefix(controllerSelection = true, awaitingCache = true)
+        verifyRestartWithCachedPrefix(controllerSelection = true, cacheArrival = RestartCacheArrival.WHILE_WAITING)
+
+    @Test
+    fun controllerPlayResumesAnOrdinaryPausedOfflineRestartFromItsNewCache() =
+        verifyRestartWithCachedPrefix(controllerSelection = true, cacheArrival = RestartCacheArrival.WHILE_PAUSED)
+
+    @Test
+    fun phonePlayResumesAnOrdinaryPausedControllerRestartFromItsNewCache() =
+        verifyRestartWithCachedPrefix(controllerSelection = true, cacheArrival = RestartCacheArrival.WHILE_PAUSED_PHONE_PLAY)
 
     private fun verifyExplicitOfflineSeek(
         controllerSelection: Boolean, cachedTail: Boolean = false, hiddenPreview: Boolean = false,
@@ -3159,12 +3167,16 @@ class BackgroundQueueTest {
         }
     }
 
+    private enum class RestartCacheArrival { BEFORE_RESTART, WHILE_WAITING, WHILE_PAUSED, WHILE_PAUSED_PHONE_PLAY }
+
     private fun verifyRestartWithCachedPrefix(
         controllerSelection: Boolean, cachedTail: Boolean = false, hiddenPreview: Boolean = false,
-        awaitingCache: Boolean = false,
+        cacheArrival: RestartCacheArrival = RestartCacheArrival.BEFORE_RESTART,
     ) {
         val firstId = when {
-            awaitingCache -> 962_104L
+            cacheArrival == RestartCacheArrival.WHILE_WAITING -> 962_104L
+            cacheArrival == RestartCacheArrival.WHILE_PAUSED -> 962_106L
+            cacheArrival == RestartCacheArrival.WHILE_PAUSED_PHONE_PLAY -> 962_108L
             hiddenPreview -> 962_096L
             cachedTail -> 962_084L
             else -> 962_050L
@@ -3177,6 +3189,7 @@ class BackgroundQueueTest {
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val oldLevel = settings.getInt(QualityLadder.KEY_MOBILE, 1)
         val oldTrial = TrialPlaybackSetting.read(settings)
+        val awaitingCache = cacheArrival != RestartCacheArrival.BEFORE_RESTART
         settings.edit().putInt(QualityLadder.KEY_MOBILE, 1).apply()
         if (hiddenPreview) settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
         cacheSilence(id)
@@ -3206,9 +3219,25 @@ class BackgroundQueueTest {
                     val checkpoint = PlaybackStateManager.serviceResumeState(app)
                     !restored.hasPlayableItem() && checkpoint?.songId == id && checkpoint.resumeNetworkDeadlineMs == null
                 }
-                cacheWholeFixtureThroughDataSource(id, initiallyUsable = true)
+                if (cacheArrival == RestartCacheArrival.WHILE_WAITING) {
+                    cacheWholeFixtureThroughDataSource(id, initiallyUsable = true)
+                } else withController { controller ->
+                    main { controller.pause() }
+                    await("Pause revokes the ordinary restart") {
+                        !restored.player.playWhenReady && PlaybackStateManager.serviceResumeState(app) == null
+                    }
+                    cacheWholeFixtureThroughDataSource(id, initiallyUsable = true)
+                    SystemClock.sleep(3_000L)
+                    main {
+                        assertFalse("A completed file must not start a paused queue", restored.hasPlayableItem())
+                        if (cacheArrival == RestartCacheArrival.WHILE_PAUSED_PHONE_PLAY) {
+                            assertFalse(app.playback.isPlaying.value)
+                            app.playback.togglePlayPause()
+                        } else controller.play()
+                    }
+                }
             }
-            await("The offline service resumes beyond the gap from a playable cache") {
+            await("The offline service resumes at the saved position") {
                 val uri = restored.player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
                 restored.player.isPlaying && restored.playingTrackKey()?.id == id &&
                     OfflineKeys.keyOf(uri) == OfflineKeys.key(id, level) &&

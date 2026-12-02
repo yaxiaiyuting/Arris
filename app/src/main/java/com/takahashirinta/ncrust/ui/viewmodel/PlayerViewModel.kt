@@ -847,6 +847,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         PlaybackService.onPlaybackInterrupted = {
             queue.cancelPendingSelection()
             invalidatePlaybackIntent()
+            isPlaying.value = false
         }
         PlaybackService.onPlaybackResumeRequested = { resumeUnpreparedSelection() }
         PlaybackService.onBrowseSelectionAccepted = {

@@ -232,7 +232,7 @@ class PlaybackService : MediaLibraryService() {
         val revision: Int,
         val startId: Int,
     )
-    private var cacheMissRestart: ServiceRestart? = null
+    private var pendingServiceRestart: ServiceRestart? = null
     private var controllerTrialSkip: ControllerTrialSkip? = null
     private var canRestoreCurrentItem = true
     private var controllerAdvanceSaved = false
@@ -1250,7 +1250,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun launchServiceRestart(restart: ServiceRestart) {
         val (saved, savedTrack, revision, startId) = restart
-        cacheMissRestart = restart.takeIf { saved.resumeNetworkDeadlineMs != null }
+        pendingServiceRestart = restart
         playbackTransitionJob = scope.launch {
             try {
                 val playback = (application as NcrustApplication).playback
@@ -1269,7 +1269,7 @@ class PlaybackService : MediaLibraryService() {
                     stopSelfResult(startId)
                 }
             } finally {
-                if (cacheMissRestart === restart) cacheMissRestart = null
+                if (pendingServiceRestart === restart) pendingServiceRestart = null
             }
         }
     }
@@ -1636,7 +1636,7 @@ class PlaybackService : MediaLibraryService() {
     private fun cancelPlaybackTransition() {
         controllerTrialSkip = null
         pausedControllerCacheMiss = null
-        cacheMissRestart = null
+        pendingServiceRestart = null
         val pending = playbackTransitionJob
         playbackTransitionJob = null
         if (pending?.isActive == true) {
@@ -2239,7 +2239,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun interruptPlayback(rememberForResume: Boolean = false) {
         val rememberUnprepared = rememberForResume && !hasPlayableItem()
-        val restart = cacheMissRestart?.takeIf { rememberUnprepared && ownsServiceRestart(it.revision) }
+        val restart = pendingServiceRestart?.takeIf { rememberUnprepared && ownsServiceRestart(it.revision) }
         val rememberQueue = rememberUnprepared && controllerOwnsQueue
         val skip = controllerTrialSkip?.takeIf { rememberQueue && ownsServiceRestart(it.revision) }
         val cacheMiss = if (rememberQueue && ownsServiceRestart(playRequestGeneration.current)) {
@@ -2253,7 +2253,7 @@ class PlaybackService : MediaLibraryService() {
         val revision = playRequestGeneration.current
         controllerTrialSkip = skip?.copy(revision = revision)
         pausedControllerCacheMiss = cacheMiss?.let { PausedControllerCacheMiss(it, revision) }
-        cacheMissRestart = restart?.copy(revision = revision)
+        pendingServiceRestart = restart?.copy(revision = revision)
     }
 
     /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
@@ -3107,14 +3107,15 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun resumePendingServicePlayback(): Boolean {
-        val restart = cacheMissRestart
+        val restart = pendingServiceRestart
+        val deadline = restart?.saved?.resumeNetworkDeadlineMs
         if (restart != null && !hasPlayableItem() && ownsServiceRestart(restart.revision) &&
-            (restart.saved.resumeNetworkDeadlineMs ?: 0L) > System.currentTimeMillis()
+            (deadline == null || deadline > System.currentTimeMillis())
         ) {
             if (playbackTransitionJob?.isActive != true) launchServiceRestart(restart)
             return true
         }
-        cacheMissRestart = null
+        pendingServiceRestart = null
         if (controllerOwnsQueue && remainingCacheMissWaitMs() > 0L) return true
         val paused = pausedControllerCacheMiss
         pausedControllerCacheMiss = null
