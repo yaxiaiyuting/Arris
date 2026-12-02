@@ -988,9 +988,17 @@ class BackgroundQueueTest {
     @Test
     fun aControllerUsesItsCachedFileWhenAnOnlineLookupFails() = verifyControllerCachedSelection(online = true)
 
-    private fun verifyControllerCachedSelection(online: Boolean) {
+    @Test
+    fun aControllerUsesItsCachedFileWhenAnOnlineLookupTimesOut() =
+        verifyControllerCachedSelection(online = true, lookupHangs = true)
+
+    private fun verifyControllerCachedSelection(online: Boolean, lookupHangs: Boolean = false) {
         val active = prepareTracks(gapless = false).first()
-        val selected = if (online) 961_163L else 961_155L
+        val selected = when {
+            lookupHangs -> 961_164L
+            online -> 961_163L
+            else -> 961_155L
+        }
         cacheSilence(selected)
         val requested = LinkedBlockingQueue<Long>()
         launchQueue(listOf(active)).use {
@@ -1003,13 +1011,14 @@ class BackgroundQueueTest {
                         SourceRouter.register(object : MusicSourceProvider by original {
                             override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
                                 requested.add(song.id)
+                                if (lookupHangs) awaitCancellation()
                                 return null
                             }
                         })
                         controller.setMediaItem(MediaItem.Builder().setMediaId("song:$selected").build(), 6_000L)
                         controller.prepare()
                     }
-                    awaitPlaying(selected, timeoutMs = 6_000L)
+                    awaitPlaying(selected, timeoutMs = if (lookupHangs) 20_000L else 6_000L)
                     main {
                         val service = requireNotNull(PlaybackService.instance)
                         assertTrue(service.player.currentPosition >= 6_000L)
