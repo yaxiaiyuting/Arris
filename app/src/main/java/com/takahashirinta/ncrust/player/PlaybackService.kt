@@ -2249,6 +2249,28 @@ class PlaybackService : MediaLibraryService() {
         return if (canRecoverPlayback(now)) playbackRecovery.remainingWindowMs(now) else 0L
     }
 
+    private suspend fun resolveRecoveryUrl(song: SongItem, level: String, previousVariant: String): SongUrlResult? =
+        resolveOfflineFirst(
+            online = true,
+            source = song.musicSource,
+            offline = {
+                val allowTrial = TrialPlaybackSetting.read(settings)
+                completeRecoveryCache(song.id, level, if (allowTrial) previousVariant else "", allowTrial)
+            },
+            network = {
+                val result = try {
+                    SourceRouter.resolveUrl(song, level)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                result?.takeIf { it.url.isNotBlank() }?.let(ResolveOutcome::ok)
+                    ?: ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, song.musicSource)
+            },
+            preferredFile = { TrialPlaybackSetting.read(settings) || it.offlineContent().kind != OfflineContent.TRIAL },
+        ).result
+
     private fun launchPlaybackRecovery(nowMs: Long, cachedFailure: FailedPlayback? = null) {
         if (playbackRecoveryJob?.isActive == true) return
         val allowTrial = cachedFailure != null && TrialPlaybackSetting.read(settings)
@@ -2265,6 +2287,7 @@ class PlaybackService : MediaLibraryService() {
         val room = TogetherSession.memberPlayback.value.generation
         val account = track.source.playbackAccountRevision()
         val waitForNetwork = cachedFailure == null && waitingForUncachedAudio
+        val previousContent = if (player.currentMediaItem != null) currentOfflineContent() else failedPlayback?.content
         val attempt = if (cachedFailure == null) playbackRecovery.beginAttempt(nowMs) else null
         if (attempt != null) Log.w(
             "PlaybackService",
@@ -2274,7 +2297,7 @@ class PlaybackService : MediaLibraryService() {
         playbackRecoveryJob = scope.launch {
             val level = currentQualityLevel()
             val result = if (cachedFailure != null) completeRecoveryCache(
-                track.id, level, cachedFailure.content?.variant.orEmpty(), allowTrial,
+                track.id, level, previousContent?.variant.orEmpty(), allowTrial,
             ) else resolveUntilInvalidated({
                 val accounts = track.source.playbackAccountRevisions()
                 if (waitForNetwork) {
@@ -2283,13 +2306,7 @@ class PlaybackService : MediaLibraryService() {
                     }.first { it }
                 } else accounts.first { it != account }
             }) {
-                try {
-                    SourceRouter.resolveUrl(song, level)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
+                resolveRecoveryUrl(song, level, previousContent?.variant.orEmpty())
             }
             if (!isActive) return@launch
             if (waitForNetwork && !NetworkAvailability.isOnline(this@PlaybackService)) return@launch
@@ -2321,7 +2338,6 @@ class PlaybackService : MediaLibraryService() {
                 if (room == null && controllerPlaylist != null) skipControllerTrial(controllerPlaylist)
                 return@launch
             }
-            val previousContent = if (player.currentMediaItem != null) currentOfflineContent() else failedPlayback?.content
             val positionMs = positionForReplacementFile(track.id, previousContent, content, ::recoveryPositionMs)
             val playable = if (cachedFailure != null) result else OfflineUrlStore.rememberResult(this@PlaybackService, result)
             Log.i(

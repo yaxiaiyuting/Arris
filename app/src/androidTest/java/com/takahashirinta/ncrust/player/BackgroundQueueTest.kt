@@ -1723,6 +1723,54 @@ class BackgroundQueueTest {
     fun recoverySkipsADisallowedPreviewToTheNextControllerItem() = verifyControllerPreviewRecovery()
 
     @Test
+    fun controllerRecoveryUsesTheCompleteCacheWhenTheProviderReturnsADisabledPreview() =
+        verifyCachedControllerRecovery { level ->
+            SongUrlResult(
+                "asset:///playback-regression-silence.wav?kind=disallowed-recovery-preview", level,
+                cachedContent = OfflineContent(OfflineContent.TRIAL, 60, 75),
+            )
+        }
+
+    @Test
+    fun controllerRecoveryUsesTheCompleteCacheWhenTheProviderHasNoLink() =
+        verifyCachedControllerRecovery { null }
+
+    private fun verifyCachedControllerRecovery(resolveRecovery: suspend (String) -> SongUrlResult?) {
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = TrialPlaybackSetting.read(settings)
+        settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
+        try {
+            withFailedControllerPlaylist(resolveRecovery = resolveRecovery) { service, controller, tracks, requested ->
+                val selected = tracks[1]
+                try {
+                    cacheSilence(selected, level = "standard")
+                    main {
+                        service.onStartCommand(PlaybackCommands.intent(app).putExtra("action", "pause_failed")
+                            .putExtra("playRevision", playRequestGeneration.current), 0, 0)
+                    }
+                    setFixtureWifi(true)
+                    assertEquals(selected, requested.poll(23, TimeUnit.SECONDS))
+                    awaitPlaying(selected)
+                    main {
+                        val uri = service.player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                        assertEquals(OfflineKeys.key(selected, "standard"), OfflineKeys.keyOf(uri))
+                        assertTrue(service.player.currentPosition in 4_000L..7_000L)
+                        assertEquals(3, service.player.mediaItemCount)
+                        assertEquals(1, service.player.currentMediaItemIndex)
+                        controller.seekToNextMediaItem()
+                    }
+                    awaitPlaying(tracks[2])
+                } finally {
+                    OfflineAudioCache.removeSong(app, selected)
+                    setFixtureWifi(false)
+                }
+            }
+        } finally {
+            settings.edit().putBoolean(TrialPlaybackSetting.KEY, previous).apply()
+        }
+    }
+
+    @Test
     fun recoveryWaitsForTheNextControllerItemAfterADisallowedPreview() =
         verifyControllerPreviewRecovery(PreviewRecovery.WAITING)
 
@@ -1899,7 +1947,9 @@ class BackgroundQueueTest {
 
     private fun withFailedControllerPlaylist(
         pendingSuccessor: CompletableDeferred<Unit>? = null,
-        resolveRecovery: suspend (String) -> SongUrlResult? = { null },
+        resolveRecovery: suspend (String) -> SongUrlResult? = { level ->
+            SongUrlResult("asset:///playback-regression-silence.wav", level)
+        },
         check: (PlaybackService, MediaController, List<Long>, LinkedBlockingQueue<Long>) -> Unit,
     ) {
         val active = prepareTracks(gapless = false).first()
@@ -1925,7 +1975,7 @@ class BackgroundQueueTest {
                     SourceRouter.register(object : MusicSourceProvider by originalSource {
                         private var selectedRequested = false
 
-                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
                             if (song.id == tracks[2]) pendingSuccessor?.await()
                             if (song.id == selected) {
                                 if (!selectedRequested) {
@@ -1933,7 +1983,7 @@ class BackgroundQueueTest {
                                     return SongUrlResult(missing, level)
                                 }
                                 requested.add(song.id)
-                                resolveRecovery(level)?.let { return it }
+                                return resolveRecovery(level)
                             }
                             return SongUrlResult(silence, level)
                         }
@@ -1980,7 +2030,27 @@ class BackgroundQueueTest {
         }
     }
 
-    private fun withRecoveredPreview(playPreview: Boolean, check: (List<SongItem>, String) -> Unit) {
+    @Test
+    fun phoneRecoveryUsesTheCompleteCacheWhenTheProviderReturnsADisabledPreview() =
+        withRecoveredPreview(playPreview = false, completeCache = true) { tracks, previewUrl ->
+            val track = tracks[0]
+            await("The phone reopens the same track from complete audio at its recovery position") {
+                val service = PlaybackService.instance ?: return@await false
+                val uri = service.player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                service.player.isPlaying && service.playingTrackKey()?.id == track.id &&
+                    OfflineKeys.keyOf(uri) == OfflineKeys.key(track.id, "standard") &&
+                    service.player.currentPosition in 9_000L..12_000L
+            }
+            assertEquals(null, OfflineUrlStore.contentForUrl(app, previewUrl))
+            main { app.playback.queue.skip(forward = true) }
+            awaitPlaying(tracks[1].id)
+        }
+
+    private fun withRecoveredPreview(
+        playPreview: Boolean,
+        completeCache: Boolean = false,
+        check: (List<SongItem>, String) -> Unit,
+    ) {
         val tracks = prepareTracks(gapless = false).take(2)
         val resolved = LinkedBlockingQueue<Unit>()
         val prefs = app.getSharedPreferences("ncrust_settings", 0)
@@ -1993,6 +2063,8 @@ class BackgroundQueueTest {
             awaitPlaying(tracks[0].id)
             val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
+                if (!playPreview) OfflineUrlStore.mutate(app) { it.removeSong(tracks[0].id) }
+                if (completeCache) cacheSilence(tracks[0].id, level = "standard")
                 main {
                     prefs.edit().putBoolean("vip_trial_playback", playPreview).apply()
                     SourceRouter.register(object : MusicSourceProvider by originalSource {
@@ -2013,6 +2085,7 @@ class BackgroundQueueTest {
                         .putExtra("action", "pause_failed")
                         .putExtra("playRevision", playRequestGeneration.current), 0, 0)
                 }
+                if (completeCache) setFixtureWifi(true)
                 assertEquals(Unit, resolved.poll(25, TimeUnit.SECONDS))
                 check(tracks, previewUrl)
             } finally {
@@ -2020,6 +2093,10 @@ class BackgroundQueueTest {
                     prefs.edit().putBoolean("vip_trial_playback", previous).apply()
                     SourceRouter.register(originalSource)
                     app.playback.stopService()
+                }
+                if (completeCache) {
+                    OfflineAudioCache.removeSong(app, tracks[0].id)
+                    setFixtureWifi(false)
                 }
             }
         }
