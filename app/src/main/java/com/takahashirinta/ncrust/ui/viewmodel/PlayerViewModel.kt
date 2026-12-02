@@ -2916,13 +2916,13 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         return true
     }
 
-    internal suspend fun resumeAfterServiceRestart(songId: Long, revision: Int): Boolean {
+    internal suspend fun resumeAfterServiceRestart(savedTrack: TrackKey, revision: Int, positionMs: Long?): Boolean {
         queue.awaitRestored()
-        val track = currentTrack?.takeIf { it.id == songId && playGate.isCurrent(revision) } ?: return false
+        val track = currentTrack?.takeIf { it == savedTrack && playGate.isCurrent(revision) } ?: return false
         if (TogetherSession.memberPlayback.value.generation != null) return false
         playSong(track.id, currentSongName.value.orEmpty(), currentSongArtist.value.orEmpty(),
             currentSongArtwork.value.orEmpty(), sourceKey = track.source.key,
-            sourceId = track.sourceId, mediaId = track.mediaId, privilege = lastSongPrivilege)
+            sourceId = track.sourceId, mediaId = track.mediaId, startPositionMs = positionMs ?: -1L, privilege = lastSongPrivilege)
         return true
     }
 

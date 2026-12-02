@@ -2027,6 +2027,43 @@ class BackgroundQueueTest {
     @Test
     fun aNewAppIntentRevokesTheOfflineRestartBeforeTheNewTrackIsKnown() = verifyAppOfflineRestart(newIntent = true)
 
+    @Test
+    fun systemRestartKeepsThePhoneQueuesNewTrackAtItsActualStart() {
+        val tracks = prepareTracks(gapless = true).take(2)
+        val selected = tracks[1]
+        val scenario = launchQueue(tracks)
+        try {
+            awaitPlaying(tracks.first().id)
+            val original = onMain { requireNotNull(PlaybackService.instance) }
+            await("The next track has already been prepared") { original.player.mediaItemCount == 2 }
+            PlaybackStateManager.saveSongPosition(app, selected.id, 13_000L)
+            removeTask(scenario)
+            finishCurrentTrack()
+            awaitPlaying(selected.id)
+            main {
+                assertEquals(1, app.playback.queue.index)
+                assertTrue(original.player.currentPosition < 3_000L)
+                original.stopSelf()
+            }
+            await("The original phone-queue service was released") { PlaybackService.instance == null }
+            val restarted = startServiceForSystemCallback(Service.START_STICKY)
+            awaitPlaying(selected.id)
+            main {
+                assertEquals(1, app.playback.queue.index)
+                assertTrue("Phone queue resumed at ${restarted.player.currentPosition} ms",
+                    restarted.player.currentPosition < 3_000L)
+            }
+        } finally {
+            scenario.close()
+            ActivityScenario.launch(MainActivity::class.java).use { reopened ->
+                reopened.onActivity {
+                    app.playback.stopService()
+                    PlaybackStateManager.clearSongPosition(app, selected.id)
+                }
+            }
+        }
+    }
+
     private fun verifyAppOfflineRestart(newIntent: Boolean) {
         val tracks = prepareTracks(gapless = false)
         val selected = tracks[1]
