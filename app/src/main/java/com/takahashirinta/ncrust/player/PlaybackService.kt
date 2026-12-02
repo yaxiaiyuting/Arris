@@ -204,7 +204,7 @@ class PlaybackService : MediaLibraryService() {
     /** R2：运行中 PCM 需求监听；随 Service 销毁取消，不做轮询。 */
     private var pcmDemandJob: Job? = null
     private var isServiceStarted = false
-    private var restartJob: Job? = null
+    private var playbackTransitionJob: Job? = null
     private var canRestoreCurrentItem = true
     private var controllerAdvanceSaved = false
     private data class PendingSelection(val revision: Int, val roomGeneration: Long?)
@@ -1189,14 +1189,14 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun playbackStartMode(): Int =
-        if (hasActivePlaybackIntent() || hasPendingPlayback() || restartJob?.isActive == true) {
+        if (hasActivePlaybackIntent() || hasPendingPlayback() || playbackTransitionJob?.isActive == true) {
             START_STICKY
         } else {
             START_NOT_STICKY
         }
 
     private fun resumeSystemRestart(startId: Int): Int {
-        if (hasActivePlaybackIntent() || hasPendingPlayback() || restartJob?.isActive == true) return START_STICKY
+        if (hasActivePlaybackIntent() || hasPendingPlayback() || playbackTransitionJob?.isActive == true) return START_STICKY
         val saved = PlaybackStateManager.serviceResumeState(this)
         if (saved == null) {
             stopSelfResult(startId)
@@ -1216,7 +1216,7 @@ class PlaybackService : MediaLibraryService() {
         NeteaseTokenRefresher.init(this)
         QqMusicSourceProvider.registerForPlayback(this)
         val revision = playRequestGeneration.current
-        restartJob = scope.launch {
+        playbackTransitionJob = scope.launch {
             val playback = (application as NcrustApplication).playback
             val savedTrack = TrackKey.of(PlaybackStateManager.getSourceKey(this@PlaybackService), saved.songId)
             val controller = withContext(Dispatchers.IO) {
@@ -1414,9 +1414,9 @@ class PlaybackService : MediaLibraryService() {
         fill.job?.cancel()
     }
 
-    private fun cancelServiceRestart() {
-        val pending = restartJob
-        restartJob = null
+    private fun cancelPlaybackTransition() {
+        val pending = playbackTransitionJob
+        playbackTransitionJob = null
         if (pending?.isActive == true) {
             pending.cancel()
             PlaybackStateManager.saveServiceResumeIntent(this, false)
@@ -1434,7 +1434,7 @@ class PlaybackService : MediaLibraryService() {
         if (!playRequestGeneration.isCurrent(revision) ||
             room != null && !TogetherSession.isCurrentFollow(room)
         ) return
-        cancelServiceRestart()
+        cancelPlaybackTransition()
         cancelControllerFill()
         playlistOwner = PlaylistOwner.APP
         resetPlaybackRecovery()
@@ -1445,7 +1445,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun stagePausedSelection(track: TrackKey, title: String, artist: String, artwork: String) {
-        cancelServiceRestart()
+        cancelPlaybackTransition()
         cancelControllerFill()
         playlistOwner = PlaylistOwner.APP
         resetPlaybackRecovery()
@@ -1544,7 +1544,7 @@ class PlaybackService : MediaLibraryService() {
             intent.getStringExtra("sourceId"),
             intent.getStringExtra("mediaId"),
         ) ?: return false
-        cancelServiceRestart()
+        cancelPlaybackTransition()
         val continuesSelection = room == null && recoveryTrack() == identity
         val controllerPlaylist = if (continuesSelection) controllerPlaylist() else null
         if (!continuesSelection) {
@@ -1694,7 +1694,7 @@ class PlaybackService : MediaLibraryService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<M3MediaSession.MediaItemsWithStartPosition> {
-            cancelServiceRestart()
+            cancelPlaybackTransition()
             cancelControllerFill()
             val selection = browseSelectionRevision.updateAndGet { it + 1 }
             return resolveBrowseRequest(selection, playRequestGeneration.current, lookup = { owns ->
@@ -1982,7 +1982,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun interruptPlayback() {
-        cancelServiceRestart()
+        cancelPlaybackTransition()
         resetPlaybackRecovery()
         onPlaybackInterrupted?.invoke()
     }
@@ -2100,10 +2100,16 @@ class PlaybackService : MediaLibraryService() {
             .build()
         val restored = reusableControllerItems(playlist, replacement)
         val index = restored.indexOfFirst { it.index == playlist.index }
+        installReusedControllerItems(playlist, restored, index, positionMs, SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS)
+    }
+
+    private fun installReusedControllerItems(
+        playlist: ControllerPlaylist, restored: List<IndexedValue<MediaItem>>, index: Int, positionMs: Long, deadline: Long,
+    ) {
         val items = restored.map { it.value }
         cancelControllerFill()
         pendingControllerFill = playlist.pendingFill?.let { fill ->
-            buildControllerFill(fill.earlier, fill.upcoming, items, SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS,
+            buildControllerFill(fill.earlier, fill.upcoming, items, deadline,
                 upcomingInsertionIndex = restored.count { it.index < fill.upcomingInsertionIndex })
         }
         player.setMediaItems(items, index, positionMs)
@@ -2131,14 +2137,53 @@ class PlaybackService : MediaLibraryService() {
         resetPlaybackRecovery()
         val items = reusableControllerItems(playlist, replacement = null)
         val next = items.indexOfFirst { it.index > playlist.index }
+        val fill = playlist.pendingFill
+        val upcoming = fill?.upcoming
+        if (fill != null && upcoming != null && playlist.index < fill.upcomingInsertionIndex &&
+            (next < 0 || items[next].index >= fill.upcomingInsertionIndex)
+        ) {
+            skipToPendingControllerItems(playlist, fill, upcoming)
+            return
+        }
         if (next < 0) {
+            cancelControllerFill()
             player.pause()
             player.clearMediaItems()
             return
         }
-        player.setMediaItems(items.map { it.value }, next, 0L)
+        installReusedControllerItems(playlist, items, next, 0L, fill?.deadline ?: 0L)
         player.playWhenReady = true
         player.prepare()
+    }
+
+    private fun skipToPendingControllerItems(
+        playlist: ControllerPlaylist, fill: ControllerQueueFill, upcoming: ControllerQueueSegment,
+    ) {
+        cancelControllerFill()
+        cancelPlaybackTransition()
+        player.pause()
+        player.clearMediaItems()
+        val revision = playRequestGeneration.current
+        fun ownsSkip() = ownsServiceRestart(revision) && controllerOwnsQueue && !hasPlayableItem()
+        val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
+        playbackTransitionJob = scope.launch {
+            val resolved = resolveUntilInvalidated({
+                combine(TogetherSession.memberPlayback, playRequestGeneration.changes) { member, playback ->
+                    member.generation != null || playback != revision
+                }.first { it }
+            }) { lookupControllerQueue(upcoming, ::ownsSkip, deadline, parallel = true) }
+            if (resolved == null || !ownsSkip()) return@launch
+            val ready = reusableControllerItems(playlist, replacement = null)
+            val installed = ready.mapTo(ArrayList(ready.size + resolved.items.size)) { it.value }
+            val insertion = ready.count { it.index < fill.upcomingInsertionIndex }
+            installed.addAll(insertion, resolved.items.map { it.value })
+            val next = ready.count { it.index < playlist.index }
+            if (next >= installed.size) return@launch
+            pendingControllerFill = buildControllerFill(fill.earlier, null, installed, deadline)
+            player.setMediaItems(installed, next, 0L)
+            player.playWhenReady = true
+            player.prepare()
+        }
     }
 
     /**
@@ -2751,7 +2796,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun resumePlayback() {
-        if (restartJob?.isActive == true) return
+        if (playbackTransitionJob?.isActive == true) return
         resetPlaybackRecovery()
         if (onPlaybackResumeRequested?.invoke() == true) return
         // **空播放列表绝不能 play()**（v3.8.1 修）。
@@ -3412,7 +3457,7 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
         }
-        if (isServiceStarted && (hasPendingPlayback() || restartJob?.isActive == true)) {
+        if (isServiceStarted && (hasPendingPlayback() || playbackTransitionJob?.isActive == true)) {
             Log.i("PlaybackService", "Activity task removed during a playback transition")
             return
         }
