@@ -163,7 +163,10 @@ class PlaybackService : MediaLibraryService() {
         if ((key == TrialPlaybackSetting.KEY || key == null) && !TrialPlaybackSetting.read(prefs)) {
             if (controllerOwnsQueue) {
                 removeControllerItems { it.localConfiguration?.offlineContent(this)?.kind == OfflineContent.TRIAL }
-            } else if (removeQueuedItems { it.localConfiguration?.tag === PreviewPreload }) {
+            } else if (removeQueuedItems {
+                val config = it.localConfiguration
+                config?.tag === PreviewPreload || config?.offlineContent(this)?.kind == OfflineContent.TRIAL
+            }) {
                 clearPendingNext()
             }
         }
@@ -1601,8 +1604,8 @@ class PlaybackService : MediaLibraryService() {
         val owner = com.takahashirinta.ncrust.source.TrackKey.fromMediaId(intent.getStringExtra("preloadOwner"))
         if (!admitPreload(preloadGeneration.accepts(intent.getLongExtra("preloadRevision", -1L)), owner, playingTrackKey())) return
         val nextUrl = intent.getStringExtra("url") ?: return
-        val preview = if (intent.hasExtra("preloadPreview")) intent.getBooleanExtra("preloadPreview", false)
-            else OfflineUrlStore.contentForUrl(this, nextUrl)?.kind == OfflineContent.TRIAL
+        val content = PlaybackCommands.fileContent(intent) ?: OfflineUrlStore.contentForUrl(this, nextUrl)?.takeIf { it.known }
+        val preview = content?.let { it.kind == OfflineContent.TRIAL } ?: intent.getBooleanExtra("preloadPreview", false)
         if (preview && !TrialPlaybackSetting.read(settings)) return
         val nextSongId = intent.getLongExtra("songId", -1L)
         // v1.5.2 串台修复：同一首下一曲会被预载两次（切歌瞬间 + 进入最后 60s 窗口），
@@ -1640,7 +1643,7 @@ class PlaybackService : MediaLibraryService() {
         // 不再出现"新歌标题 + 上一首封面"的过渡窗口
         pendingNextArtwork?.takeIf { it.isNotBlank() }?.let(::prepareNextArtwork)
             ?: discardPreparedArtwork()
-        player.addMediaItem(buildPreloadMediaItem(nextUrl, nextSongId, preview))
+        player.addMediaItem(buildPreloadMediaItem(nextUrl, nextSongId, preview, content))
         Log.d(
             "PlaybackService",
             "Queued next: $pendingNextTitle songId=$nextSongId count=" + player.mediaItemCount
@@ -1683,13 +1686,13 @@ class PlaybackService : MediaLibraryService() {
         canRestoreCurrentItem = room == null
         val startPlaying = intent.getBooleanExtra("startPlaying", true)
         val requestedPosition = intent.getLongExtra("startPositionMs", 0L)
-        val content = OfflineUrlStore.contentForUrl(this, url)
+        val content = PlaybackCommands.fileContent(intent) ?: OfflineUrlStore.contentForUrl(this, url)
         val position = if (controllerPlaylist != null) {
             val previous = controllerPlaylist.items[controllerPlaylist.index].localConfiguration?.offlineContent(this)
             positionForReplacementFile(songId, previous, content) { requestedPosition }
         } else requestedPosition
         if (!startPlaying) resetPlaybackRecovery()
-        persistPlaybackState(startPlaying, position.coerceAtLeast(0L), intent.getStringExtra("fileVariant") ?: content?.variant.orEmpty())
+        persistPlaybackState(startPlaying, position.coerceAtLeast(0L), content?.variant.orEmpty())
         playUrl(url, position, startPlaying, controllerPlaylist, content)
         persistServiceResumeIntent()
         if (!isServiceStarted) updateNotify()
@@ -2220,7 +2223,7 @@ class PlaybackService : MediaLibraryService() {
         clearPendingNext()
         val position = startPositionMs.coerceAtLeast(0L)
         if (controllerPlaylist == null) {
-            player.setMediaItem(buildCurrentMediaItem(url), position)
+            player.setMediaItem(buildCurrentMediaItem(url, content), position)
         } else {
             restoreControllerPlaylist(controllerPlaylist, url, position, content)
         }
@@ -2370,8 +2373,9 @@ class PlaybackService : MediaLibraryService() {
      * @see buildPreloadMediaItem
      * @see publishSessionMetadata
      */
-    private fun buildCurrentMediaItem(url: String): androidx.media3.common.MediaItem {
+    private fun buildCurrentMediaItem(url: String, content: OfflineContent?): androidx.media3.common.MediaItem {
         val builder = androidx.media3.common.MediaItem.Builder().setUri(url)
+        content?.takeIf { it.known }?.let(builder::setTag)
         // mediaId 与预载项同形（`song:123` / `song:qqmusic:456`），车机与 ROM 才能把
         // 「当前项」和「待播项」认成同一套身份。取不到身份时不设，绝不编一个假的。
         mediaSongId?.takeIf { it > 0L }?.let { id ->
@@ -2419,14 +2423,14 @@ class PlaybackService : MediaLibraryService() {
      * 让元数据跟 item 走，UI 与音频就永远同源；mediaId=song:<id> 则让
      * onMediaItemTransition 能回答「这次起播的到底是哪一首」（见 PreloadSlot）。
      */
-    private fun buildPreloadMediaItem(url: String, songId: Long, preview: Boolean): MediaItem {
+    private fun buildPreloadMediaItem(url: String, songId: Long, preview: Boolean, content: OfflineContent?): MediaItem {
         val builder = MediaItem.Builder()
             .setUri(url)
             // v2.1.5：mediaId 带音源（`song:123` / `song:qqmusic:456`）。
             // 这样 onMediaItemTransition 能**只凭 item 自己**回答「起播的是哪首歌」，
             // 不必信任 last-write-wins 的旁路变量 —— 跨源接续的串台就断在这里。
             .setMediaId(PreloadSlot.mediaIdFor(pendingNextSource, songId, url))
-        if (preview) builder.setTag(PreviewPreload)
+        builder.setTag(content ?: PreviewPreload.takeIf { preview })
         val title = pendingNextTitle
         val artist = pendingNextArtist
         val artwork = pendingNextArtwork

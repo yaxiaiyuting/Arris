@@ -46,7 +46,7 @@ internal val MediaItem.browseDetails: BrowseMediaDetails?
     get() = localConfiguration?.tag as? BrowseMediaDetails
 
 internal fun MediaItem.LocalConfiguration.offlineContent(context: Context): OfflineContent? =
-    (tag as? BrowseMediaDetails)?.content ?: OfflineUrlStore.contentForUrl(context, uri.toString())
+    (tag as? BrowseMediaDetails)?.content ?: (tag as? OfflineContent) ?: OfflineUrlStore.contentForUrl(context, uri.toString())
 
 internal fun MediaItem.LocalConfiguration.canReuseBrowseLink(context: Context, playPreviews: Boolean): Boolean {
     val details = tag as? BrowseMediaDetails

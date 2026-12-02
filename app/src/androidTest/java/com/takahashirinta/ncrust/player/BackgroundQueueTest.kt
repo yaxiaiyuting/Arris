@@ -1802,6 +1802,58 @@ class BackgroundQueueTest {
         }
     }
 
+    @Test
+    fun aPhoneSelectionKeepsTheEvidenceOfAnUnkeyedPreviewFile() =
+        verifyUnkeyedPhonePreview(gapless = false)
+
+    @Test
+    fun aGaplessPhoneTransitionKeepsTheEvidenceOfAnUnkeyedPreviewFile() =
+        verifyUnkeyedPhonePreview(gapless = true)
+
+    private fun verifyUnkeyedPhonePreview(gapless: Boolean) {
+        val active = prepareTracks(gapless).first()
+        val preview = active.copy(id = if (gapless) 962_036L else 962_037L)
+        assertTrue(OfflineAudioCache.removeSong(app, preview.id))
+        val content = OfflineContent(OfflineContent.TRIAL, 60, 75)
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = TrialPlaybackSetting.read(settings)
+        settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
+        launchQueue(if (gapless) listOf(active, preview) else listOf(active)).use {
+            awaitPlaying(active.id)
+            val provider = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by provider {
+                        override suspend fun resolveUrlOutcome(song: SongItem, level: String) =
+                            ResolveOutcome.ok(SongUrlResult("asset:///playback-regression-silence.wav?kind=phone-preview",
+                                level, cachedContent = content))
+                    })
+                }
+                setFixtureWifi(true)
+                if (gapless) {
+                    main { app.playback.queue.preloadCurrentSuccessor() }
+                    await("The phone playback has its prepared successor") {
+                        PlaybackService.instance?.player?.mediaItemCount == 2
+                    }
+                    finishCurrentTrack()
+                } else main { app.playback.queue.replaceAndPlay(listOf(preview), enterFm = false, startIndex = 0) }
+                awaitPlaying(preview.id)
+                main {
+                    assertEquals(content, PlaybackService.instance?.currentOfflineContent())
+                    assertTrue(app.playback.currentIsTrial.value)
+                    assertEquals(content.variant, PlaybackStateManager.serviceResumeState(app)?.resumeFileVariant)
+                }
+            } finally {
+                setFixtureWifi(false)
+                main {
+                    SourceRouter.register(provider)
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, previous).apply()
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
     private fun withFailedControllerPlaylist(
         pendingSuccessor: CompletableDeferred<Unit>? = null,
         resolveRecovery: suspend (String) -> SongUrlResult? = { null },

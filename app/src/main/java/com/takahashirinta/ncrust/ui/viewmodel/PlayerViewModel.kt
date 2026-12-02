@@ -109,6 +109,7 @@ import com.takahashirinta.ncrust.player.maySkipOnUrlFailure
 import com.takahashirinta.ncrust.player.resolveFailureAction
 import com.takahashirinta.ncrust.player.resolveFailureTextFor
 import com.takahashirinta.ncrust.player.PlaybackStateManager
+import com.takahashirinta.ncrust.player.PlaybackCommands
 import com.takahashirinta.ncrust.player.matchesPlaybackFileVariant
 import com.takahashirinta.ncrust.player.PlaybackQueueController
 import com.takahashirinta.ncrust.player.songParams
@@ -1872,8 +1873,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             currentSongName.value = title
             currentSongArtist.value = artist
             currentSongArtwork.value = artworkUrl
-            val variant = cachedResult.offlineContent().variant
-            val position = startPositionForFile(variant)
+            val content = cachedResult.offlineContent()
+            val position = startPositionForFile(content.variant)
             val intent = com.takahashirinta.ncrust.player.PlaybackCommands.intent(getApplication()).apply {
                 putExtra("playRevision", playGate.current)
                 roomGeneration?.let {
@@ -1886,7 +1887,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 putExtra("artwork", artworkUrl)
                 putExtra("songId", songId)
                 putExtra("startPositionMs", position)
-                putExtra("fileVariant", variant)
+                PlaybackCommands.putFileContent(this, content)
                 // v2.1.0 · C：音源身份随 Intent 一起交给 PlaybackService（车机/通知要用）
                 putExtra("sourceKey", ref.source)
                 putExtra("sourceId", sourceId)
@@ -1944,8 +1945,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     currentSongArtist.value = artist
                     currentSongArtwork.value = artworkUrl
 
-                    val variant = result.offlineContent().variant
-                    val position = startPositionForFile(variant)
+                    val content = result.offlineContent()
+                    val position = startPositionForFile(content.variant)
                     val intent = com.takahashirinta.ncrust.player.PlaybackCommands.intent(getApplication()).apply {
                         putExtra("playRevision", playGate.current)
                         roomGeneration?.let {
@@ -1958,7 +1959,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                         putExtra("artwork", artworkUrl)
                         putExtra("songId", songId)
                         putExtra("startPositionMs", position)
-                        putExtra("fileVariant", variant)
+                        PlaybackCommands.putFileContent(this, content)
                         putExtra("sourceKey", ref.source)
                         putExtra("sourceId", sourceId)
                         putExtra("mediaId", mediaId)
@@ -2510,6 +2511,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     putExtra("preloadRevision", queueRevision)
                     putExtra("preloadOwner", com.takahashirinta.ncrust.source.SourceIds.mediaId(owner.source, owner.id))
                     putExtra("preloadPreview", entitlement is PlaybackEntitlement.Trial)
+                    PlaybackCommands.putFileContent(this, result.offlineContent())
                     putExtra("url", result.url)
                     putExtra("title", title)
                     putExtra("artist", artist)
