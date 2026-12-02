@@ -2093,6 +2093,68 @@ class BackgroundQueueTest {
         verifyControllerRestart(ControllerRestart.PAUSED_OFFLINE)
 
     @Test
+    fun aNewAppPlayIntentCancelsAnOnlineControllerRestartLookup() {
+        val previous = prepareTracks(gapless = false).first()
+        val selected = 961_194L
+        val media = listOf(selected, selected + 1).map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        val scenario = launchQueue(listOf(previous))
+        var restoring = false
+        assertTrue(OfflineAudioCache.removeSong(app, selected))
+        try {
+            awaitPlaying(previous.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            withController { controller ->
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            if (restoring && song.id == selected) {
+                                started.complete(Unit)
+                                try {
+                                    awaitCancellation()
+                                } finally {
+                                    cancelled.complete(Unit)
+                                }
+                            }
+                            return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                        }
+                    })
+                    controller.setMediaItems(media)
+                    controller.prepare()
+                }
+                awaitPlaying(selected)
+                await("The controller has installed its full starting queue") { service.player.mediaItemCount == media.size }
+            }
+            removeTask(scenario)
+            main {
+                restoring = true
+                service.stopSelf()
+            }
+            await("The original service was released") { PlaybackService.instance == null }
+            val fresh = startServiceForSystemCallback(Service.START_STICKY)
+            setFixtureWifi(true)
+            await("The recreated service is waiting for the original track's link") { started.isCompleted }
+            main { app.playback.beginUserPlayIntent() }
+            await("A new selection cancels the old lookup before its deadline", timeoutMs = 4_000L) { cancelled.isCompleted }
+            await("The old lookup no longer qualifies for a sticky restart") {
+                !fresh.hasPlayableItem() &&
+                    fresh.onStartCommand(PlaybackCommands.intent(app), 0, 0) == Service.START_NOT_STICKY
+            }
+        } finally {
+            setFixtureWifi(false)
+            scenario.close()
+            ActivityScenario.launch(MainActivity::class.java).use {
+                it.onActivity {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun systemRestartReissuesTheControllerLookupAfterTheSelectedSourceChangesAccount() =
         verifyControllerRestart(ControllerRestart.CHANGED_ACCOUNT)
 

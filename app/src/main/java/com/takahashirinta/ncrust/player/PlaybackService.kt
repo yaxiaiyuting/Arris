@@ -1243,9 +1243,11 @@ class PlaybackService : MediaLibraryService() {
             val online = routes.snapshot().online
             val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
             if (queue.advanceAfterCurrent) {
-                if (resumeEndedControllerQueue(selected, earlier, upcoming, deadline, ::ownsRestart)) return true
+                if (resumeEndedControllerQueue(selected, earlier, upcoming, deadline, revision)) return true
             } else {
-                val selection = resolveControllerRestartSelection(selected, upcoming, deadline, ::ownsRestart)
+                val selection = resolveStandalonePlayback(revision) {
+                    resolveControllerRestartSelection(selected, upcoming, deadline, ::ownsRestart)
+                }
                 if (!ownsRestart()) return false
                 if (selection != null && selection.items.isNotEmpty()) {
                     val position = if (selection.startsAtBeginning) 0L else {
@@ -1267,8 +1269,9 @@ class PlaybackService : MediaLibraryService() {
 
     private suspend fun resumeEndedControllerQueue(
         successor: SongItem, earlier: ControllerQueueSegment, upcoming: ControllerQueueSegment, deadline: Long,
-        ownsRestart: () -> Boolean,
+        revision: Int,
     ): Boolean {
+        fun ownsRestart() = ownsServiceRestart(revision)
         var fill: ControllerQueueFill? = null
         fun ownsLookup() = fill?.let { pendingControllerFill === it && controllerOwnsQueue } ?: ownsRestart()
         val remaining = upcoming.takeIf { it.items.isNotEmpty() }?.let { segment ->
@@ -1278,15 +1281,19 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         try {
-            val first = lookupControllerQueue(savedControllerSegment(listOf(successor)), ownsRestart, deadline, parallel = true)
-                .items.map { it.value }
+            val first = resolveStandalonePlayback(revision) {
+                lookupControllerQueue(savedControllerSegment(listOf(successor)), ::ownsRestart, deadline, parallel = true)
+                    .items.map { it.value }
+            } ?: return false
             if (!ownsRestart()) return false
             if (first.isNotEmpty()) {
                 fill = buildControllerFill(earlier, upcoming, first, deadline, upcomingLookup = remaining)
                 startControllerRestart(first, 0L, fill)
                 return true
             }
-            val later = lookupUpcomingControllerItems(upcoming, ownsRestart, deadline, remaining)
+            val later = resolveStandalonePlayback(revision) {
+                lookupUpcomingControllerItems(upcoming, ::ownsRestart, deadline, remaining)
+            } ?: return false
             if (!ownsRestart() || later.isEmpty()) return false
             startControllerRestart(later, 0L, buildControllerFill(earlier, null, later, deadline))
             return true
@@ -1305,6 +1312,13 @@ class PlaybackService : MediaLibraryService() {
 
     private fun ownsServiceRestart(revision: Int): Boolean =
         playRequestGeneration.isCurrent(revision) && TogetherSession.memberPlayback.value.generation == null
+
+    private suspend fun <T> resolveStandalonePlayback(revision: Int, lookup: suspend () -> T): T? =
+        resolveUntilInvalidated({
+            combine(TogetherSession.memberPlayback, playRequestGeneration.changes) { member, playback ->
+                member.generation != null || playback != revision
+            }.first { it }
+        }, lookup)
 
     private suspend fun awaitAppRestartSource(track: TrackKey, revision: Int): Boolean {
         if (!ownsServiceRestart(revision)) return false
@@ -2240,11 +2254,9 @@ class PlaybackService : MediaLibraryService() {
         fun ownsSkip() = ownsServiceRestart(revision) && controllerOwnsQueue && !hasPlayableItem()
         val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
         playbackTransitionJob = scope.launch {
-            val resolved = resolveUntilInvalidated({
-                combine(TogetherSession.memberPlayback, playRequestGeneration.changes) { member, playback ->
-                    member.generation != null || playback != revision
-                }.first { it }
-            }) { lookupControllerQueue(upcoming, ::ownsSkip, deadline, parallel = true) }
+            val resolved = resolveStandalonePlayback(revision) {
+                lookupControllerQueue(upcoming, ::ownsSkip, deadline, parallel = true)
+            }
             if (resolved == null || !ownsSkip()) return@launch
             val ready = reusableControllerItems(playlist, replacement = null)
             val installed = ready.mapTo(ArrayList(ready.size + resolved.items.size)) { it.value }
