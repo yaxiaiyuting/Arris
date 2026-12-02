@@ -206,6 +206,7 @@ class PlaybackService : MediaLibraryService() {
     private var isServiceStarted = false
     private var restartJob: Job? = null
     private var canRestoreCurrentItem = true
+    private var controllerAdvanceSaved = false
     private data class PendingSelection(val revision: Int, val roomGeneration: Long?)
     private data class PendingCompletion(val revision: Int, val item: MediaItem)
     private var pendingSelection: PendingSelection? = null
@@ -1229,16 +1230,23 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun resumeControllerPlaylist(queue: PlaybackStateManager.ControllerResumeQueue, revision: Int): Boolean {
         fun ownsRestart() = ownsServiceRestart(revision)
         val routes = DefaultNetworkObserver(this)
-        val forward = queue.tracks.subList(queue.index, queue.tracks.size)
-        val earlier = savedControllerSegment(queue.tracks.subList(0, queue.index))
+        val startIndex = queue.index + if (queue.advanceAfterCurrent) 1 else 0
+        if (startIndex !in queue.tracks.indices) return false
+        val forward = queue.tracks.subList(startIndex, queue.tracks.size)
+        val earlier = savedControllerSegment(queue.tracks.subList(0, startIndex))
         val upcoming = savedControllerSegment(forward.subList(1, forward.size))
+        val afterEnd = if (queue.advanceAfterCurrent) savedControllerSegment(forward) else null
         while (ownsRestart()) {
             val online = routes.snapshot().online
             val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
-            val selection = resolveControllerRestartSelection(forward.first(), upcoming, deadline, ::ownsRestart)
+            val selection = if (afterEnd == null) resolveControllerRestartSelection(forward.first(), upcoming, deadline, ::ownsRestart)
+                else ControllerRestartSelection(
+                    lookupControllerQueue(afterEnd, ::ownsRestart, deadline, parallel = true).items.map { it.value },
+                    startsAtBeginning = true,
+                )
             if (!ownsRestart()) return false
             if (selection != null && selection.items.isNotEmpty()) {
-                val position = if (selection.skippedPreview) 0L else {
+                val position = if (selection.startsAtBeginning) 0L else {
                     val songId = forward.first().id
                     val updated = selection.items[0].localConfiguration?.offlineContent(this)
                     positionForReplacementFile(songId, queue.content, updated) {
@@ -1246,7 +1254,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                 }
                 acceptBrowseSelection(PlaylistOwner.CONTROLLER_QUEUE)
-                val remaining = upcoming.takeUnless { selection.skippedPreview }
+                val remaining = upcoming.takeUnless { selection.startsAtBeginning }
                 pendingControllerFill = buildControllerFill(earlier, remaining, selection.items, deadline)
                 player.setMediaItems(selection.items, 0, position)
                 player.playWhenReady = true
@@ -1284,7 +1292,7 @@ class PlaybackService : MediaLibraryService() {
         PlaybackStateManager.saveServiceResumeIntent(this, false)
     }
 
-    private data class ControllerRestartSelection(val items: List<MediaItem>, val skippedPreview: Boolean)
+    private data class ControllerRestartSelection(val items: List<MediaItem>, val startsAtBeginning: Boolean)
 
     private suspend fun resolveControllerRestartSelection(
         current: SongItem,
@@ -1413,7 +1421,8 @@ class PlaybackService : MediaLibraryService() {
     private fun persistServiceResumeIntent() {
         val track = playingTrackKey()
         val active = canRestoreCurrentItem && track != null && track.id == mediaSongId && hasActivePlaybackIntent()
-        PlaybackStateManager.saveServiceResumeIntent(this, active)
+        if (controllerAdvanceSaved || canRestoreCurrentItem && waitingForControllerSuccessor()) persistPlaybackState(active)
+        else PlaybackStateManager.saveServiceResumeIntent(this, active)
     }
 
     internal fun waitForPlaybackSelection(revision: Int, room: Long? = null, startPlaying: Boolean = true) {
@@ -1576,13 +1585,15 @@ class PlaybackService : MediaLibraryService() {
 
     private fun persistPlaybackState(playing: Boolean) {
         val songId = mediaSongId?.takeIf { it > 0L } ?: return
+        val queue = controllerQueueForResume()
+        controllerAdvanceSaved = queue?.advanceAfterCurrent == true
         PlaybackStateManager.saveState(
             this, songId, mediaTitle, mediaArtist, currentArtworkUrl.orEmpty(), playing,
             sourceKey = mediaSourceKey,
             sourceId = mediaSourceId,
             mediaId = mediaMediaId,
-            resumeService = playing && canRestoreCurrentItem,
-            controllerQueue = controllerQueueForResume(),
+            resumeService = canRestoreCurrentItem && (playing || controllerAdvanceSaved),
+            controllerQueue = queue,
         )
     }
 
@@ -1603,6 +1614,7 @@ class PlaybackService : MediaLibraryService() {
         return PlaybackStateManager.ControllerResumeQueue(
             history + songs, current,
             playlist.items[playlist.index].localConfiguration?.offlineContent(this),
+            advanceAfterCurrent = fill != null && waitingForControllerSuccessor(),
         )
     }
 
@@ -3362,10 +3374,14 @@ class PlaybackService : MediaLibraryService() {
             current.localConfiguration?.uri == completion.item.localConfiguration?.uri
     }
 
+    private fun waitingForControllerSuccessor(): Boolean {
+        val fill = pendingControllerFill ?: return false
+        return fill.upcoming != null && controllerOwnsQueue && player.playWhenReady &&
+            player.playbackState == Player.STATE_ENDED && player.currentMediaItemIndex < fill.upcomingInsertionIndex
+    }
+
     private fun hasPendingPlayback(): Boolean {
-        if (pendingControllerFill?.upcoming != null && controllerOwnsQueue &&
-            player.playWhenReady && player.playbackState == Player.STATE_ENDED
-        ) return true
+        if (waitingForControllerSuccessor()) return true
         val selection = pendingSelection
         if (selection != null && playRequestGeneration.isCurrent(selection.revision) &&
             (selection.roomGeneration == null ||

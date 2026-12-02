@@ -119,6 +119,7 @@ object PlaybackStateManager {
         @SerializedName("tracks") val tracks: List<SongItem>,
         @SerializedName("index") val index: Int,
         @SerializedName("content") val content: OfflineContent?,
+        @SerializedName("advance_after_current") val advanceAfterCurrent: Boolean = false,
     )
 
     internal fun controllerQueueForResume(context: Context, track: TrackKey): ControllerResumeQueue? = runCatching {
