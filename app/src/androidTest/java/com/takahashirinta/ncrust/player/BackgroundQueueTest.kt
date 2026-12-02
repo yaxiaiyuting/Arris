@@ -852,6 +852,48 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aSlowAppendLookupDoesNotDiscardReadyControllerItems() {
+        val active = prepareTracks(gapless = false).first()
+        val trackIds = (961_110L..961_113L).toList()
+        val items = trackIds.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val controllerFuture = onMain {
+                val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                MediaController.Builder(app, token).buildAsync()
+            }
+            try {
+                val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            if (song.id == trackIds.last()) awaitCancellation()
+                            return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                        }
+                    })
+                    controller.setMediaItems(items.take(2))
+                    controller.prepare()
+                }
+                awaitPlaying(trackIds.first())
+                main { controller.addMediaItems(items.drop(2)) }
+                await("The playable append survives the slow sibling", timeoutMs = 20_000L) {
+                    service.player.mediaItemCount == 3 && service.player.getMediaItemAt(2).mediaId == "song:${trackIds[2]}"
+                }
+                main { controller.seekTo(2, 0L) }
+                awaitPlaying(trackIds[2])
+            } finally {
+                main {
+                    MediaController.releaseFuture(controllerFuture)
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun returningToAnEarlierControllerItemRestoresItsCatalogMetadata() {
         val active = prepareTracks(gapless = false).first()
         val ids = listOf(961_048L, 961_049L)

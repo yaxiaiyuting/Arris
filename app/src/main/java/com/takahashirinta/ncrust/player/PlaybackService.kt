@@ -1517,7 +1517,6 @@ class PlaybackService : MediaLibraryService() {
                 mediaItems,
                 ownsRequest = { selection == browseSelectionRevision && playRequestGeneration.isCurrent(playback) },
                 preferredIndex = startIndex,
-                lookupBudgetMs = BROWSE_LOOKUP_BUDGET_MS,
             ) { resolved ->
                 if (mediaItems.isNotEmpty() && resolved.isEmpty()) return@resolveBrowseRequest null
                 val index = if (startIndex == C.INDEX_UNSET || mediaItems.isEmpty()) startIndex else {
@@ -1561,14 +1560,12 @@ class PlaybackService : MediaLibraryService() {
         mediaItems: List<MediaItem>,
         ownsRequest: () -> Boolean,
         preferredIndex: Int = C.INDEX_UNSET,
-        lookupBudgetMs: Long? = null,
         reply: (List<IndexedValue<MediaItem>>) -> T?,
     ): ListenableFuture<T> {
         val future = SettableFuture.create<T>()
         fun isCurrent() = !future.isCancelled && ownsRequest()
         val request = scope.launch {
-            val resolved = resolveBrowseBatch(mediaItems, ::isCurrent,
-                preferredIndex = preferredIndex, lookupBudgetMs = lookupBudgetMs).items
+            val resolved = resolveBrowseBatch(mediaItems, ::isCurrent, preferredIndex = preferredIndex).items
             val result = if (isCurrent()) reply(resolved) else null
             if (result == null) future.setException(UnsupportedOperationException("No playable media at the requested index"))
             else future.set(result)
@@ -1646,7 +1643,7 @@ class PlaybackService : MediaLibraryService() {
         ownsRequest: () -> Boolean,
         references: List<SongItem>? = null,
         preferredIndex: Int = C.INDEX_UNSET,
-        lookupBudgetMs: Long? = null,
+        lookupBudgetMs: Long = BROWSE_LOOKUP_BUDGET_MS,
     ): BrowseBatch {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
         val resolved = arrayOfNulls<BrowseResolution>(mediaItems.size)
@@ -1666,7 +1663,7 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         // Keep links resolved before the lookup budget expires, in the original playlist order.
-        if (lookupBudgetMs == null) lookup() else withTimeoutOrNull(lookupBudgetMs) { lookup() }
+        withTimeoutOrNull(lookupBudgetMs) { lookup() }
         currentCoroutineContext().ensureActive()
         if (!ownsRequest()) return BrowseBatch(emptyList(), emptySet())
         val playPreviews = TrialPlaybackSetting.read(settings)
