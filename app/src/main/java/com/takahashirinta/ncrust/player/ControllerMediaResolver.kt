@@ -164,17 +164,21 @@ internal class ControllerMediaResolver(
             ?: withContext(Dispatchers.IO) { recoverPayload(context, source, songId) }
             ?: songRefOf(source, songId)
         val level = quality()
-        if (reference == null && !NetworkAvailability.isOnline(context)) {
+        val online = NetworkAvailability.isOnline(context)
+        if (reference == null && !online) {
             recallLocalPlayback(songId, level)?.let { return BrowseResolution(TrackKey.ofSong(ref), it) }
         }
         if (source.playbackAccountRevision() != account) return null
-        val link = (if (reference == null) SourceRouter.resolveUrl(ref, level) else resolveSavedBrowseSong(ref, source, level))
-            ?: return null
+        val link = if (reference == null && !online) SourceRouter.resolveUrl(ref, level)
+            else resolveWithCacheFallback(ref, source, level, online)
+        if (link == null) return null
         return BrowseResolution(TrackKey.ofSong(ref), link)
     }
 
-    private suspend fun resolveSavedBrowseSong(song: SongItem, source: MusicSource, level: String): SongUrlResult? = resolveOfflineFirst(
-        online = NetworkAvailability.isOnline(context),
+    private suspend fun resolveWithCacheFallback(
+        song: SongItem, source: MusicSource, level: String, online: Boolean,
+    ): SongUrlResult? = resolveOfflineFirst(
+        online = online,
         source = source,
         offline = { recallLocalPlayback(song.id, level) },
         network = {

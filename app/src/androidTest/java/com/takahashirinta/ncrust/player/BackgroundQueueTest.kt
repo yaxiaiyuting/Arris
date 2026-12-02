@@ -983,9 +983,14 @@ class BackgroundQueueTest {
     }
 
     @Test
-    fun aControllerCanSelectAnOfflineTrackWithoutLookingUpItsProvider() {
+    fun aControllerCanSelectAnOfflineTrackWithoutLookingUpItsProvider() = verifyControllerCachedSelection(online = false)
+
+    @Test
+    fun aControllerUsesItsCachedFileWhenAnOnlineLookupFails() = verifyControllerCachedSelection(online = true)
+
+    private fun verifyControllerCachedSelection(online: Boolean) {
         val active = prepareTracks(gapless = false).first()
-        val selected = 961_155L
+        val selected = if (online) 961_163L else 961_155L
         cacheSilence(selected)
         val requested = LinkedBlockingQueue<Long>()
         launchQueue(listOf(active)).use {
@@ -993,6 +998,7 @@ class BackgroundQueueTest {
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
                 withController { controller ->
+                    if (online) setFixtureWifi(true)
                     main {
                         SourceRouter.register(object : MusicSourceProvider by original {
                             override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
@@ -1009,9 +1015,10 @@ class BackgroundQueueTest {
                         assertTrue(service.player.currentPosition >= 6_000L)
                         assertEquals(OfflineContent.FULL, service.currentOfflineContent()?.kind)
                     }
-                    assertTrue("An offline selection with cached bytes must not ask the provider", requested.isEmpty())
+                    assertEquals(if (online) listOf(selected) else emptyList(), requested.toList())
                 }
             } finally {
+                if (online) setFixtureWifi(false)
                 main {
                     SourceRouter.register(original)
                     app.playback.stopService()
