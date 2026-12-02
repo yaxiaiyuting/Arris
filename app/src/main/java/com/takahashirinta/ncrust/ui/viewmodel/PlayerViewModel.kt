@@ -2012,6 +2012,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             online = NetworkAvailability.isOnline(app),
             source = TrackKey.of(ref.source, ref.id).source,
             offline = { OfflineUrlStore.recallPlaybackResult(app, songId, level, preferNonPreview = !trialPlaybackEnabled()) },
+            preferredFile = { trialPlaybackEnabled() || it.offlineContent().kind != OfflineContent.TRIAL },
             network = {
                 val outcome = SourceRouter.resolveUrlOutcome(ref, level)
                 currentCoroutineContext().ensureActive()

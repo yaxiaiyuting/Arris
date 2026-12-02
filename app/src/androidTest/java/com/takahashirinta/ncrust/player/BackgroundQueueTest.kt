@@ -1216,24 +1216,55 @@ class BackgroundQueueTest {
 
     @Test
     fun aControllerSelectsTheCachedFullFileWhenThePreferredQualityIsAHiddenPreview() =
-        verifyOfflineFullInsteadOfPreview(controllerSelection = true)
+        verifyCachedFullInsteadOfPreview(controllerSelection = true, online = false)
 
     @Test
     fun thePhoneSelectsTheCachedFullFileWhenThePreferredQualityIsAHiddenPreview() =
-        verifyOfflineFullInsteadOfPreview(controllerSelection = false)
+        verifyCachedFullInsteadOfPreview(controllerSelection = false, online = false)
 
-    private fun verifyOfflineFullInsteadOfPreview(controllerSelection: Boolean) {
+    @Test
+    fun aControllerUsesTheCachedFullFileWhenOnlineReturnsADisabledPreview() =
+        verifyCachedFullInsteadOfPreview(controllerSelection = true, online = true)
+
+    @Test
+    fun thePhoneUsesTheCachedFullFileWhenOnlineReturnsADisabledPreview() =
+        verifyCachedFullInsteadOfPreview(controllerSelection = false, online = true)
+
+    private fun verifyCachedFullInsteadOfPreview(controllerSelection: Boolean, online: Boolean) {
         val active = prepareTracks(gapless = false).first()
-        val selected = active.copy(id = if (controllerSelection) 962_034L else 962_035L)
-        cacheSilence(selected.id, OfflineContent(OfflineContent.TRIAL, 60, 75), level = "lossless")
+        val baseId = if (online) 962_038L else 962_034L
+        val selected = active.copy(id = if (controllerSelection) baseId else baseId + 1)
+        val preview = OfflineContent(OfflineContent.TRIAL, 60, 75)
+        cacheSilence(selected.id, preview, level = "lossless")
         cacheSilence(selected.id, level = "standard")
         val settings = app.getSharedPreferences(QualityLadder.PREFS, 0)
         val previews = TrialPlaybackSetting.read(settings)
-        val mobileQuality = settings.getInt(QualityLadder.KEY_MOBILE, -1).takeIf { settings.contains(QualityLadder.KEY_MOBILE) }
+        val qualityKey = if (online) QualityLadder.KEY_WIFI else QualityLadder.KEY_MOBILE
+        val quality = settings.getInt(qualityKey, -1).takeIf { settings.contains(qualityKey) }
         settings.edit().putBoolean(TrialPlaybackSetting.KEY, false)
-            .putInt(QualityLadder.KEY_MOBILE, QualityLadder.LEVELS.indexOf("lossless")).apply()
+            .putInt(qualityKey, QualityLadder.LEVELS.indexOf("lossless")).apply()
+        val provider = if (online) onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) } else null
+        val requested = CompletableDeferred<Unit>()
         try {
-            launchQueue(listOf(if (controllerSelection) active else selected)).use {
+            launchQueue(listOf(if (controllerSelection || online) active else selected)).use {
+                if (provider != null) {
+                    awaitPlaying(active.id)
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by provider {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                                if (song.id != selected.id) return null
+                                requested.complete(Unit)
+                                return SongUrlResult("asset:///playback-regression-silence.wav?kind=remote-clip",
+                                    level, cachedContent = preview)
+                            }
+
+                            override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome =
+                                resolveUrl(song, level)?.let(ResolveOutcome::ok)
+                                    ?: ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, MusicSource.NETEASE)
+                        })
+                    }
+                    setFixtureWifi(true)
+                }
                 if (controllerSelection) {
                     awaitPlaying(active.id)
                     withController { controller ->
@@ -1243,8 +1274,12 @@ class BackgroundQueueTest {
                         }
                         awaitPlaying(selected.id)
                     }
-                } else awaitPlaying(selected.id)
+                } else {
+                    if (online) main { app.playback.queue.replaceAndPlay(listOf(selected), enterFm = false, startIndex = 0) }
+                    awaitPlaying(selected.id)
+                }
                 main {
+                    assertEquals(online, requested.isCompleted)
                     val service = requireNotNull(PlaybackService.instance)
                     assertEquals(OfflineContent.FULL, service.currentOfflineContent()?.kind)
                     val file = service.player.currentMediaItem?.localConfiguration?.uri.toString()
@@ -1252,11 +1287,12 @@ class BackgroundQueueTest {
                 }
             }
         } finally {
+            if (online) setFixtureWifi(false)
             main {
                 val edit = settings.edit().putBoolean(TrialPlaybackSetting.KEY, previews)
-                if (mobileQuality == null) edit.remove(QualityLadder.KEY_MOBILE)
-                else edit.putInt(QualityLadder.KEY_MOBILE, mobileQuality)
+                if (quality == null) edit.remove(qualityKey) else edit.putInt(qualityKey, quality)
                 edit.apply()
+                provider?.let(SourceRouter::register)
                 app.playback.stopService()
             }
         }

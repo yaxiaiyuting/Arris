@@ -194,6 +194,7 @@ internal class ControllerMediaResolver(
         online = online,
         source = source,
         offline = { recallLocalPlayback(song.id, level) },
+        preferredFile = { allowPreviews() || it.offlineContent().kind != OfflineContent.TRIAL },
         network = {
             SourceRouter.resolveUrl(song, level)?.let(ResolveOutcome::ok)
                 ?: ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, source)
