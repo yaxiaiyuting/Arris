@@ -1213,11 +1213,11 @@ class PlaybackService : MediaLibraryService() {
         val requestedItems = tracks.map(::songItem)
         while (ownsRestart()) {
             val online = routes.snapshot().online
-            val batch = resolveBrowseBatch(requestedItems, ::ownsRestart, tracks, lookupBudgetMs = 15_000L)
-            val resolved = batch.items.map { IndexedValue(order[it.index], it.value) }
+            val batch = resolveControllerRestartBatch(requestedItems, tracks, ::ownsRestart)
+            val resolved = batch?.items.orEmpty().map { IndexedValue(order[it.index], it.value) }
                 .sortedBy { it.index }
             if (!ownsRestart()) return false
-            val index = if (0 in batch.blockedPreviews) resolved.indexOfFirst { it.index > queue.index }
+            val index = if (batch?.blockedPreviews?.contains(0) == true) resolved.indexOfFirst { it.index > queue.index }
                 else resolved.indexOfFirst { it.index == queue.index }
             if (index >= 0) {
                 val selected = resolved[index]
@@ -1239,6 +1239,23 @@ class PlaybackService : MediaLibraryService() {
             PlaybackStateManager.saveServiceResumeIntent(this, false)
         }
         return false
+    }
+
+    private suspend fun resolveControllerRestartBatch(
+        mediaItems: List<MediaItem>,
+        tracks: List<SongItem>,
+        ownsRestart: () -> Boolean,
+    ): BrowseBatch? {
+        val source = tracks.first().musicSource
+        val deadline = SystemClock.elapsedRealtime() + 15_000L
+        while (ownsRestart()) {
+            val budget = deadline - SystemClock.elapsedRealtime()
+            if (budget <= 0L) break
+            val account = source.playbackAccountRevision()
+            val batch = resolveBrowseBatch(mediaItems, ownsRestart, tracks, lookupBudgetMs = budget)
+            if (account == source.playbackAccountRevision()) return batch
+        }
+        return null
     }
 
     private fun cancelServiceRestart() {

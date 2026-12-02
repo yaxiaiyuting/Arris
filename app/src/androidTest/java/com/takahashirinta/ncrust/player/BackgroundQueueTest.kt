@@ -1210,9 +1210,13 @@ class BackgroundQueueTest {
     fun mediaControllerPauseCancelsAnOfflinePlaylistRestart() =
         verifyControllerRestart(ControllerRestart.PAUSED_OFFLINE)
 
+    @Test
+    fun systemRestartReissuesTheControllerLookupAfterTheSelectedSourceChangesAccount() =
+        verifyControllerRestart(ControllerRestart.CHANGED_ACCOUNT)
+
     private enum class ControllerRestart(val firstId: Long) {
         FRESH(961_050L), CACHED(961_054L), SLOW_HISTORY(961_058L), SKIP_PREVIEW(961_062L), MISSING_CURRENT(961_066L),
-        RECREATED_OFFLINE(961_074L), PAUSED_OFFLINE(961_078L),
+        RECREATED_OFFLINE(961_074L), PAUSED_OFFLINE(961_078L), CHANGED_ACCOUNT(961_086L),
     }
 
     private fun verifyControllerRestart(mode: ControllerRestart) {
@@ -1228,6 +1232,7 @@ class BackgroundQueueTest {
         }
         if (fromCache) tracks.forEach(::cacheSilence) else assertTrue(OfflineAudioCache.removeSong(app, selected))
         val requestedAfterRestart = mutableListOf<Long>()
+        val releaseOldAccount = CompletableDeferred<Unit>()
         var restarted = false
         val silent = "asset:///playback-regression-silence.wav"
         val scenario = launchQueue(listOf(active))
@@ -1245,12 +1250,19 @@ class BackgroundQueueTest {
                     settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
                     SourceRouter.register(object : MusicSourceProvider by original {
                         override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                            val oldAccount = restarted && mode == ControllerRestart.CHANGED_ACCOUNT &&
+                                song.id == selected && requestedAfterRestart.isEmpty()
                             if (restarted) {
                                 requestedAfterRestart.add(song.id)
                                 if (mode == ControllerRestart.SLOW_HISTORY && song.id == tracks.first()) awaitCancellation()
                                 if (mode == ControllerRestart.MISSING_CURRENT && song.id == selected) return null
                             }
-                            val url = if (restarted) "$silent?run=restart" else silent
+                            if (oldAccount) releaseOldAccount.await()
+                            val url = when {
+                                oldAccount -> "$silent?run=stale"
+                                restarted -> "$silent?run=restart"
+                                else -> silent
+                            }
                             val preview = restarted && mode == ControllerRestart.SKIP_PREVIEW && song.id == selected
                             return SongUrlResult(url, level, playbackItem = PlaybackItem(
                                 url = url, code = 200, freeTrialInfo = FreeTrialInfo(0, 15).takeIf { preview },
@@ -1293,6 +1305,13 @@ class BackgroundQueueTest {
                 if (mode == ControllerRestart.PAUSED_OFFLINE) pauseControllerRestart(fresh)
                 setFixtureWifi(true)
             }
+            if (mode == ControllerRestart.CHANGED_ACCOUNT) {
+                await("The first lookup is waiting on the old account") { requestedAfterRestart == listOf(selected) }
+                main {
+                    CookieManager.advanceGeneration(app)
+                    releaseOldAccount.complete(Unit)
+                }
+            }
             if (mode == ControllerRestart.PAUSED_OFFLINE) {
                 main {
                     assertEquals(Service.START_NOT_STICKY, fresh.onStartCommand(null, 0, 0))
@@ -1303,7 +1322,11 @@ class BackgroundQueueTest {
                 }
                 return
             }
-            val expectedRequests = if (fromCache) emptyList() else tracks.drop(1) + tracks.first()
+            val expectedRequests = when (mode) {
+                ControllerRestart.CACHED -> emptyList()
+                ControllerRestart.CHANGED_ACCOUNT -> listOf(selected) + tracks.drop(1) + tracks.first()
+                else -> tracks.drop(1) + tracks.first()
+            }
             if (mode == ControllerRestart.MISSING_CURRENT) {
                 await("The unavailable selection and its siblings were resolved") { requestedAfterRestart == expectedRequests }
                 main {
@@ -1327,6 +1350,9 @@ class BackgroundQueueTest {
                 assertEquals(restoredTracks.indexOf(resumedId), fresh.player.currentMediaItemIndex)
                 if (skippedPreview) assertTrue(fresh.player.currentPosition < 3_000L)
                 else assertTrue(fresh.player.currentPosition >= 8_000L)
+                if (mode == ControllerRestart.CHANGED_ACCOUNT) {
+                    assertEquals("$silent?run=restart", fresh.player.currentMediaItem?.localConfiguration?.uri?.toString())
+                }
                 assertEquals("Restart lookups should have the expected order or use the cache", expectedRequests, requestedAfterRestart)
                 fresh.onStartCommand(PlaybackCommands.intent(app).putExtra("action", "pause"), 0, 0)
                 fresh.stopSelf()
