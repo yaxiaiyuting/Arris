@@ -90,10 +90,8 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.google.common.util.concurrent.SettableFuture
 import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.library.LibraryManager
-import com.takahashirinta.ncrust.network.BoundedParallel
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.DefaultNetworkObserver
-import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
@@ -107,7 +105,6 @@ import com.takahashirinta.ncrust.source.isResolvable
 import com.takahashirinta.ncrust.source.musicSource
 import com.takahashirinta.ncrust.source.playbackAccountRevision
 import com.takahashirinta.ncrust.source.playbackAccountRevisions
-import com.takahashirinta.ncrust.source.recoverPayload
 import com.takahashirinta.ncrust.source.songRefOf
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.stringsForCode
@@ -154,6 +151,9 @@ class PlaybackService : MediaLibraryService() {
     private var mediaSession: MediaLibrarySession? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val settings by lazy { getSharedPreferences("ncrust_settings", MODE_PRIVATE) }
+    private val controllerMediaResolver by lazy {
+        ControllerMediaResolver(applicationContext, ::currentQualityLevel) { TrialPlaybackSetting.read(settings) }
+    }
     private var sessionMetadataFollowsLyrics = true
     private val sessionSettingsListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         if (key == SESSION_LYRIC_PREF || key == null) {
@@ -162,7 +162,7 @@ class PlaybackService : MediaLibraryService() {
         }
         if ((key == TrialPlaybackSetting.KEY || key == null) && !TrialPlaybackSetting.read(prefs)) {
             if (controllerOwnsQueue) {
-                removeControllerItems { it.localConfiguration?.offlineContent()?.kind == OfflineContent.TRIAL }
+                removeControllerItems { it.localConfiguration?.offlineContent(this)?.kind == OfflineContent.TRIAL }
             } else if (removeQueuedItems { it.localConfiguration?.tag === PreviewPreload }) {
                 clearPendingNext()
             }
@@ -268,7 +268,6 @@ class PlaybackService : MediaLibraryService() {
 
     companion object {
         private const val SESSION_LYRIC_PREF = "session_metadata_lyrics"
-        private const val BROWSE_LOOKUP_BUDGET_MS = 15_000L
         internal var callbackOwner: Any? = null
         // 车机浏览树节点 id。
         const val ROOT_ID = "ncrust_root"
@@ -1242,7 +1241,7 @@ class PlaybackService : MediaLibraryService() {
             if (selection != null && selection.items.isNotEmpty()) {
                 val position = if (selection.skippedPreview) 0L else {
                     val songId = forward.first().id
-                    val updated = selection.items[0].localConfiguration?.offlineContent()
+                    val updated = selection.items[0].localConfiguration?.offlineContent(this)
                     positionForReplacementFile(songId, queue.content, updated) {
                         PlaybackStateManager.getSongPosition(this, songId)
                     }
@@ -1317,7 +1316,7 @@ class PlaybackService : MediaLibraryService() {
     ): BrowseBatch {
         val budget = deadline - SystemClock.elapsedRealtime()
         if (segment.items.isEmpty() || budget <= 0L) return BrowseBatch(emptyList(), emptySet())
-        return resolveBrowseBatch(segment.items, ownsRequest, references = segment.references,
+        return controllerMediaResolver.resolve(segment.items, ownsRequest, references = segment.references,
             preferredIndex = preferredIndex, lookupBudgetMs = budget, parallel = parallel)
     }
 
@@ -1589,7 +1588,7 @@ class PlaybackService : MediaLibraryService() {
         val history = fill?.earlier?.savedTracks().orEmpty()
         return PlaybackStateManager.ControllerResumeQueue(
             history + referenced.map { it.value } + fill?.upcoming?.savedTracks().orEmpty(), history.size + index,
-            playlist.items[playlist.index].localConfiguration?.offlineContent(),
+            playlist.items[playlist.index].localConfiguration?.offlineContent(this),
         )
     }
 
@@ -1648,7 +1647,7 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<MutableList<MediaItem>> {
             cancelControllerFill()
             return resolveBrowseRequest(browseSelectionRevision.value, playRequestGeneration.current, lookup = { owns ->
-                resolveBrowseBatch(mediaItems, owns).items
+                controllerMediaResolver.resolve(mediaItems, owns).items
             }) { resolved ->
                 if (resolved.isNotEmpty() && playlistOwner == PlaylistOwner.CONTROLLER_SELECTION && player.currentMediaItem != null) {
                     discardPreload()
@@ -1721,7 +1720,7 @@ class PlaybackService : MediaLibraryService() {
         val requested = startIndex.coerceAtLeast(0)
         if (requested !in mediaItems.indices) return ControllerBrowseSelection(emptyList(), startIndex, startPositionMs)
         if (mediaItems[requested].localConfiguration != null) {
-            val resolved = resolveBrowseBatch(mediaItems, ownsRequest, preferredIndex = requested).items
+            val resolved = controllerMediaResolver.resolve(mediaItems, ownsRequest, preferredIndex = requested).items
             val index = resolved.indexOfFirst { it.index >= requested }
             if (index < 0) return ControllerBrowseSelection(emptyList(), startIndex, startPositionMs)
             val position = if (startIndex == C.INDEX_UNSET || resolved[index].index == startIndex) startPositionMs else C.TIME_UNSET
@@ -1826,126 +1825,10 @@ class PlaybackService : MediaLibraryService() {
         return songs.mediaBrowsePage(page, pageSize).map(::songItem)
     }
 
-    private data class BrowseResolution(val track: TrackKey, val link: SongUrlResult)
-    private data class BrowseBatch(val items: List<IndexedValue<MediaItem>>, val blockedPreviews: Set<Int>)
-    private data class BrowseMediaDetails(
-        val track: TrackKey,
-        val content: OfflineContent?,
-        val account: Long,
-        val catalogMetadata: MediaMetadata,
-    )
-
-    private val MediaItem.browseDetails: BrowseMediaDetails?
-        get() = localConfiguration?.tag as? BrowseMediaDetails
-
     internal suspend fun resolveBrowseMediaItems(
         mediaItems: List<MediaItem>,
         ownsRequest: () -> Boolean = { true },
-    ): List<IndexedValue<MediaItem>> = resolveBrowseBatch(mediaItems, ownsRequest).items
-
-    private suspend fun resolveBrowseBatch(
-        mediaItems: List<MediaItem>,
-        ownsRequest: () -> Boolean,
-        references: List<SongItem>? = null,
-        preferredIndex: Int = C.INDEX_UNSET,
-        lookupBudgetMs: Long = BROWSE_LOOKUP_BUDGET_MS,
-        parallel: Boolean = false,
-    ): BrowseBatch {
-        val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
-        val resolved = arrayOfNulls<BrowseResolution>(mediaItems.size)
-        val order: Iterable<Int> = if (preferredIndex in 1 until mediaItems.size) {
-            (preferredIndex until mediaItems.size) + (preferredIndex - 1 downTo 0)
-        } else mediaItems.indices
-        suspend fun lookup(index: Int) {
-            if (!ownsRequest()) return
-            resolved[index] = try {
-                resolveBrowseItem(mediaItems[index], accounts, references?.getOrNull(index))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }
-        // Keep links resolved before the lookup budget expires, in the original playlist order.
-        withTimeoutOrNull(lookupBudgetMs) {
-            if (parallel && mediaItems.size > 1) {
-                BoundedParallel.runAll(order.map { index -> suspend { lookup(index) } })
-            } else {
-                for (index in order) lookup(index)
-            }
-        }
-        currentCoroutineContext().ensureActive()
-        if (!ownsRequest()) return BrowseBatch(emptyList(), emptySet())
-        val playPreviews = TrialPlaybackSetting.read(settings)
-        val blockedPreviews = mutableSetOf<Int>()
-        // A later item can suspend long enough for a login change. Publish as a batch.
-        val playable = mediaItems.mapIndexedNotNull { index, item ->
-            item.localConfiguration?.let { configured ->
-                if (!canReuseBrowseLink(configured, playPreviews)) return@mapIndexedNotNull null
-                return@mapIndexedNotNull IndexedValue(index, item)
-            }
-            val resolution = resolved[index] ?: return@mapIndexedNotNull null
-            val source = resolution.track.source
-            val account = accounts.getValue(source)
-            if (source.playbackAccountRevision() != account) {
-                return@mapIndexedNotNull null
-            }
-            val content = resolution.link.offlineContent()
-            if (!playPreviews && content.kind == OfflineContent.TRIAL) {
-                blockedPreviews.add(index)
-                return@mapIndexedNotNull null
-            }
-            runCatching { applyBrowseResolution(item, resolution, content, account) }.getOrNull()?.let {
-                IndexedValue(index, it)
-            }
-        }
-        return BrowseBatch(playable, blockedPreviews)
-    }
-
-    /** 车机点播：把 song:<id> 解析成当前音质档的可播放 URL。 */
-    private suspend fun resolveBrowseItem(
-        item: MediaItem,
-        accounts: Map<MusicSource, Long>,
-        reference: SongItem?,
-    ): BrowseResolution? {
-        if (item.localConfiguration != null) return null
-        val (source, songId) = SourceIds.parseMediaId(item.mediaId) ?: return null
-        val account = accounts.getValue(source)
-        if (source.playbackAccountRevision() != account) return null
-        // 浏览项只有身份，补全 QQ 取链需要的 songmid 和 media_mid。
-        val ref = reference?.takeIf { TrackKey.ofSong(it) == TrackKey(source, songId) && it.isResolvable }
-            ?: withContext(Dispatchers.IO) { recoverPayload(applicationContext, source, songId) }
-            ?: songRefOf(source, songId)
-        if (source.playbackAccountRevision() != account) return null
-        val level = currentQualityLevel()
-        val link = (if (reference == null) SourceRouter.resolveUrl(ref, level) else resolveSavedBrowseSong(ref, source, level))
-            ?: return null
-        return BrowseResolution(TrackKey.ofSong(ref), link)
-    }
-
-    private suspend fun resolveSavedBrowseSong(song: SongItem, source: MusicSource, level: String): SongUrlResult? = resolveOfflineFirst(
-        online = NetworkAvailability.isOnline(this),
-        source = source,
-        offline = { withContext(Dispatchers.IO) { OfflineUrlStore.recallPlaybackResult(this@PlaybackService, song.id, level) } },
-        network = {
-            SourceRouter.resolveUrl(song, level)?.let(ResolveOutcome::ok)
-                ?: ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, source)
-        },
-    ).result
-
-    private fun applyBrowseResolution(
-        item: MediaItem,
-        resolution: BrowseResolution,
-        content: OfflineContent,
-        account: Long,
-    ): MediaItem {
-        val result = OfflineUrlStore.rememberResult(this, resolution.link)
-        // The source payload and file evidence follow the actual item, including unkeyed URLs.
-        return item.buildUpon()
-            .setUri(result.url)
-            .setTag(BrowseMediaDetails(resolution.track, content.takeIf { it.known }, account, item.mediaMetadata))
-            .build()
-    }
+    ): List<IndexedValue<MediaItem>> = controllerMediaResolver.resolve(mediaItems, ownsRequest).items
 
     private fun currentQualityLevel(): String {
         val prefs = getSharedPreferences("ncrust_settings", 0)
@@ -2031,16 +1914,7 @@ class PlaybackService : MediaLibraryService() {
         return true
     }
 
-    private fun MediaItem.LocalConfiguration.offlineContent(): OfflineContent? =
-        (tag as? BrowseMediaDetails)?.content ?: OfflineUrlStore.contentForUrl(this@PlaybackService, uri.toString())
-
-    private fun canReuseBrowseLink(configured: MediaItem.LocalConfiguration, playPreviews: Boolean): Boolean {
-        val details = configured.tag as? BrowseMediaDetails
-        if (details != null && details.account != details.track.source.playbackAccountRevision()) return false
-        return playPreviews || configured.offlineContent()?.kind != OfflineContent.TRIAL
-    }
-
-    fun currentOfflineContent(): OfflineContent? = player.currentMediaItem?.localConfiguration?.offlineContent()
+    fun currentOfflineContent(): OfflineContent? = player.currentMediaItem?.localConfiguration?.offlineContent(this)
 
     /** An empty timeline can only recover an item that was explicitly detached by an error. */
     private fun recoveryTrack(): TrackKey? {
@@ -2228,7 +2102,7 @@ class PlaybackService : MediaLibraryService() {
         val playPreviews = TrialPlaybackSetting.read(settings)
         return playlist.items.mapIndexedNotNull { index, item ->
             val playable = if (index == playlist.index) replacement else item.takeIf {
-                it.localConfiguration?.let { config -> canReuseBrowseLink(config, playPreviews) } == true
+                it.localConfiguration?.let { config -> config.canReuseBrowseLink(this, playPreviews) } == true
             }
             playable?.let { IndexedValue(index, it) }
         }

@@ -1,0 +1,164 @@
+/* Copyright (c) 2026 yaxiaiyuting. Arris fork modification, GPL-3.0. */
+package com.takahashirinta.ncrust.player
+
+import android.content.Context
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import com.takahashirinta.ncrust.cache.OfflineContent
+import com.takahashirinta.ncrust.cache.OfflineUrlStore
+import com.takahashirinta.ncrust.cache.offlineContent
+import com.takahashirinta.ncrust.network.BoundedParallel
+import com.takahashirinta.ncrust.network.NetworkAvailability
+import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.source.MusicSource
+import com.takahashirinta.ncrust.source.SourceIds
+import com.takahashirinta.ncrust.source.SourceRouter
+import com.takahashirinta.ncrust.source.TrackKey
+import com.takahashirinta.ncrust.source.isResolvable
+import com.takahashirinta.ncrust.source.playbackAccountRevision
+import com.takahashirinta.ncrust.source.recoverPayload
+import com.takahashirinta.ncrust.source.songRefOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal const val BROWSE_LOOKUP_BUDGET_MS = 15_000L
+
+internal data class BrowseBatch(val items: List<IndexedValue<MediaItem>>, val blockedPreviews: Set<Int>)
+
+internal data class BrowseMediaDetails(
+    val track: TrackKey,
+    val content: OfflineContent?,
+    val account: Long,
+    val catalogMetadata: MediaMetadata,
+)
+
+internal val MediaItem.browseDetails: BrowseMediaDetails?
+    get() = localConfiguration?.tag as? BrowseMediaDetails
+
+internal fun MediaItem.LocalConfiguration.offlineContent(context: Context): OfflineContent? =
+    (tag as? BrowseMediaDetails)?.content ?: OfflineUrlStore.contentForUrl(context, uri.toString())
+
+internal fun MediaItem.LocalConfiguration.canReuseBrowseLink(context: Context, playPreviews: Boolean): Boolean {
+    val details = tag as? BrowseMediaDetails
+    if (details != null && details.account != details.track.source.playbackAccountRevision()) return false
+    return playPreviews || offlineContent(context)?.kind != OfflineContent.TRIAL
+}
+
+/** Resolves playlist items without owning the Media3 timeline or transport commands. */
+@android.annotation.SuppressLint("UnsafeOptInUsageError")
+internal class ControllerMediaResolver(
+    private val context: Context,
+    private val quality: () -> String,
+    private val allowPreviews: () -> Boolean,
+) {
+    private data class BrowseResolution(val track: TrackKey, val link: SongUrlResult)
+
+    suspend fun resolve(
+        mediaItems: List<MediaItem>,
+        ownsRequest: () -> Boolean,
+        references: List<SongItem>? = null,
+        preferredIndex: Int = C.INDEX_UNSET,
+        lookupBudgetMs: Long = BROWSE_LOOKUP_BUDGET_MS,
+        parallel: Boolean = false,
+    ): BrowseBatch {
+        val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
+        val resolved = arrayOfNulls<BrowseResolution>(mediaItems.size)
+        val order: Iterable<Int> = if (preferredIndex in 1 until mediaItems.size) {
+            (preferredIndex until mediaItems.size) + (preferredIndex - 1 downTo 0)
+        } else mediaItems.indices
+        suspend fun lookup(index: Int) {
+            if (!ownsRequest()) return
+            resolved[index] = try {
+                resolveBrowseItem(mediaItems[index], accounts, references?.getOrNull(index))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+        // Keep links resolved before the lookup budget expires, in the original playlist order.
+        withTimeoutOrNull(lookupBudgetMs) {
+            if (parallel && mediaItems.size > 1) {
+                BoundedParallel.runAll(order.map { index -> suspend { lookup(index) } })
+            } else {
+                for (index in order) lookup(index)
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        if (!ownsRequest()) return BrowseBatch(emptyList(), emptySet())
+        val playPreviews = allowPreviews()
+        val blockedPreviews = mutableSetOf<Int>()
+        // A later item can suspend long enough for a login change. Publish as a batch.
+        val playable = mediaItems.mapIndexedNotNull { index, item ->
+            item.localConfiguration?.let { configured ->
+                if (!configured.canReuseBrowseLink(context, playPreviews)) return@mapIndexedNotNull null
+                return@mapIndexedNotNull IndexedValue(index, item)
+            }
+            val resolution = resolved[index] ?: return@mapIndexedNotNull null
+            val source = resolution.track.source
+            val account = accounts.getValue(source)
+            if (source.playbackAccountRevision() != account) {
+                return@mapIndexedNotNull null
+            }
+            val content = resolution.link.offlineContent()
+            if (!playPreviews && content.kind == OfflineContent.TRIAL) {
+                blockedPreviews.add(index)
+                return@mapIndexedNotNull null
+            }
+            runCatching { applyBrowseResolution(item, resolution, content, account) }.getOrNull()?.let {
+                IndexedValue(index, it)
+            }
+        }
+        return BrowseBatch(playable, blockedPreviews)
+    }
+
+    /** 车机点播：把 song:<id> 解析成当前音质档的可播放 URL。 */
+    private suspend fun resolveBrowseItem(
+        item: MediaItem,
+        accounts: Map<MusicSource, Long>,
+        reference: SongItem?,
+    ): BrowseResolution? {
+        if (item.localConfiguration != null) return null
+        val (source, songId) = SourceIds.parseMediaId(item.mediaId) ?: return null
+        val account = accounts.getValue(source)
+        if (source.playbackAccountRevision() != account) return null
+        // 浏览项只有身份，补全 QQ 取链需要的 songmid 和 media_mid。
+        val ref = reference?.takeIf { TrackKey.ofSong(it) == TrackKey(source, songId) && it.isResolvable }
+            ?: withContext(Dispatchers.IO) { recoverPayload(context, source, songId) }
+            ?: songRefOf(source, songId)
+        if (source.playbackAccountRevision() != account) return null
+        val level = quality()
+        val link = (if (reference == null) SourceRouter.resolveUrl(ref, level) else resolveSavedBrowseSong(ref, source, level))
+            ?: return null
+        return BrowseResolution(TrackKey.ofSong(ref), link)
+    }
+
+    private suspend fun resolveSavedBrowseSong(song: SongItem, source: MusicSource, level: String): SongUrlResult? = resolveOfflineFirst(
+        online = NetworkAvailability.isOnline(context),
+        source = source,
+        offline = { withContext(Dispatchers.IO) { OfflineUrlStore.recallPlaybackResult(context, song.id, level) } },
+        network = {
+            SourceRouter.resolveUrl(song, level)?.let(ResolveOutcome::ok)
+                ?: ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, source)
+        },
+    ).result
+
+    private fun applyBrowseResolution(
+        item: MediaItem,
+        resolution: BrowseResolution,
+        content: OfflineContent,
+        account: Long,
+    ): MediaItem {
+        val result = OfflineUrlStore.rememberResult(context, resolution.link)
+        // The source payload and file evidence follow the actual item, including unkeyed URLs.
+        return item.buildUpon()
+            .setUri(result.url)
+            .setTag(BrowseMediaDetails(resolution.track, content.takeIf { it.known }, account, item.mediaMetadata))
+            .build()
+    }
+}
