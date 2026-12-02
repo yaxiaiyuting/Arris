@@ -1521,6 +1521,10 @@ class BackgroundQueueTest {
         verifyControllerRestart(ControllerRestart.BLOCKED_SUCCESSOR)
 
     @Test
+    fun retryingTheCurrentControllerFileKeepsItsPendingQueueItems() =
+        verifyControllerRestart(ControllerRestart.REPLACED_FILE)
+
+    @Test
     fun systemRestartSkipsAConfirmedDisabledPreviewWithinTheControllerPlaylist() =
         verifyControllerRestart(ControllerRestart.SKIP_PREVIEW)
 
@@ -1552,14 +1556,15 @@ class BackgroundQueueTest {
         FRESH(961_050L), CACHED(961_054L), SLOW_HISTORY(961_058L), SKIP_PREVIEW(961_062L), MISSING_CURRENT(961_066L),
         RECREATED_OFFLINE(961_074L), PAUSED_OFFLINE(961_078L), CHANGED_ACCOUNT(961_086L),
         FULL_FROM_PREVIEW(961_100L), SAME_PREVIEW(961_104L), DEFERRED_HISTORY(961_114L), REPLACED_HISTORY(961_118L),
-        LATE_SUCCESSOR(961_122L), PAUSED_SUCCESSOR(961_126L), BLOCKED_SUCCESSOR(961_141L),
+        LATE_SUCCESSOR(961_122L), PAUSED_SUCCESSOR(961_126L), BLOCKED_SUCCESSOR(961_141L), REPLACED_FILE(961_145L),
     }
 
     private fun verifyControllerRestart(mode: ControllerRestart) {
         val active = prepareTracks(gapless = false).first()
         val fromCache = mode == ControllerRestart.CACHED
         val startsInPreview = mode == ControllerRestart.FULL_FROM_PREVIEW || mode == ControllerRestart.SAME_PREVIEW
-        val waitsForSuccessor = mode == ControllerRestart.LATE_SUCCESSOR || mode == ControllerRestart.PAUSED_SUCCESSOR
+        val waitsForSuccessor = mode in setOf(ControllerRestart.LATE_SUCCESSOR, ControllerRestart.PAUSED_SUCCESSOR,
+            ControllerRestart.REPLACED_FILE)
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val previousPreviews = TrialPlaybackSetting.read(settings)
         val tracks = (mode.firstId..mode.firstId + 3).toList()
@@ -1697,6 +1702,11 @@ class BackgroundQueueTest {
             val skippedPreview = mode == ControllerRestart.SKIP_PREVIEW
             val resumedId = if (skippedPreview) tracks[2] else selected
             awaitPlaying(resumedId, timeoutMs = 8_000L)
+            if (mode == ControllerRestart.REPLACED_FILE) {
+                await("The playing controller item still has pending successors") { tracks[2] in requestedAfterRestart }
+                verifyControllerFillAfterReplacement(fresh, tracks, releaseSuccessor) { requestedAfterRestart.count { it == tracks[2] } }
+                return
+            }
             if (mode == ControllerRestart.BLOCKED_SUCCESSOR) {
                 await("The later item is fetched despite the hanging successor", timeoutMs = 4_000L) {
                     tracks.last() in requestedAfterRestart
@@ -1781,6 +1791,39 @@ class BackgroundQueueTest {
                     app.playback.stopService()
                 }
             }
+        }
+    }
+
+    private fun verifyControllerFillAfterReplacement(
+        service: PlaybackService,
+        tracks: List<Long>,
+        releaseSuccessor: CompletableDeferred<Unit>,
+        successorRequests: () -> Int,
+    ) {
+        val selected = tracks[1]
+        val failed = LinkedBlockingQueue<Long>()
+        val originalError = onMain { PlaybackService.onPlaybackError }
+        fun submit(url: String) = assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app)
+            .putExtra("songId", selected).putExtra("startPositionMs", 8_000L).putExtra("url", url)))
+        try {
+            main {
+                PlaybackService.onPlaybackError = { id, _, _ -> failed.add(id) }
+                submit(app.cacheDir.resolve("missing-controller-fill-fixture.wav").toURI().toString())
+            }
+            val failedId: Long? = failed.poll(8, TimeUnit.SECONDS)
+            assertEquals(selected, failedId)
+            main { submit("asset:///playback-regression-silence.wav?retry=controller-fill") }
+            awaitPlaying(selected)
+            await("The repaired controller queue reissues its pending successor", timeoutMs = 5_000L) {
+                successorRequests() > 1
+            }
+            releaseSuccessor.complete(Unit)
+            await("The repaired controller queue gets all its items back") {
+                List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == tracks.map { "song:$it" }
+            }
+            main { assertEquals(selected, service.playingTrackKey()?.id) }
+        } finally {
+            main { PlaybackService.onPlaybackError = originalError }
         }
     }
 

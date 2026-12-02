@@ -184,7 +184,12 @@ class PlaybackService : MediaLibraryService() {
     private var lastStallTickAtMs = 0L
     private var notifyPostsSinceTick = 0
     private val playbackRecovery = PlaybackRecovery()
-    private data class ControllerPlaylist(val track: TrackKey, val items: List<MediaItem>, val index: Int)
+    private data class ControllerPlaylist(
+        val track: TrackKey,
+        val items: List<MediaItem>,
+        val index: Int,
+        val pendingFill: ControllerQueueFill?,
+    )
     private data class FailedPlayback(
         val track: TrackKey,
         val positionMs: Long,
@@ -1580,7 +1585,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val index = referenced.indexOfFirst { it.index == playlist.index }
         if (index < 0) return null
-        val fill = pendingControllerFill?.takeIf { it.matches(playlist.items) }
+        val fill = playlist.pendingFill
         val history = fill?.earlier?.savedTracks().orEmpty()
         return PlaybackStateManager.ControllerResumeQueue(
             history + referenced.map { it.value } + fill?.upcoming?.savedTracks().orEmpty(), history.size + index,
@@ -2065,7 +2070,8 @@ class PlaybackService : MediaLibraryService() {
         if (!controllerOwnsQueue) return null
         if (player.currentMediaItem == null) return failedPlayback?.controllerPlaylist
         val track = recoveryTrack() ?: return null
-        return ControllerPlaylist(track, List(player.mediaItemCount, player::getMediaItemAt), player.currentMediaItemIndex)
+        val items = List(player.mediaItemCount, player::getMediaItemAt)
+        return ControllerPlaylist(track, items, player.currentMediaItemIndex, pendingControllerFill?.takeIf { it.matches(items) })
     }
 
     private fun clearFailedMedia() {
@@ -2079,6 +2085,7 @@ class PlaybackService : MediaLibraryService() {
                 playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
             }
         }
+        cancelControllerFill()
         player.stop()
         player.clearMediaItems()
     }
@@ -2209,7 +2216,12 @@ class PlaybackService : MediaLibraryService() {
             .build()
         val restored = reusableControllerItems(playlist, replacement)
         val index = restored.indexOfFirst { it.index == playlist.index }
-        player.setMediaItems(restored.map { it.value }, index, positionMs)
+        val items = restored.map { it.value }
+        cancelControllerFill()
+        pendingControllerFill = playlist.pendingFill?.let { fill ->
+            buildControllerFill(fill.earlier, fill.upcoming, items, SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS)
+        }
+        player.setMediaItems(items, index, positionMs)
     }
 
     private fun reusableControllerItems(playlist: ControllerPlaylist, replacement: MediaItem?): List<IndexedValue<MediaItem>> {
