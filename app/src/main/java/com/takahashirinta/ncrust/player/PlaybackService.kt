@@ -1236,7 +1236,7 @@ class PlaybackService : MediaLibraryService() {
                 PlaybackStateManager.controllerQueueForResume(this@PlaybackService, savedTrack)
             }
             if (!playRequestGeneration.isCurrent(revision)) return@launch
-            val resumed = awaitSavedCacheMissNetwork(saved.resumeNetworkDeadlineMs, revision) &&
+            val resumed = awaitSavedCacheMissSource(saved, revision) &&
                 if (controller != null) resumeControllerPlaylist(controller, revision, saved.resumePositionMs)
                 else awaitAppRestartSource(savedTrack, revision) &&
                     playback.resumeAfterServiceRestart(savedTrack, revision, saved)
@@ -1356,10 +1356,21 @@ class PlaybackService : MediaLibraryService() {
         PlaybackStateManager.saveServiceResumeIntent(this, false)
     }
 
-    private suspend fun awaitSavedCacheMissNetwork(deadlineMs: Long?, revision: Int): Boolean {
-        if (deadlineMs == null) return true
+    private suspend fun awaitSavedCacheMissSource(saved: PlaybackStateManager.SavedState, revision: Int): Boolean {
+        val deadlineMs = saved.resumeNetworkDeadlineMs ?: return true
         val routes = DefaultNetworkObserver(this)
         val ready = withTimeoutOrNull(deadlineMs - System.currentTimeMillis()) {
+            if (!routes.snapshot().online && (saved.resumePositionMs ?: 0L) > 0L) {
+                val level = currentQualityLevel()
+                val cached = withContext(Dispatchers.IO) {
+                    OfflineUrlStore.recallPlaybackResult(
+                        this@PlaybackService, saved.songId, level,
+                        preferNonPreview = !TrialPlaybackSetting.read(settings),
+                        seek = CachedSeek(saved.resumeFileVariant, completeOnly = true),
+                    )
+                }
+                if (cached != null) return@withTimeoutOrNull ownsServiceRestart(revision)
+            }
             while (ownsServiceRestart(revision) && !routes.snapshot().online) awaitRestartNetwork(routes, revision)
             ownsServiceRestart(revision)
         } == true

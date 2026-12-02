@@ -15,7 +15,7 @@ import com.google.gson.JsonParser
 import com.takahashirinta.ncrust.player.SongUrlResult
 
 /** An initial seek may name the previously played file variant. */
-internal data class CachedSeek(val variant: String? = null)
+internal data class CachedSeek(val variant: String? = null, val completeOnly: Boolean = false)
 
 /**
  * 播放 URL 的有界索引（v1.6.0 · D1）。**纯逻辑**，JVM 可单测。
@@ -347,7 +347,7 @@ object OfflineUrlStore {
                 content?.variant == variant && (!preferNonPreview || content.kind != OfflineContent.TRIAL) &&
                     OfflineAudioCache.isComplete(context, key)
             }
-            complete ?: first ?: cachedPrefix()
+            complete ?: if (seek.completeOnly) null else first ?: cachedPrefix()
         } ?: return null
         val storedLevel = OfflineKeys.levelOf(key)
         val actualLevel = storedLevel ?: level
