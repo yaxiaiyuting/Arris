@@ -104,6 +104,7 @@ import com.takahashirinta.ncrust.source.TrackKey
 import com.takahashirinta.ncrust.source.isResolvable
 import com.takahashirinta.ncrust.source.musicSource
 import com.takahashirinta.ncrust.source.playbackAccountRevision
+import com.takahashirinta.ncrust.source.playbackAccountRevisions
 import com.takahashirinta.ncrust.source.recoverPayload
 import com.takahashirinta.ncrust.source.songRefOf
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
@@ -116,6 +117,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.selects.select
 import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
 import com.takahashirinta.ncrust.ui.theme.CoverThemeExtractor
 // v3.3.0 · 桌面播放卡片：只用到它的两个推送入口（push / pushFromPersistedState），
@@ -1249,9 +1251,23 @@ class PlaybackService : MediaLibraryService() {
             val budget = deadline - SystemClock.elapsedRealtime()
             if (budget <= 0L) break
             val account = source.playbackAccountRevision()
-            val batch = resolveBrowseBatch(mediaItems, ownsRestart, references = queue.tracks,
-                preferredIndex = queue.index, lookupBudgetMs = budget)
-            if (account == source.playbackAccountRevision()) return batch
+            val batch = coroutineScope {
+                val accountChanged = async { source.playbackAccountRevisions().first { it != account } }
+                val lookup = async {
+                    resolveBrowseBatch(mediaItems, ownsRestart, references = queue.tracks,
+                        preferredIndex = queue.index, lookupBudgetMs = budget)
+                }
+                try {
+                    select<BrowseBatch?> {
+                        accountChanged.onAwait { null }
+                        lookup.onAwait { it }
+                    }
+                } finally {
+                    lookup.cancel()
+                    accountChanged.cancel()
+                }
+            }
+            if (batch != null && account == source.playbackAccountRevision()) return batch
         }
         return null
     }

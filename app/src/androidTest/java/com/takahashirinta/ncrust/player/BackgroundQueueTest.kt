@@ -1401,7 +1401,7 @@ class BackgroundQueueTest {
         }
         if (fromCache) tracks.forEach(::cacheSilence) else assertTrue(OfflineAudioCache.removeSong(app, selected))
         val requestedAfterRestart = mutableListOf<Long>()
-        val releaseOldAccount = CompletableDeferred<Unit>()
+        val cancelledOldAccount = CompletableDeferred<Unit>()
         var restarted = false
         val silent = "asset:///playback-regression-silence.wav"
         val scenario = launchQueue(listOf(active))
@@ -1426,12 +1426,14 @@ class BackgroundQueueTest {
                                 if (mode == ControllerRestart.SLOW_HISTORY && song.id == tracks.first()) awaitCancellation()
                                 if (mode == ControllerRestart.MISSING_CURRENT && song.id == selected) return null
                             }
-                            if (oldAccount) releaseOldAccount.await()
-                            val url = when {
-                                oldAccount -> "$silent?run=stale"
-                                restarted -> "$silent?run=restart"
-                                else -> silent
+                            if (oldAccount) {
+                                try {
+                                    awaitCancellation()
+                                } finally {
+                                    cancelledOldAccount.complete(Unit)
+                                }
                             }
+                            val url = if (restarted) "$silent?run=restart" else silent
                             val preview = song.id == selected && when {
                                 !restarted -> startsInPreview
                                 else -> mode == ControllerRestart.SKIP_PREVIEW || mode == ControllerRestart.SAME_PREVIEW
@@ -1479,9 +1481,9 @@ class BackgroundQueueTest {
             }
             if (mode == ControllerRestart.CHANGED_ACCOUNT) {
                 await("The first lookup is waiting on the old account") { requestedAfterRestart == listOf(selected) }
-                main {
-                    CookieManager.advanceGeneration(app)
-                    releaseOldAccount.complete(Unit)
+                main { CookieManager.advanceGeneration(app) }
+                await("Changing accounts cancels the old lookup before the batch times out", timeoutMs = 4_000L) {
+                    cancelledOldAccount.isCompleted
                 }
             }
             if (mode == ControllerRestart.PAUSED_OFFLINE) {

@@ -17,12 +17,20 @@ import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.local.LocalPlaylistStore
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.qq.QqAuthStore
+import kotlinx.coroutines.flow.StateFlow
 
 /** Revision of the source credentials used for a playback request. */
 internal fun MusicSource.playbackAccountRevision(): Long = when (this) {
     MusicSource.NETEASE -> CookieManager.snapshot().loginGeneration
     MusicSource.QQMUSIC -> QqAuthStore.currentLoginGeneration()
     MusicSource.BILIBILI -> BiliAuthStore.currentGeneration()
+}
+
+/** Login and logout changes. Credential renewal for the same login leaves this value stable. */
+internal fun MusicSource.playbackAccountRevisions(): StateFlow<Long> = when (this) {
+    MusicSource.NETEASE -> CookieManager.loginGenerations
+    MusicSource.QQMUSIC -> QqAuthStore.loginGenerations
+    MusicSource.BILIBILI -> BiliAuthStore.loginGenerations
 }
 
 /**
