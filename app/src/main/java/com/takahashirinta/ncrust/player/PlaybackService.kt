@@ -49,6 +49,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -2040,13 +2041,14 @@ class PlaybackService : MediaLibraryService() {
      * 只在 cause 里。少了 cause，分类函数只能给 UNKNOWN，重试策略就退化成"继续瞎试"。
      */
     private fun failureOf(error: PlaybackException): PlaybackFailure {
-        val root = generateSequence(error as Throwable) { it.cause }
-            .lastOrNull { it.cause == null } ?: error
+        val causes = generateSequence<Throwable>(error) { it.cause }
+        val root = causes.last()
         return PlaybackFailure(
             errorCode = error.errorCode,
             errorCodeName = error.errorCodeName,
             causeClass = root.javaClass.name,
             causeMessage = root.message,
+            httpResponseCode = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode,
         )
     }
 

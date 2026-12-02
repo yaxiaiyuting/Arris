@@ -47,6 +47,7 @@ import com.takahashirinta.ncrust.source.SourceRouter
 import com.takahashirinta.ncrust.source.TrackKey
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.SocketException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -2479,6 +2480,62 @@ class BackgroundQueueTest {
         assertEquals(OfflineContent.FULL, reopen(preferNonPreview = true).offlineContent().kind)
     }
 
+    @Test
+    fun temporaryHttpFailureKeepsExistingPlaybackCacheBytesUsable() {
+        val track = prepareTracks(gapless = false).first().copy(id = 962_057L, name = "临时 HTTP 故障夹具")
+        val failures = LinkedBlockingQueue<PlaybackFailure>()
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
+            val response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            val serving = FutureTask<Unit> {
+                try {
+                    while (!server.isClosed) {
+                        server.accept().use { socket ->
+                            socket.soTimeout = 4_000
+                            val reader = socket.getInputStream().bufferedReader()
+                            while (!reader.readLine().isNullOrEmpty()) Unit
+                            socket.getOutputStream().apply { write(response.toByteArray()); flush() }
+                        }
+                    }
+                } catch (e: SocketException) {
+                    if (!server.isClosed) throw e
+                }
+            }
+            Thread(serving).apply { isDaemon = true; start() }
+            val url = "http://127.0.0.1:${server.localPort}/range.wav"
+            cacheSilence(track.id, cachedBytes = 32_044, sourceUrl = url)
+            PlaybackStateManager.saveSongPosition(app, track.id, 8_000L, 24_000L)
+            val original = onMain {
+                app.playback
+                requireNotNull(PlaybackService.onPlaybackError)
+            }
+            main {
+                PlaybackService.onPlaybackError = { songId, failure, failedUrl ->
+                    original(songId, failure, failedUrl)
+                    if (songId == track.id) failures.add(failure)
+                }
+            }
+            try {
+                launchQueue(listOf(track)).use {
+                    val failure = requireNotNull(failures.poll(12, TimeUnit.SECONDS))
+                    assertEquals("ERROR_CODE_IO_BAD_HTTP_STATUS", failure.errorCodeName)
+                    assertEquals(503, failure.httpResponseCode)
+                    assertTrue(failure.causeMessage.orEmpty().contains("503"))
+                    assertEquals(
+                        OfflineKeys.withKey(url, track.id, "higher"),
+                        OfflineUrlStore.recallPlaybackResult(app, track.id, "higher")?.url,
+                    )
+                }
+            } finally {
+                main {
+                    PlaybackService.onPlaybackError = original
+                    app.playback.stopService()
+                }
+                server.close()
+                serving.get(3, TimeUnit.SECONDS)
+            }
+        }
+    }
+
     private fun verifyRestartWithCachedPrefix(controllerSelection: Boolean) {
         val id = if (controllerSelection) 962_051L else 962_050L
         val warmup = prepareTracks(gapless = false).first()
@@ -3586,9 +3643,10 @@ class BackgroundQueueTest {
 
     private fun cacheSilence(
         songId: Long, content: OfflineContent = OfflineContent(OfflineContent.FULL), level: String = "higher", cachedBytes: Int? = null,
+        sourceUrl: String = "https://offline.invalid/$songId.wav",
     ) {
         val silence = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
-        val url = OfflineKeys.withContentKey("https://offline.invalid/$songId.wav", songId, level, content)
+        val url = OfflineKeys.withContentKey(sourceUrl, songId, level, content)
         val key = requireNotNull(OfflineKeys.keyOf(url))
         val cache = OfflineAudioCache.get(app)
         cache.removeResource(key)

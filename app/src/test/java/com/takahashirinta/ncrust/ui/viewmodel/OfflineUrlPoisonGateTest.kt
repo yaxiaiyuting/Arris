@@ -31,17 +31,19 @@ class OfflineUrlPoisonGateTest {
         code: String,
         causeClass: String? = null,
         causeMessage: String? = null,
+        httpResponseCode: Int? = null,
     ) = PlaybackFailure(
         errorCode = 0,
         errorCodeName = code,
         causeClass = causeClass,
         causeMessage = causeMessage,
+        httpResponseCode = httpResponseCode,
     )
 
     // ── 该摘：服务端拒绝这条 URL / 字节不是音频 ──────────────────────────────────
 
     @Test
-    fun `HTTP 状态码不是 2xx —— 服务端明确拒绝，摘掉`() {
+    fun `只有 Media3 错误码时沿用拒绝判定`() {
         assertTrue(poisonsOfflineUrl(failure("ERROR_CODE_IO_BAD_HTTP_STATUS")))
     }
 
@@ -93,20 +95,37 @@ class OfflineUrlPoisonGateTest {
 
     @Test
     fun `服务端 5xx——临时故障，不构成对一个文件的判决`() {
-        assertFalse(
-            poisonsOfflineUrl(
-                failure(
-                    "ERROR_CODE_IO_UNSPECIFIED",
-                    "com.google.android.exoplayer2.upstream.HttpDataSource\$InvalidResponseCodeException",
-                    "Response code: 503",
+        for (code in listOf("ERROR_CODE_IO_UNSPECIFIED", "ERROR_CODE_IO_BAD_HTTP_STATUS")) {
+            assertFalse(
+                code,
+                poisonsOfflineUrl(
+                    failure(
+                        code,
+                        "androidx.media3.datasource.HttpDataSource\$InvalidResponseCodeException",
+                        "Response code: 503",
+                    ),
                 ),
-            ),
-        )
+            )
+        }
     }
 
     @Test
     fun `读位置越界——可能是服务端提前掐了连接，不摘`() {
         assertFalse(poisonsOfflineUrl(failure("ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE")))
+        assertFalse(
+            poisonsOfflineUrl(failure("ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE", causeMessage = "Response code: 416")),
+        )
+    }
+
+    @Test
+    fun `HTTP 响应的具体状态优先于播放器通用错误码`() {
+        val label = "ERROR_CODE_IO_BAD_HTTP_STATUS"
+        for (status in listOf(408, 416, 429, 503)) {
+            assertFalse(poisonsOfflineUrl(failure(label, httpResponseCode = status)))
+        }
+        for (status in listOf(403, 404)) {
+            assertTrue(poisonsOfflineUrl(failure(label, httpResponseCode = status)))
+        }
     }
 
     @Test

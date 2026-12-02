@@ -3071,16 +3071,21 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
  * | 音频输出链故障 | `AUDIO_SINK_ERROR`（见 `PlaybackService.failureOf(Exception)`） | 不摘 | 同上：坏的是 sink，暂停/换档之后文件本身还能播 |
  * | 读位置越界 / 其它 | `IO_READ_POSITION_OUT_OF_RANGE` 等 | 不摘 | 也可能是「服务端提前掐了连接」，不构成对 URL 的判决 |
  *
- * media3 有时把真实的 HTTP 状态码只留在 root cause 里（`errorCode` 仍是 IO_UNSPECIFIED），
- * 所以额外看一眼 cause 文本；**只认 4xx**：5xx 是服务端临时故障，不该变成一个文件的判决。
+ * 优先使用具体的 HTTP 状态。保留 5xx、请求超时、限流和范围错误对应的缓存记录。
  */
 internal fun poisonsOfflineUrl(failure: PlaybackFailure): Boolean {
     val code = failure.errorCodeName.uppercase()
     if (code.startsWith("ERROR_CODE_PARSING")) return true
+    val responseCode = failure.httpResponseCode
+        ?: httpFailureStatus.find(failure.causeMessage.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+    if (responseCode != null) return responseCode in 400..499 && responseCode !in recoverableHttpStatuses
     if (code in serverRejectedUrlCodes) return true
     val cause = ((failure.causeClass ?: "") + " " + (failure.causeMessage ?: "")).lowercase()
-    return cause.contains("response code: 4") || cause.contains("filenotfoundexception")
+    return cause.contains("filenotfoundexception")
 }
+
+private val httpFailureStatus = Regex("""\bresponse code:\s*(\d{3})\b""", RegexOption.IGNORE_CASE)
+private val recoverableHttpStatuses = setOf(408, 416, 429)
 
 /** 服务端对这条 URL 说了「不」的四类 media3 错误码（详见 [poisonsOfflineUrl] 的表）。 */
 private val serverRejectedUrlCodes = setOf(
