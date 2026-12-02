@@ -739,6 +739,54 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aSlowEarlierLookupDoesNotBlockAnExplicitControllerSelection() {
+        val appTrack = prepareTracks(gapless = false).first()
+        val trackIds = listOf(961_090L, 961_091L, 961_092L)
+        val items = trackIds.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val requests = LinkedBlockingQueue<Long>()
+        launchQueue(listOf(appTrack)).use {
+            awaitPlaying(appTrack.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val controllerFuture = onMain {
+                val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                MediaController.Builder(app, token).buildAsync()
+            }
+            try {
+                val controller = controllerFuture.get(8, TimeUnit.SECONDS)
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                            requests.add(song.id)
+                            if (song.id == trackIds.first()) awaitCancellation()
+                            return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                        }
+                    })
+                    controller.setMediaItems(items, 1, 5_000L)
+                    controller.prepare()
+                }
+                assertEquals(trackIds[1], requests.poll(5, TimeUnit.SECONDS))
+                assertEquals(trackIds[2], requests.poll(5, TimeUnit.SECONDS))
+                assertEquals(trackIds[0], requests.poll(5, TimeUnit.SECONDS))
+                awaitPlaying(trackIds[1], timeoutMs = 20_000L)
+                main {
+                    assertEquals(2, service.player.mediaItemCount)
+                    assertEquals(0, service.player.currentMediaItemIndex)
+                    assertTrue(service.player.currentPosition >= 5_000L)
+                    controller.seekToNextMediaItem()
+                }
+                awaitPlaying(trackIds[2])
+            } finally {
+                main {
+                    MediaController.releaseFuture(controllerFuture)
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun returningToAnEarlierControllerItemRestoresItsCatalogMetadata() {
         val active = prepareTracks(gapless = false).first()
         val ids = listOf(961_048L, 961_049L)

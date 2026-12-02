@@ -247,6 +247,7 @@ class PlaybackService : MediaLibraryService() {
 
     companion object {
         private const val SESSION_LYRIC_PREF = "session_metadata_lyrics"
+        private const val BROWSE_LOOKUP_BUDGET_MS = 15_000L
         internal var callbackOwner: Any? = null
         // 车机浏览树节点 id。
         const val ROOT_ID = "ncrust_root"
@@ -1204,20 +1205,13 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun resumeControllerPlaylist(queue: PlaybackStateManager.ControllerResumeQueue, revision: Int): Boolean {
         fun ownsRestart() = playRequestGeneration.isCurrent(revision) && TogetherSession.memberPlayback.value.generation == null
         val routes = DefaultNetworkObserver(this)
-        val order = buildList {
-            add(queue.index)
-            addAll(queue.index + 1 until queue.tracks.size)
-            addAll(queue.index - 1 downTo 0)
-        }
-        val tracks = order.map(queue.tracks::get)
-        val requestedItems = tracks.map(::songItem)
+        val requestedItems = queue.tracks.map(::songItem)
         while (ownsRestart()) {
             val online = routes.snapshot().online
-            val batch = resolveControllerRestartBatch(requestedItems, tracks, ::ownsRestart)
-            val resolved = batch?.items.orEmpty().map { IndexedValue(order[it.index], it.value) }
-                .sortedBy { it.index }
+            val batch = resolveControllerRestartBatch(requestedItems, queue, ::ownsRestart)
+            val resolved = batch?.items.orEmpty()
             if (!ownsRestart()) return false
-            val index = if (batch?.blockedPreviews?.contains(0) == true) resolved.indexOfFirst { it.index > queue.index }
+            val index = if (batch?.blockedPreviews?.contains(queue.index) == true) resolved.indexOfFirst { it.index > queue.index }
                 else resolved.indexOfFirst { it.index == queue.index }
             if (index >= 0) {
                 val selected = resolved[index]
@@ -1243,16 +1237,17 @@ class PlaybackService : MediaLibraryService() {
 
     private suspend fun resolveControllerRestartBatch(
         mediaItems: List<MediaItem>,
-        tracks: List<SongItem>,
+        queue: PlaybackStateManager.ControllerResumeQueue,
         ownsRestart: () -> Boolean,
     ): BrowseBatch? {
-        val source = tracks.first().musicSource
-        val deadline = SystemClock.elapsedRealtime() + 15_000L
+        val source = queue.tracks[queue.index].musicSource
+        val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
         while (ownsRestart()) {
             val budget = deadline - SystemClock.elapsedRealtime()
             if (budget <= 0L) break
             val account = source.playbackAccountRevision()
-            val batch = resolveBrowseBatch(mediaItems, ownsRestart, tracks, lookupBudgetMs = budget)
+            val batch = resolveBrowseBatch(mediaItems, ownsRestart, references = queue.tracks,
+                preferredIndex = queue.index, lookupBudgetMs = budget)
             if (account == source.playbackAccountRevision()) return batch
         }
         return null
@@ -1515,9 +1510,12 @@ class PlaybackService : MediaLibraryService() {
             cancelServiceRestart()
             val selection = ++browseSelectionRevision
             val playback = playRequestGeneration.current
-            return resolveBrowseRequest(mediaItems, ownsRequest = {
-                selection == browseSelectionRevision && playRequestGeneration.isCurrent(playback)
-            }) { resolved ->
+            return resolveBrowseRequest(
+                mediaItems,
+                ownsRequest = { selection == browseSelectionRevision && playRequestGeneration.isCurrent(playback) },
+                preferredIndex = startIndex,
+                lookupBudgetMs = BROWSE_LOOKUP_BUDGET_MS,
+            ) { resolved ->
                 if (mediaItems.isNotEmpty() && resolved.isEmpty()) return@resolveBrowseRequest null
                 val index = if (startIndex == C.INDEX_UNSET || mediaItems.isEmpty()) startIndex else {
                     resolved.indexOfFirst { it.index >= startIndex }.takeIf { it >= 0 } ?: return@resolveBrowseRequest null
@@ -1559,12 +1557,15 @@ class PlaybackService : MediaLibraryService() {
     private fun <T : Any> resolveBrowseRequest(
         mediaItems: List<MediaItem>,
         ownsRequest: () -> Boolean,
+        preferredIndex: Int = C.INDEX_UNSET,
+        lookupBudgetMs: Long? = null,
         reply: (List<IndexedValue<MediaItem>>) -> T?,
     ): ListenableFuture<T> {
         val future = SettableFuture.create<T>()
         fun isCurrent() = !future.isCancelled && ownsRequest()
         val request = scope.launch {
-            val resolved = resolveBrowseMediaItems(mediaItems, ::isCurrent)
+            val resolved = resolveBrowseBatch(mediaItems, ::isCurrent,
+                preferredIndex = preferredIndex, lookupBudgetMs = lookupBudgetMs).items
             val result = if (isCurrent()) reply(resolved) else null
             if (result == null) future.setException(UnsupportedOperationException("No playable media at the requested index"))
             else future.set(result)
@@ -1641,15 +1642,19 @@ class PlaybackService : MediaLibraryService() {
         mediaItems: List<MediaItem>,
         ownsRequest: () -> Boolean,
         references: List<SongItem>? = null,
+        preferredIndex: Int = C.INDEX_UNSET,
         lookupBudgetMs: Long? = null,
     ): BrowseBatch {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
         val resolved = arrayOfNulls<BrowseResolution>(mediaItems.size)
         suspend fun lookup() {
-            for ((index, item) in mediaItems.withIndex()) {
+            val order: Iterable<Int> = if (preferredIndex in 1 until mediaItems.size) {
+                (preferredIndex until mediaItems.size) + (preferredIndex - 1 downTo 0)
+            } else mediaItems.indices
+            for (index in order) {
                 if (!ownsRequest()) return
                 resolved[index] = try {
-                    resolveBrowseItem(item, accounts, references?.getOrNull(index))
+                    resolveBrowseItem(mediaItems[index], accounts, references?.getOrNull(index))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -1657,7 +1662,7 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
         }
-        // A slow link cannot discard the links already resolved within the restart budget.
+        // Keep links resolved before the lookup budget expires, in the original playlist order.
         if (lookupBudgetMs == null) lookup() else withTimeoutOrNull(lookupBudgetMs) { lookup() }
         currentCoroutineContext().ensureActive()
         if (!ownsRequest()) return BrowseBatch(emptyList(), emptySet())
