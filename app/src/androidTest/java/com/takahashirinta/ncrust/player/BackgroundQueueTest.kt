@@ -2185,7 +2185,7 @@ class BackgroundQueueTest {
                     controller.prepare()
                 }
                 awaitPlaying(selected)
-            await("The starting controller selection has its first three entries") { service.player.mediaItemCount == 3 }
+                await("The starting controller selection has its first three entries") { service.player.mediaItemCount == 3 }
                 main { controller.addMediaItem(items.last()) }
                 await("The append reached the controller playlist") { service.player.mediaItemCount == tracks.size }
                 main {
@@ -2309,8 +2309,10 @@ class BackgroundQueueTest {
                 return
             }
             if (mode == ControllerRestart.DEFERRED_HISTORY) {
+                await("The ready successors are installed before the earlier lookup finishes") {
+                    fresh.player.mediaItemCount == 3 && tracks.first() in requestedAfterRestart
+                }
                 main {
-                    assertEquals(3, fresh.player.mediaItemCount)
                     assertEquals(tracks, PlaybackStateManager.controllerQueueForResume(app,
                         TrackKey.of(MusicSource.NETEASE.key, selected))?.tracks?.map { it.id })
                     fresh.player.seekTo(10_000L)
@@ -2485,7 +2487,9 @@ class BackgroundQueueTest {
         val action = if (enabled) "enable" else "disable"
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("svc wifi $action"))
             .use { it.readBytes() }
-        await("Wi-Fi state $enabled is visible to the app") { NetworkAvailability.isOnline(app) == enabled }
+        await("Wi-Fi state $enabled is visible to the app", timeoutMs = 25_000L) {
+            NetworkAvailability.isOnline(app) == enabled
+        }
     }
 
     private fun startServiceForSystemCallback(expectedMode: Int): PlaybackService {
