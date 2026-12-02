@@ -26,6 +26,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -100,9 +101,8 @@ class ForegroundPlaybackOwnershipTest {
         fun browse(id: Long) = MediaItem.Builder().setMediaId("song:$id").build()
         val started = LinkedBlockingQueue<Long>()
         val oldAppFinished = LinkedBlockingQueue<Unit>()
+        val carCancelled = LinkedBlockingQueue<Long>()
         val releaseOldApp = CompletableDeferred<Unit>()
-        val releaseOldCar = CompletableDeferred<Unit>()
-        val releaseAppend = CompletableDeferred<Unit>()
         val original = requireNotNull(SourceRouter.provider(MusicSource.NETEASE))
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var controllerFuture: ListenableFuture<MediaController>
@@ -127,13 +127,13 @@ class ForegroundPlaybackOwnershipTest {
                         }
 
                         override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
-                            if (song.id == oldCar) {
-                                started.add(oldCar)
-                                releaseOldCar.await()
-                            }
-                            if (song.id == staleAppend) {
-                                started.add(staleAppend)
-                                releaseAppend.await()
+                            if (song.id == oldCar || song.id == staleAppend) {
+                                started.add(song.id)
+                                try {
+                                    awaitCancellation()
+                                } finally {
+                                    carCancelled.add(song.id)
+                                }
                             }
                             return resolved(link(song.id), "standard").result
                         }
@@ -160,7 +160,8 @@ class ForegroundPlaybackOwnershipTest {
                 awaitPlayback(scenario, "The newer app selection starts while the car request is pending") {
                     playingTrackKey()?.id == phone && player.isPlaying
                 }
-                releaseOldCar.complete(Unit)
+                val cancelledSelection: Long? = carCancelled.poll(5, TimeUnit.SECONDS)
+                assertEquals("The newer app selection cancels the earlier car lookup", oldCar, cancelledSelection)
                 scenario.onActivity { controller.addMediaItem(browse(added)) }
                 awaitPlayback(scenario, "The late car selection cannot replace the newer app selection") {
                     playingTrackKey()?.id == phone && player.mediaItemCount == 2 &&
@@ -174,7 +175,8 @@ class ForegroundPlaybackOwnershipTest {
                 awaitPlayback(scenario, "The app starts a different queue during the append") {
                     playingTrackKey()?.id == nextPhone && player.isPlaying
                 }
-                releaseAppend.complete(Unit)
+                val cancelledAppend: Long? = carCancelled.poll(5, TimeUnit.SECONDS)
+                assertEquals("Replacing the queue cancels its pending append", staleAppend, cancelledAppend)
                 scenario.onActivity { controller.addMediaItem(browse(added)) }
                 awaitPlayback(scenario, "An append from the old queue cannot attach to the new one") {
                     playingTrackKey()?.id == nextPhone && player.mediaItemCount == 2 &&
@@ -183,8 +185,6 @@ class ForegroundPlaybackOwnershipTest {
                 assertNull(OfflineUrlStore.contentForUrl(app, link(staleAppend)))
             } finally {
                 releaseOldApp.cancel()
-                releaseOldCar.cancel()
-                releaseAppend.cancel()
                 scenario.onActivity {
                     MediaController.releaseFuture(controllerFuture)
                     SourceRouter.register(original)

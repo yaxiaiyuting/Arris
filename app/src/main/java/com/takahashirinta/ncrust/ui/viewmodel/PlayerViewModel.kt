@@ -127,6 +127,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.updateAndGet
 import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
 
 class PlayerViewModel internal constructor(application: Application) : AndroidViewModel(application) {
@@ -3094,18 +3095,17 @@ private val serverRejectedUrlCodes = setOf(
  */
 class PlayRequestGate {
 
-    private val generation = java.util.concurrent.atomic.AtomicInteger()
+    private val generation = MutableStateFlow(0)
+    internal val changes = generation.asStateFlow()
 
     /** 当前代际。用于预载路径记下「我开始取链时的代际」。 */
-    val current: Int get() = generation.get()
+    val current: Int get() = generation.value
 
     /** 一次新的开播动作：推进代际并返回它。 */
-    fun next(): Int {
-        return generation.incrementAndGet()
-    }
+    fun next(): Int = generation.updateAndGet { it + 1 }
 
     /** 这次取链/预载的结果是否仍然有效。`false` = 期间已有更新的开播动作，结果必须丢弃。 */
-    fun isCurrent(gen: Int): Boolean = gen == generation.get()
+    fun isCurrent(gen: Int): Boolean = gen == current
 }
 
 /**

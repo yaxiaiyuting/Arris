@@ -86,6 +86,7 @@ import coil.request.SuccessResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
 import com.google.common.util.concurrent.SettableFuture
 import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.library.LibraryManager
@@ -113,10 +114,12 @@ import com.takahashirinta.ncrust.ui.player.VisualizerSetting
 import com.takahashirinta.ncrust.ui.player.WaveformStore
 import com.takahashirinta.ncrust.ui.player.motion.MotionPrefs
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.selects.select
 import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
 import com.takahashirinta.ncrust.ui.theme.CoverThemeExtractor
@@ -202,7 +205,7 @@ class PlaybackService : MediaLibraryService() {
     private data class PendingSelection(val revision: Int, val roomGeneration: Long?)
     private data class PendingCompletion(val revision: Int, val item: MediaItem)
     private var pendingSelection: PendingSelection? = null
-    private var browseSelectionRevision = 0L
+    private val browseSelectionRevision = MutableStateFlow(0L)
     private class ControllerQueueFill(
         val earlier: List<SongItem>,
         var upcoming: List<SongItem>,
@@ -1267,23 +1270,11 @@ class PlaybackService : MediaLibraryService() {
         while (ownsRestart()) {
             if (deadline <= SystemClock.elapsedRealtime()) break
             val account = source.playbackAccountRevision()
-            val selection = coroutineScope {
-                val accountChanged = async { source.playbackAccountRevisions().first { it != account } }
-                val lookup = async {
-                    val first = lookupControllerQueue(listOf(current), ownsRestart, deadline)
-                    val skipped = 0 in first.blockedPreviews
-                    val items = if (skipped) lookupControllerQueue(upcoming, ownsRestart, deadline).items else first.items
-                    ControllerRestartSelection(items.map { it.value }, skipped)
-                }
-                try {
-                    select<ControllerRestartSelection?> {
-                        accountChanged.onAwait { null }
-                        lookup.onAwait { it }
-                    }
-                } finally {
-                    lookup.cancel()
-                    accountChanged.cancel()
-                }
+            val selection = resolveUntilInvalidated({ source.playbackAccountRevisions().first { it != account } }) {
+                val first = lookupControllerQueue(listOf(current), ownsRestart, deadline)
+                val skipped = 0 in first.blockedPreviews
+                val items = if (skipped) lookupControllerQueue(upcoming, ownsRestart, deadline).items else first.items
+                ControllerRestartSelection(items.map { it.value }, skipped)
             }
             if (selection != null && account == source.playbackAccountRevision()) return selection
         }
@@ -1597,11 +1588,7 @@ class PlaybackService : MediaLibraryService() {
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> {
             cancelControllerFill()
-            val selection = browseSelectionRevision
-            val playback = playRequestGeneration.current
-            return resolveBrowseRequest(mediaItems, ownsRequest = {
-                selection == browseSelectionRevision && playRequestGeneration.isCurrent(playback)
-            }) { resolved ->
+            return resolveBrowseRequest(mediaItems, browseSelectionRevision.value, playRequestGeneration.current) { resolved ->
                 if (resolved.isNotEmpty() && playlistOwner == PlaylistOwner.CONTROLLER_SELECTION && player.currentMediaItem != null) {
                     discardPreload()
                     playlistOwner = PlaylistOwner.CONTROLLER_QUEUE
@@ -1619,11 +1606,9 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<M3MediaSession.MediaItemsWithStartPosition> {
             cancelServiceRestart()
             cancelControllerFill()
-            val selection = ++browseSelectionRevision
-            val playback = playRequestGeneration.current
+            val selection = browseSelectionRevision.updateAndGet { it + 1 }
             return resolveBrowseRequest(
-                mediaItems,
-                ownsRequest = { selection == browseSelectionRevision && playRequestGeneration.isCurrent(playback) },
+                mediaItems, selection, playRequestGeneration.current,
                 preferredIndex = startIndex,
             ) { resolved ->
                 if (mediaItems.isNotEmpty() && resolved.isEmpty()) return@resolveBrowseRequest null
@@ -1670,20 +1655,44 @@ class PlaybackService : MediaLibraryService() {
 
     private fun <T : Any> resolveBrowseRequest(
         mediaItems: List<MediaItem>,
-        ownsRequest: () -> Boolean,
+        selection: Long,
+        playback: Int,
         preferredIndex: Int = C.INDEX_UNSET,
         reply: (List<IndexedValue<MediaItem>>) -> T?,
     ): ListenableFuture<T> {
         val future = SettableFuture.create<T>()
-        fun isCurrent() = !future.isCancelled && ownsRequest()
+        fun isCurrent() = !future.isCancelled && selection == browseSelectionRevision.value &&
+            playRequestGeneration.isCurrent(playback)
         val request = scope.launch {
-            val resolved = resolveBrowseBatch(mediaItems, ::isCurrent, preferredIndex = preferredIndex).items
-            val result = if (isCurrent()) reply(resolved) else null
+            val resolved = resolveUntilInvalidated({
+                browseSelectionRevision.combine(playRequestGeneration.changes) { newSelection, newPlayback ->
+                    newSelection != selection || newPlayback != playback
+                }.first { it }
+            }) { resolveBrowseBatch(mediaItems, ::isCurrent, preferredIndex = preferredIndex).items }
+            val result = if (resolved != null && isCurrent()) reply(resolved) else null
             if (result == null) future.setException(UnsupportedOperationException("No playable media at the requested index"))
             else future.set(result)
         }
+        future.addListener({ if (future.isCancelled) request.cancel() }, MoreExecutors.directExecutor())
         request.invokeOnCompletion { failure -> if (failure != null) future.setException(failure) }
         return future
+    }
+
+    private suspend fun <T : Any> resolveUntilInvalidated(
+        invalidated: suspend () -> Unit,
+        lookup: suspend () -> T,
+    ): T? = coroutineScope {
+        val changed = async { invalidated() }
+        val pending = async { lookup() }
+        try {
+            select<T?> {
+                changed.onAwait { null }
+                pending.onAwait { it }
+            }
+        } finally {
+            pending.cancel()
+            changed.cancel()
+        }
     }
 
     private fun rootItem(): MediaItem = folderItem(ROOT_ID, "Arris")
