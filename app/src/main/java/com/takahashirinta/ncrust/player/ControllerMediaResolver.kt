@@ -100,6 +100,7 @@ internal class ControllerMediaResolver(
     ): BrowseBatch {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
         val resolved = arrayOfNulls<BrowseResolution>(mediaItems.size)
+        val completed = BooleanArray(mediaItems.size)
         val order: Iterable<Int> = if (preferredIndex in 1 until mediaItems.size) {
             (preferredIndex until mediaItems.size) + (preferredIndex - 1 downTo 0)
         } else mediaItems.indices
@@ -112,6 +113,7 @@ internal class ControllerMediaResolver(
             } catch (_: Exception) {
                 null
             }
+            completed[index] = true
         }
         // Keep links resolved before the lookup budget expires, in the original playlist order.
         val timedOut = withTimeoutOrNull(lookupBudgetMs) {
@@ -122,8 +124,12 @@ internal class ControllerMediaResolver(
             }
         } == null
         currentCoroutineContext().ensureActive()
-        // A selected track can still use local bytes when the network consumed the entire budget.
-        if (timedOut && mediaItems.size == 1 && resolved[0] == null) lookup(0, cacheOnly = true)
+        // The network deadline can interrupt an item before it reaches its local fallback.
+        if (timedOut) {
+            for (index in order) {
+                if (!completed[index]) lookup(index, cacheOnly = true)
+            }
+        }
         if (!ownsRequest()) return BrowseBatch(emptyList(), emptySet())
         val playPreviews = allowPreviews()
         val blockedPreviews = mutableSetOf<Int>()
@@ -162,15 +168,16 @@ internal class ControllerMediaResolver(
         val (source, songId) = SourceIds.parseMediaId(item.mediaId) ?: return null
         val account = accounts.getValue(source)
         if (source.playbackAccountRevision() != account) return null
+        val level = quality()
+        val cached = if (cacheOnly) recallLocalPlayback(songId, level) ?: return null else null
         // 浏览项只有身份，补全 QQ 取链需要的 songmid 和 media_mid。
         val ref = reference?.takeIf { TrackKey.ofSong(it) == TrackKey(source, songId) && it.isResolvable }
             ?: withContext(Dispatchers.IO) { recoverPayload(context, source, songId) }
             ?: songRefOf(source, songId)
-        val level = quality()
-        val online = !cacheOnly && NetworkAvailability.isOnline(context)
-        if (cacheOnly || reference == null && !online) {
+        if (cached != null) return BrowseResolution(TrackKey.ofSong(ref), cached)
+        val online = NetworkAvailability.isOnline(context)
+        if (reference == null && !online) {
             recallLocalPlayback(songId, level)?.let { return BrowseResolution(TrackKey.ofSong(ref), it) }
-            if (cacheOnly) return null
         }
         if (source.playbackAccountRevision() != account) return null
         val link = if (reference == null && !online) SourceRouter.resolveUrl(ref, level)

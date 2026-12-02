@@ -1811,6 +1811,10 @@ class BackgroundQueueTest {
         verifyControllerRestart(ControllerRestart.BLOCKED_SUCCESSOR)
 
     @Test
+    fun aHangingSuccessorCanStillPlayItsCachedFileBeforeTheTrackBehindIt() =
+        verifyControllerRestart(ControllerRestart.CACHED_SUCCESSOR)
+
+    @Test
     fun retryingTheCurrentControllerFileKeepsItsPendingQueueItems() =
         verifyControllerRestart(ControllerRestart.REPLACED_FILE)
 
@@ -1847,12 +1851,14 @@ class BackgroundQueueTest {
         RECREATED_OFFLINE(961_074L), PAUSED_OFFLINE(961_078L), CHANGED_ACCOUNT(961_086L),
         FULL_FROM_PREVIEW(961_100L), SAME_PREVIEW(961_104L), DEFERRED_HISTORY(961_114L), REPLACED_HISTORY(961_118L),
         LATE_SUCCESSOR(961_122L), PAUSED_SUCCESSOR(961_126L), BLOCKED_SUCCESSOR(961_141L), REPLACED_FILE(961_145L),
-        ENDED_RESTART(961_165L),
+        ENDED_RESTART(961_165L), CACHED_SUCCESSOR(961_169L),
     }
 
     private fun verifyControllerRestart(mode: ControllerRestart) {
         val active = prepareTracks(gapless = false).first()
         val fromCache = mode == ControllerRestart.CACHED
+        val cachedSuccessor = mode == ControllerRestart.CACHED_SUCCESSOR
+        val blockedSuccessor = cachedSuccessor || mode == ControllerRestart.BLOCKED_SUCCESSOR
         val startsInPreview = mode == ControllerRestart.FULL_FROM_PREVIEW || mode == ControllerRestart.SAME_PREVIEW
         val waitsForSuccessor = mode in setOf(ControllerRestart.LATE_SUCCESSOR, ControllerRestart.PAUSED_SUCCESSOR,
             ControllerRestart.REPLACED_FILE, ControllerRestart.ENDED_RESTART)
@@ -1865,6 +1871,7 @@ class BackgroundQueueTest {
             MediaItem.Builder().setMediaId("song:$id").setMediaMetadata(metadata).build()
         }
         if (fromCache) tracks.forEach(::cacheSilence) else assertTrue(OfflineAudioCache.removeSong(app, selected))
+        if (cachedSuccessor) cacheSilence(tracks[2])
         val requestedAfterRestart = mutableListOf<Long>()
         val cancelledOldAccount = CompletableDeferred<Unit>()
         val releaseHistory = CompletableDeferred<Unit>()
@@ -1892,7 +1899,7 @@ class BackgroundQueueTest {
                             if (restarted) {
                                 requestedAfterRestart.add(song.id)
                                 if (waitsForSuccessor && song.id == tracks[2]) releaseSuccessor.await()
-                                if (mode == ControllerRestart.BLOCKED_SUCCESSOR && song.id == tracks[2]) awaitCancellation()
+                                if (blockedSuccessor && song.id == tracks[2]) awaitCancellation()
                                 if (song.id == tracks.first()) {
                                     if (mode == ControllerRestart.SLOW_HISTORY) awaitCancellation()
                                     if (mode == ControllerRestart.DEFERRED_HISTORY || mode == ControllerRestart.REPLACED_HISTORY) {
@@ -2003,11 +2010,18 @@ class BackgroundQueueTest {
                 verifyControllerFillAfterReplacement(fresh, tracks, releaseSuccessor) { requestedAfterRestart.count { it == tracks[2] } }
                 return
             }
-            if (mode == ControllerRestart.BLOCKED_SUCCESSOR) {
+            if (blockedSuccessor) {
                 await("The later item is fetched despite the hanging successor", timeoutMs = 4_000L) {
                     tracks.last() in requestedAfterRestart
                 }
                 finishCurrentTrack()
+                if (cachedSuccessor) {
+                    awaitPlaying(tracks[2], timeoutMs = 18_000L)
+                    main { assertEquals(OfflineContent.FULL, fresh.currentOfflineContent()?.kind) }
+                    finishCurrentTrack()
+                    awaitPlaying(tracks.last())
+                    return
+                }
                 awaitPlaying(tracks.last(), timeoutMs = 17_000L)
                 main {
                     assertEquals(listOf("song:$selected", "song:${tracks.last()}"),
