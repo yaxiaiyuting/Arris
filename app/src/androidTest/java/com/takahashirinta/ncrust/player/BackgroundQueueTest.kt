@@ -32,6 +32,7 @@ import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.cache.OfflineLibrary
 import com.takahashirinta.ncrust.cache.OfflineUrlStore
+import com.takahashirinta.ncrust.cache.offlineContent
 import com.takahashirinta.ncrust.listen.TogetherSession
 import com.takahashirinta.ncrust.local.LocalPlaylistRepository
 import com.takahashirinta.ncrust.network.NetworkAvailability
@@ -2340,6 +2341,94 @@ class BackgroundQueueTest {
     fun systemRestartReopensTheControllerPlaylistFromCacheWhileOffline() = verifyControllerRestart(ControllerRestart.CACHED)
 
     @Test
+    fun systemRestartUsesCompleteCachedAudioAfterAPhoneSeek() = verifyRestartWithCachedPrefix(controllerSelection = false)
+
+    @Test
+    fun systemRestartUsesCompleteCachedAudioAfterAControllerSeek() = verifyRestartWithCachedPrefix(controllerSelection = true)
+
+    @Test
+    fun aCompleteCachedSeekFallbackKeepsTheSavedPreviewIntervalAndTheCurrentSetting() {
+        val id = 962_052L
+        val preview = OfflineContent(OfflineContent.TRIAL, 60, 75)
+        cacheSilence(id, preview, cachedBytes = 32_044)
+        cacheSilence(id, OfflineContent(OfflineContent.TRIAL, 75, 90), level = "standard")
+        cacheSilence(id, level = "standard")
+        fun reopen(preferNonPreview: Boolean = false) = requireNotNull(
+            OfflineUrlStore.recallPlaybackResult(app, id, "higher", preferNonPreview, resumeVariant = preview.variant),
+        )
+        assertEquals("higher", reopen().actualLevel)
+        cacheSilence(id, preview, level = "lossless")
+        assertEquals("lossless", reopen().actualLevel)
+        assertEquals(preview.variant, reopen().offlineContent().variant)
+        assertEquals(OfflineContent.FULL, reopen(preferNonPreview = true).offlineContent().kind)
+    }
+
+    private fun verifyRestartWithCachedPrefix(controllerSelection: Boolean) {
+        val id = if (controllerSelection) 962_051L else 962_050L
+        val warmup = prepareTracks(gapless = false).first()
+        val track = warmup.copy(id = id)
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val oldLevel = settings.getInt(QualityLadder.KEY_MOBILE, 1)
+        settings.edit().putInt(QualityLadder.KEY_MOBILE, 1).apply()
+        cacheSilence(id)
+        val initial = if (controllerSelection) warmup else track
+        val scenario = launchQueue(listOf(initial))
+        try {
+            awaitPlaying(initial.id)
+            val original = onMain { requireNotNull(PlaybackService.instance) }
+            if (controllerSelection) {
+                val future = onMain {
+                    MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
+                }
+                try {
+                    val controller = future.get(8, TimeUnit.SECONDS)
+                    main {
+                        val items = listOf(track, warmup).map {
+                            MediaItem.Builder().setMediaId("song:${it.id}").build()
+                        }
+                        controller.setMediaItems(items, 0, 8_000L)
+                        controller.prepare()
+                        controller.play()
+                    }
+                    await("Controller selection saved its queue and 8-second start") {
+                        original.player.isPlaying && original.player.currentPosition in 8_000L..10_999L &&
+                            PlaybackStateManager.controllerQueueForResume(app, TrackKey.ofSong(track)) != null
+                    }
+                } finally {
+                    main { MediaController.releaseFuture(future) }
+                }
+            } else {
+                main {
+                    original.onStartCommand(
+                        PlaybackCommands.intent(app).putExtra("action", "seek").putExtra("position", 8_000L), 0, 0,
+                    )
+                }
+            }
+            removeTask(scenario)
+            main { original.stopSelf() }
+            await("The original service was released") { PlaybackService.instance == null }
+            cacheSilence(id, cachedBytes = 32_044)
+            cacheSilence(id, level = "standard")
+
+            val restored = startServiceForSystemCallback(Service.START_STICKY)
+            await("The offline service resumes beyond the prefix using the complete standard file") {
+                val uri = restored.player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
+                restored.player.isPlaying && restored.playingTrackKey()?.id == id &&
+                    OfflineKeys.keyOf(uri)?.let(OfflineKeys::levelOf) == "standard" &&
+                    restored.player.currentPosition in 8_000L..11_999L
+            }
+        } finally {
+            scenario.close()
+            ActivityScenario.launch(MainActivity::class.java).use { reopened ->
+                reopened.onActivity {
+                    settings.edit().putInt(QualityLadder.KEY_MOBILE, oldLevel).apply()
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun systemRestartStartsANewlyAdvancedControllerTrackBeforeItsOldOffset() =
         verifyControllerStartCheckpoint(automatic = true)
 
@@ -3376,14 +3465,16 @@ class BackgroundQueueTest {
         assertEquals(Lifecycle.State.DESTROYED, scenario.state)
     }
 
-    private fun cacheSilence(songId: Long, content: OfflineContent = OfflineContent(OfflineContent.FULL), level: String = "higher") {
+    private fun cacheSilence(
+        songId: Long, content: OfflineContent = OfflineContent(OfflineContent.FULL), level: String = "higher", cachedBytes: Int? = null,
+    ) {
         val silence = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
         val url = OfflineKeys.withContentKey("https://offline.invalid/$songId.wav", songId, level, content)
         val key = requireNotNull(OfflineKeys.keyOf(url))
         val cache = OfflineAudioCache.get(app)
         cache.removeResource(key)
         OfflineUrlStore.rememberResult(app, SongUrlResult(url, level, 0L, "wav", null, cachedContent = content))
-        writeCacheSpan(key, 0L, silence)
+        writeCacheSpan(key, 0L, cachedBytes?.let(silence::copyOf) ?: silence)
         cache.applyContentMetadataMutations(key, ContentMetadataMutations().also {
             ContentMetadataMutations.setContentLength(it, silence.size.toLong())
         })

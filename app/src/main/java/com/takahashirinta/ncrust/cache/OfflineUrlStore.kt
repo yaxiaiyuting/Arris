@@ -328,9 +328,20 @@ object OfflineUrlStore {
     /** Reopen the recorded variant only if Media3 can find bytes for it. */
     internal fun recallPlaybackResult(
         context: Context, songId: Long, level: String, preferNonPreview: Boolean = false,
+        resumeVariant: String? = null,
     ): SongUrlResult? {
-        val (key, record) = recallRecord(context, songId, level, preferNonPreview) { OfflineAudioCache.coversStart(context, it) }
-            ?: return null
+        val (key, record) = synchronized(this) {
+            val index = indexLocked(context)
+            // A cached prefix cannot guarantee that the saved seek is readable.
+            val complete = resumeVariant?.let { variant ->
+                index.recallRecord(songId, level, preferNonPreview) { key ->
+                    val content = index.record(key)?.content
+                    content?.variant == variant && (!preferNonPreview || content.kind != OfflineContent.TRIAL) &&
+                        OfflineAudioCache.isComplete(context, key)
+                }
+            }
+            complete ?: index.recallRecord(songId, level, preferNonPreview) { OfflineAudioCache.coversStart(context, it) }
+        } ?: return null
         val storedLevel = OfflineKeys.levelOf(key)
         val actualLevel = storedLevel ?: level
         Log.i("OfflineUrlStore", "offline cache hit songId=$songId key=$key")

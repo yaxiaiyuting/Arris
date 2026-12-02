@@ -19,6 +19,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.common.util.UnstableApi
@@ -161,7 +162,7 @@ object OfflineAudioCache {
     internal fun contentLengthForUri(uri: Uri): Long = runCatching {
         val current = cache?.storage ?: return@runCatching 0L
         val key = cacheKeyFor(uri.toString(), uri.host)
-        androidx.media3.datasource.cache.ContentMetadata.getContentLength(current.getContentMetadata(key))
+        ContentMetadata.getContentLength(current.getContentMetadata(key))
             .coerceAtLeast(0L)
     }.getOrDefault(0L)
 
@@ -175,6 +176,14 @@ object OfflineAudioCache {
         // Media3 1.9.0 guards both the span index and getCachedLength with this monitor.
         synchronized(current) {
             OfflineKeys.coversStart { offset, length -> current.getCachedLength(key, offset, length) }
+        }
+    }.getOrDefault(false)
+
+    internal fun isComplete(context: Context, key: String): Boolean = runCatching {
+        val current = get(context)
+        synchronized(current) {
+            val length = ContentMetadata.getContentLength(current.getContentMetadata(key))
+            length > 0L && current.isCached(key, 0L, length)
         }
     }.getOrDefault(false)
 

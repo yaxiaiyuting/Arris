@@ -99,6 +99,7 @@ internal class ControllerMediaResolver(
         lookupBudgetMs: Long = BROWSE_LOOKUP_BUDGET_MS,
         parallel: Boolean = false,
         parallelism: Int = BoundedParallel.DEFAULT_MAX_CONCURRENCY,
+        resumeVariant: String? = null,
     ): BrowseBatch {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
         val resolved = arrayOfNulls<BrowseResolution>(mediaItems.size)
@@ -109,7 +110,8 @@ internal class ControllerMediaResolver(
         suspend fun lookup(index: Int, cacheOnly: Boolean = false) {
             if (!ownsRequest()) return
             resolved[index] = try {
-                resolveBrowseItem(mediaItems[index], accounts, references?.getOrNull(index), cacheOnly)
+                val variant = resumeVariant.takeIf { index == preferredIndex.coerceAtLeast(0) }
+                resolveBrowseItem(mediaItems[index], accounts, references?.getOrNull(index), cacheOnly, variant)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -165,13 +167,14 @@ internal class ControllerMediaResolver(
         accounts: Map<MusicSource, Long>,
         reference: SongItem?,
         cacheOnly: Boolean,
+        resumeVariant: String?,
     ): BrowseResolution? {
         if (item.localConfiguration != null) return null
         val (source, songId) = SourceIds.parseMediaId(item.mediaId) ?: return null
         val account = accounts.getValue(source)
         if (source.playbackAccountRevision() != account) return null
         val level = quality()
-        val cached = if (cacheOnly) recallLocalPlayback(songId, level) ?: return null else null
+        val cached = if (cacheOnly) recallLocalPlayback(songId, level, resumeVariant) ?: return null else null
         // 浏览项只有身份，补全 QQ 取链需要的 songmid 和 media_mid。
         val ref = reference?.takeIf { TrackKey.ofSong(it) == TrackKey(source, songId) && it.isResolvable }
             ?: withContext(Dispatchers.IO) { recoverPayload(context, source, songId) }
@@ -179,21 +182,21 @@ internal class ControllerMediaResolver(
         if (cached != null) return BrowseResolution(TrackKey.ofSong(ref), cached)
         val online = NetworkAvailability.isOnline(context)
         if (reference == null && !online) {
-            recallLocalPlayback(songId, level)?.let { return BrowseResolution(TrackKey.ofSong(ref), it) }
+            recallLocalPlayback(songId, level, resumeVariant)?.let { return BrowseResolution(TrackKey.ofSong(ref), it) }
         }
         if (source.playbackAccountRevision() != account) return null
         val link = if (reference == null && !online) SourceRouter.resolveUrl(ref, level)
-            else resolveWithCacheFallback(ref, source, level, online)
+            else resolveWithCacheFallback(ref, source, level, online, resumeVariant)
         if (link == null) return null
         return BrowseResolution(TrackKey.ofSong(ref), link)
     }
 
     private suspend fun resolveWithCacheFallback(
-        song: SongItem, source: MusicSource, level: String, online: Boolean,
+        song: SongItem, source: MusicSource, level: String, online: Boolean, resumeVariant: String?,
     ): SongUrlResult? = resolveOfflineFirst(
         online = online,
         source = source,
-        offline = { recallLocalPlayback(song.id, level) },
+        offline = { recallLocalPlayback(song.id, level, resumeVariant) },
         preferredFile = { allowPreviews() || it.offlineContent().kind != OfflineContent.TRIAL },
         network = {
             SourceRouter.resolveUrl(song, level)?.let(ResolveOutcome::ok)
@@ -201,9 +204,12 @@ internal class ControllerMediaResolver(
         },
     ).result
 
-    private suspend fun recallLocalPlayback(songId: Long, level: String): SongUrlResult? = withContext(Dispatchers.IO) {
-        OfflineUrlStore.recallPlaybackResult(context, songId, level, preferNonPreview = !allowPreviews())
-    }
+    private suspend fun recallLocalPlayback(songId: Long, level: String, resumeVariant: String?): SongUrlResult? =
+        withContext(Dispatchers.IO) {
+            OfflineUrlStore.recallPlaybackResult(
+                context, songId, level, preferNonPreview = !allowPreviews(), resumeVariant = resumeVariant,
+            )
+        }
 
     private fun applyBrowseResolution(
         item: MediaItem,

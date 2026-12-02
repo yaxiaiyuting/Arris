@@ -1253,16 +1253,16 @@ class PlaybackService : MediaLibraryService() {
             if (queue.advanceAfterCurrent) {
                 if (resumeEndedControllerQueue(selected, earlier, upcoming, deadline, revision)) return true
             } else {
+                val startPosition = savedPosition ?: PlaybackStateManager.getSongPosition(this, selected.id)
+                val resumeVariant = queue.content?.variant.orEmpty().takeIf { startPosition > 0L }
                 val selection = resolveStandalonePlayback(revision) {
-                    resolveControllerRestartSelection(selected, upcoming, deadline, ::ownsRestart)
+                    resolveControllerRestartSelection(selected, upcoming, deadline, resumeVariant, ::ownsRestart)
                 }
                 if (!ownsRestart()) return false
                 if (selection != null && selection.items.isNotEmpty()) {
                     val position = if (selection.startsAtBeginning) 0L else {
                         val updated = selection.items[0].localConfiguration?.offlineContent(this)
-                        positionForReplacementFile(selected.id, queue.content, updated) {
-                            savedPosition ?: PlaybackStateManager.getSongPosition(this, selected.id)
-                        }
+                        positionForReplacementFile(selected.id, queue.content, updated) { startPosition }
                     }
                     val remaining = upcoming.takeUnless { selection.startsAtBeginning }
                     startControllerRestart(selection.items, position, buildControllerFill(earlier, remaining, selection.items, deadline))
@@ -1351,9 +1351,13 @@ class PlaybackService : MediaLibraryService() {
         current: SongItem,
         upcoming: ControllerQueueSegment,
         deadline: Long,
+        resumeVariant: String?,
         ownsRestart: () -> Boolean,
-    ): ControllerRestartSelection? = resolveWithCurrentAccounts(setOf(current.musicSource), deadline, ownsRestart) {
-        val first = lookupControllerQueue(savedControllerSegment(listOf(current)), ownsRestart, deadline)
+    ): ControllerRestartSelection? = resolveWithCurrentAccounts(setOf(current.musicSource), deadline, ownsRestart) { budget ->
+        val first = controllerMediaResolver.resolve(
+            listOf(songItem(current)), ownsRestart, references = listOf(current),
+            lookupBudgetMs = budget, resumeVariant = resumeVariant,
+        )
         val skipped = 0 in first.blockedPreviews
         val items = if (skipped) lookupControllerQueue(upcoming, ownsRestart, deadline, parallel = true).items else first.items
         ControllerRestartSelection(items.map { it.value }, skipped)

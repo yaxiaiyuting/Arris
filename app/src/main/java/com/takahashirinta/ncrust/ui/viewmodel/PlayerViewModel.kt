@@ -1785,7 +1785,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         needsPreload = false
         refreshGaplessSetting()
 
-        val prefs = getApplication<Application>().getSharedPreferences("ncrust_settings", 0)
+        val app = getApplication<Application>()
+        val prefs = app.getSharedPreferences("ncrust_settings", 0)
         val requestedQuality = if (quality.isNotEmpty()) quality else effectivePreferredLevel(prefs)
         // v2.2.1 · P0：**自动路径不得自己升回原档位**。
         // 只有用户在列表/队列里点播（USER）与手动切档（QUALITY_SWITCH）才照请求走；
@@ -1811,7 +1812,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         // B4：决定这首歌的起播位置。没有记录（或已播完被清除）就是 0 —— 即
         // 「每首歌自动从 0 分 0 秒播放对齐」；有记录则从上次退出点续播。
         val resumeMs = if (startPositionMs >= 0) startPositionMs
-        else PlaybackStateManager.getSongPosition(getApplication(), songId)
+        else PlaybackStateManager.getSongPosition(app, songId)
+        val cachedResumeVariant = resumeFileVariant?.takeIf { resumeMs > 0L }
         latestRetryRequest = RetryRequest(
             track, fetchVersion, title, artist, artworkUrl, resumeMs, effectivePrivilege, roomGeneration, startPlaying, resumeFileVariant,
         )
@@ -1819,7 +1821,6 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         resumedFromMs.value = resumeMs
         fun announceResume(positionMs: Long) {
             if (positionMs <= 0L || roomGeneration != null) return
-            val app = getApplication<Application>()
             val text = stringsForCode(getSavedLanguageCode(app)).resumeFromFormat(formatDuration(positionMs))
             Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
         }
@@ -1846,7 +1847,9 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
         // Fast path: URL was preloaded and cached for THIS requested level — skip network round-trip.
         // 缓存条目带档位:播放失败降档重试时,绝不会把上一档(可能已证明播不出声)的 URL 原样喂回。
-        val cachedEntry = freshPreload(track, selectedQuality)
+        val cachedEntry = freshPreload(track, selectedQuality)?.takeUnless {
+            cachedResumeVariant != null && !NetworkAvailability.isOnline(app)
+        }
         if (cachedEntry != null) {
             val cachedResult = cachedEntry.asResult()
             val entitlement = classifyEntitlement(track.source, cachedResult, selectedQuality, effectivePrivilege)
@@ -1914,7 +1917,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
         playJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val outcome = fetchUrlOfflineFirst(ref, selectedQuality) {
+                val outcome = fetchUrlOfflineFirst(ref, selectedQuality, cachedResumeVariant) {
                     ownsSelection() && track.source.playbackAccountRevision() == account
                 }
                 withContext(Dispatchers.Main) {
@@ -1989,21 +1992,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         }
     }
 
-    /**
-     * v2.0.0 · T3：离线优先取链。**在线路径与 v1.9.3 逐字一致**，只在「明确离线」时换个顺序：
-     *
-     * | 网络 | 顺序 | 结果 |
-     * |---|---|---|
-     * | 明确离线（[NetworkAvailability.isOnline] == false） | 先 [recallOfflineCache] | 命中 ⇒ 一个字节都不发，立刻起播 |
-     * | 明确离线但缓存没命中 | 照旧走 [SongUrlFetcher.fetch] | 与旧版完全一样（慢，但不会因为一次网络判断把歌静默跳过） |
-     * | 在线 / 判断失败（保守按在线） | 照旧 [SongUrlFetcher.fetch] → 失败再回落缓存 | 与 v1.9.3 逐字一致 |
-     *
-     * 只读一次系统网络状态、不开线程也不注册监听器；[NetworkAvailability] 的异常一律返回
-     * true（按在线处理），与本仓库其它调用方（HomeScreen / AppWarmup）同一个判据。
-     */
+    /** 在线先取链，离线只查缓存。已保存的断点优先使用同版本的完整缓存。 */
     private suspend fun fetchUrlOfflineFirst(
         ref: SongItem,
         level: String,
+        resumeVariant: String? = null,
         ownsResult: () -> Boolean,
     ): ResolveOutcome {
         val app = getApplication<Application>()
@@ -2011,7 +2004,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         return com.takahashirinta.ncrust.player.resolveOfflineFirst(
             online = NetworkAvailability.isOnline(app),
             source = TrackKey.of(ref.source, ref.id).source,
-            offline = { OfflineUrlStore.recallPlaybackResult(app, songId, level, preferNonPreview = !trialPlaybackEnabled()) },
+            offline = {
+                OfflineUrlStore.recallPlaybackResult(
+                    app, songId, level, preferNonPreview = !trialPlaybackEnabled(), resumeVariant = resumeVariant,
+                )
+            },
             preferredFile = { trialPlaybackEnabled() || it.offlineContent().kind != OfflineContent.TRIAL },
             network = {
                 val outcome = SourceRouter.resolveUrlOutcome(ref, level)
@@ -2476,7 +2473,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     BoundedParallel.runAll(aux)
                 }
                 val outcome = if (cached == null) withContext(Dispatchers.IO) {
-                    fetchUrlOfflineFirst(songRefOf(nextTrack.source, songId, sourceId, mediaId), quality, ::ownsPreload)
+                    fetchUrlOfflineFirst(songRefOf(nextTrack.source, songId, sourceId, mediaId), quality, ownsResult = ::ownsPreload)
                 } else null
                 if (!ownsPreload() || quality != requestedPreloadLevel(nextTrack)) return@launch
                 val result = cached?.asResult() ?: outcome?.result
