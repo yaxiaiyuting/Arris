@@ -877,8 +877,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             // v4.1.7：真的出声了 ⇒ 「连续网络故障」这一轮结束（与 PlaybackGuard 里
             // 「播出声才清零」同一个判据），下一次抖动从 2s 重新退避。
             if (playing) networkWait.reset()
-            // 兜底：车机 / 媒体键等不经过 playUrl 的起播路径也补一次 startplay。
-            // 同曲去重由 reportStartplay 负责，playUrl 已经报过时这里是空操作。
+            // 从暂停或缓冲进入实际播放时检查上报。无缝接续也从媒体项切换回调检查。
             if (playing) reportStartplay(currentSongId.value ?: -1L)
         }
         PlaybackService.onTrackStarted = { sid ->
@@ -1643,9 +1642,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     /**
      * 开始播一首就发 startplay（听歌打卡的第一步，让这首歌进「最近播放」）。
      *
-     * 挂点：手动起播 [PlaybackService.playUrl]（通过 `onTrackStarted`）与无缝接续
-     * [PlaybackService.onSongTransitioned] —— 都是「这一首真的开始播了」的时刻；
-     * 预载 / 取链阶段不发（那可能早一分钟）。
+     * 播放状态和媒体项切换都会触发检查。只有 Media3 正在播放这首曲目时才上报，
+     * 包括已经处于播放态的无缝接续。准备好但仍暂停的曲目等实际起播再上报。
      *
      * 与其他上报同一条抑制规则：试听片段不发 —— 45 秒片段不该进「最近播放」。
      * 试听标记由账号侧接线（`currentIsTrial`），本函数只留出这一个判定位置，
@@ -1656,6 +1654,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         // 车机路径的试听标记随实际切换到的媒体项发布。
         if (currentIsTrial.value || !currentContentKnown) return
         if (songId <= 0 || songId == lastStartReportedSongId) return
+        val service = PlaybackService.instance ?: return
+        if (!service.player.isPlaying || service.playingTrackKey()?.id != songId) return
         lastStartReportedSongId = songId
         // startplay 的字段里没有 wifi（参考实现如此），所以这里不传网络状态。
         PlayReporter.reportStart(songId)
@@ -2939,7 +2939,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     internal fun replayCurrent() {
         val track = PlaybackService.instance?.replayEndedItem() ?: return
         beginListening(track.id, restart = true)
-        if (isPlaying.value) reportStartplay(track.id)
+        reportStartplay(track.id)
     }
 
     fun seekTo(position: Long) {

@@ -1979,8 +1979,7 @@ class PlaybackService : MediaLibraryService() {
         }
         player.playWhenReady = startPlaying
         player.prepare()
-        // 手动起播（点歌 / 下一首 / 上一首 / 降档重试）的「开始播放」时点。
-        // 重复上报由 PlayerViewModel 按 songId 去重，这里不做业务判断。
+        // 同步手动路径的收听曲目。上报在 ViewModel 核对实际播放状态后触发。
         mediaSongId?.takeIf { it > 0L }?.let { onTrackStarted?.invoke(it) }
     }
 

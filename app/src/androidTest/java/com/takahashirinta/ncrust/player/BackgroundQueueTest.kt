@@ -787,6 +787,71 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aPreparedControllerItemReportsStartOnlyWhenPlaybackActuallyBegins() {
+        val active = prepareTracks(gapless = false).first()
+        val tracks = listOf(961_095L, 961_096L).map { id ->
+            active.copy(id = SourceIds.biliId(id), source = MusicSource.BILIBILI.key, sourceId = "au:$id")
+        }
+        val items = tracks.map { song ->
+            MediaItem.Builder().setMediaId(requireNotNull(SourceIds.mediaId(MusicSource.BILIBILI, song.id))).build()
+        }
+        val playlist = requireNotNull(LocalPlaylistRepository.createLocalOnly(app, "车机起播上报夹具"))
+        fun blockedReports() = ReportGateStats.counter.snapshot().blockedBiliToNetease ?: 0L
+        try {
+            tracks.forEach { requireNotNull(LocalPlaylistRepository.addTrack(app, playlist.key, it)) }
+            launchQueue(listOf(active)).use {
+                awaitPlaying(active.id)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.BILIBILI)) }
+                val future = onMain {
+                    val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+                    MediaController.Builder(app, token).buildAsync()
+                }
+                try {
+                    val controller = future.get(8, TimeUnit.SECONDS)
+                    val before = blockedReports()
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String) =
+                                SongUrlResult("asset:///playback-regression-silence.wav", level)
+                        })
+                        controller.pause()
+                    }
+                    await("The old selection is paused") { !service.player.playWhenReady }
+                    main {
+                        controller.setMediaItems(items)
+                        controller.prepare()
+                    }
+                    await("The first controller track is prepared while paused") {
+                        service.player.playbackState == Player.STATE_READY && !service.player.isPlaying &&
+                            service.playingTrackKey()?.id == tracks[0].id
+                    }
+                    assertEquals("Preparing a paused track must not attempt a start report", before, blockedReports())
+                    main { controller.play() }
+                    awaitPlaying(tracks[0].id)
+                    assertEquals(before + 1, blockedReports())
+                    main { controller.pause() }
+                    await("The controller track is paused") { !service.player.isPlaying }
+                    main { controller.play() }
+                    awaitPlaying(tracks[0].id)
+                    assertEquals("Continuing the same track must not report twice", before + 1, blockedReports())
+                    finishCurrentTrack()
+                    awaitPlaying(tracks[1].id)
+                    assertEquals("Gapless playback also reports the new track", before + 2, blockedReports())
+                } finally {
+                    main {
+                        MediaController.releaseFuture(future)
+                        SourceRouter.register(original)
+                        app.playback.stopService()
+                    }
+                }
+            }
+        } finally {
+            assertTrue(LocalPlaylistRepository.deletePlaylist(app, playlist.key))
+        }
+    }
+
+    @Test
     fun returningToAnEarlierControllerItemRestoresItsCatalogMetadata() {
         val active = prepareTracks(gapless = false).first()
         val ids = listOf(961_048L, 961_049L)
