@@ -2347,6 +2347,91 @@ class BackgroundQueueTest {
     fun systemRestartUsesCompleteCachedAudioAfterAControllerSeek() = verifyRestartWithCachedPrefix(controllerSelection = true)
 
     @Test
+    fun aCachedRangeFailureKeepsTheRestoredControllerQueueUntilNetworkReturns() {
+        val successor = prepareTracks(gapless = false).first()
+        val track = successor.copy(id = 962_053L, name = "部分缓存夹具")
+        assertTrue(OfflineAudioCache.removeSong(app, track.id))
+        cacheSilence(track.id)
+        val errors = LinkedBlockingQueue<PlaybackFailure>()
+        val requests = LinkedBlockingQueue<Long>()
+        val url = "asset:///playback-regression-silence.wav?after=range-failure"
+        launchQueue(listOf(successor)).use { scenario ->
+            awaitPlaying(successor.id)
+            val source = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val originalError = onMain { requireNotNull(PlaybackService.onPlaybackError) }
+            val original = onMain { requireNotNull(PlaybackService.instance) }
+            try {
+                val future = onMain {
+                    MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
+                }
+                try {
+                    val controller = future.get(8, TimeUnit.SECONDS)
+                    main {
+                        val items = listOf(track, successor).map { MediaItem.Builder().setMediaId("song:${it.id}").build() }
+                        controller.setMediaItems(items, 0, 8_000L)
+                        controller.prepare()
+                        controller.play()
+                    }
+                    await("The controller has saved the selected track and its queue") {
+                        original.player.isPlaying && original.playingTrackKey()?.id == track.id &&
+                            original.player.currentPosition >= 8_000L &&
+                            PlaybackStateManager.controllerQueueForResume(app, TrackKey.ofSong(track)) != null
+                    }
+                } finally {
+                    main { MediaController.releaseFuture(future) }
+                }
+                removeTask(scenario)
+                main { original.stopSelf() }
+                await("The original controller service was released") { PlaybackService.instance == null }
+                cacheSilence(track.id, cachedBytes = 32_044)
+                main {
+                    PlaybackService.onPlaybackError = { id, failure, failedUrl ->
+                        if (id == track.id) errors.add(failure)
+                        originalError(id, failure, failedUrl)
+                    }
+                    SourceRouter.register(object : MusicSourceProvider by source {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                            requests.add(song.id)
+                            if (!NetworkAvailability.isOnline(app)) return null
+                            return SongUrlResult(url, level, cachedContent = OfflineContent(OfflineContent.FULL))
+                        }
+
+                        override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome =
+                            resolveUrl(song, level)?.let(ResolveOutcome::ok)
+                                ?: ResolveOutcome.failed(ResolveFailureKind.NETWORK, MusicSource.NETEASE)
+                    })
+                }
+                val service = startServiceForSystemCallback(Service.START_STICKY)
+                assertTrue(errors.poll(12, TimeUnit.SECONDS)?.looksLikeSource == true)
+                SystemClock.sleep(3_000L)
+                main {
+                    assertTrue("The failed source must keep controller ownership", service.controllerOwnsQueue)
+                    assertFalse("The phone retry must not reopen the incomplete cache", service.hasPlayableItem())
+                }
+                assertTrue(requests.isEmpty())
+                setFixtureWifi(true)
+                assertEquals(track.id, requests.poll(24, TimeUnit.SECONDS))
+                await("The original controller item resumes at its failed seek") {
+                    service.controllerOwnsQueue && service.player.isPlaying &&
+                        service.playingTrackKey()?.id == track.id &&
+                        service.player.currentPosition in 8_000L..12_999L && service.player.mediaItemCount == 2
+                }
+                main { service.player.seekToNextMediaItem() }
+                awaitPlaying(successor.id)
+            } finally {
+                main {
+                    PlaybackService.onPlaybackError = originalError
+                    SourceRouter.register(source)
+                }
+                ActivityScenario.launch(MainActivity::class.java).use { reopened ->
+                    reopened.onActivity { app.playback.stopService() }
+                }
+                setFixtureWifi(false)
+            }
+        }
+    }
+
+    @Test
     fun aCompleteCachedSeekFallbackKeepsTheSavedPreviewIntervalAndTheCurrentSetting() {
         val id = 962_052L
         val preview = OfflineContent(OfflineContent.TRIAL, 60, 75)
