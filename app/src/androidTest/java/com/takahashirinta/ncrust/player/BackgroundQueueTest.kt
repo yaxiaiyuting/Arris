@@ -1354,6 +1354,14 @@ class BackgroundQueueTest {
         verifyControllerRestart(ControllerRestart.SLOW_HISTORY)
 
     @Test
+    fun systemRestartRestoresEarlierControllerItemsAfterPlaybackHasResumed() =
+        verifyControllerRestart(ControllerRestart.DEFERRED_HISTORY)
+
+    @Test
+    fun aNewAppSelectionCancelsLateControllerHistory() =
+        verifyControllerRestart(ControllerRestart.REPLACED_HISTORY)
+
+    @Test
     fun systemRestartSkipsAConfirmedDisabledPreviewWithinTheControllerPlaylist() =
         verifyControllerRestart(ControllerRestart.SKIP_PREVIEW)
 
@@ -1384,7 +1392,7 @@ class BackgroundQueueTest {
     private enum class ControllerRestart(val firstId: Long) {
         FRESH(961_050L), CACHED(961_054L), SLOW_HISTORY(961_058L), SKIP_PREVIEW(961_062L), MISSING_CURRENT(961_066L),
         RECREATED_OFFLINE(961_074L), PAUSED_OFFLINE(961_078L), CHANGED_ACCOUNT(961_086L),
-        FULL_FROM_PREVIEW(961_100L), SAME_PREVIEW(961_104L),
+        FULL_FROM_PREVIEW(961_100L), SAME_PREVIEW(961_104L), DEFERRED_HISTORY(961_114L), REPLACED_HISTORY(961_118L),
     }
 
     private fun verifyControllerRestart(mode: ControllerRestart) {
@@ -1402,6 +1410,8 @@ class BackgroundQueueTest {
         if (fromCache) tracks.forEach(::cacheSilence) else assertTrue(OfflineAudioCache.removeSong(app, selected))
         val requestedAfterRestart = mutableListOf<Long>()
         val cancelledOldAccount = CompletableDeferred<Unit>()
+        val releaseHistory = CompletableDeferred<Unit>()
+        val cancelledHistory = CompletableDeferred<Unit>()
         var restarted = false
         val silent = "asset:///playback-regression-silence.wav"
         val scenario = launchQueue(listOf(active))
@@ -1423,7 +1433,16 @@ class BackgroundQueueTest {
                                 song.id == selected && requestedAfterRestart.isEmpty()
                             if (restarted) {
                                 requestedAfterRestart.add(song.id)
-                                if (mode == ControllerRestart.SLOW_HISTORY && song.id == tracks.first()) awaitCancellation()
+                                if (song.id == tracks.first()) {
+                                    if (mode == ControllerRestart.SLOW_HISTORY) awaitCancellation()
+                                    if (mode == ControllerRestart.DEFERRED_HISTORY || mode == ControllerRestart.REPLACED_HISTORY) {
+                                        try {
+                                            releaseHistory.await()
+                                        } finally {
+                                            if (!releaseHistory.isCompleted) cancelledHistory.complete(Unit)
+                                        }
+                                    }
+                                }
                                 if (mode == ControllerRestart.MISSING_CURRENT && song.id == selected) return null
                             }
                             if (oldAccount) {
@@ -1499,6 +1518,7 @@ class BackgroundQueueTest {
             val expectedRequests = when (mode) {
                 ControllerRestart.CACHED -> emptyList()
                 ControllerRestart.CHANGED_ACCOUNT -> listOf(selected) + tracks.drop(1) + tracks.first()
+                ControllerRestart.MISSING_CURRENT -> tracks.drop(1)
                 else -> tracks.drop(1) + tracks.first()
             }
             if (mode == ControllerRestart.MISSING_CURRENT) {
@@ -1512,19 +1532,52 @@ class BackgroundQueueTest {
             }
             val skippedPreview = mode == ControllerRestart.SKIP_PREVIEW
             val resumedId = if (skippedPreview) tracks[2] else selected
-            awaitPlaying(resumedId, timeoutMs = if (mode == ControllerRestart.SLOW_HISTORY) 20_000L else 8_000L)
-            main {
-                val restoredTracks = when (mode) {
-                    ControllerRestart.SLOW_HISTORY -> tracks.drop(1)
-                    ControllerRestart.SKIP_PREVIEW -> tracks - selected
-                    else -> tracks
+            awaitPlaying(resumedId, timeoutMs = 8_000L)
+            if (mode == ControllerRestart.REPLACED_HISTORY) {
+                await("The restored queue is still fetching its earlier item") { tracks.first() in requestedAfterRestart }
+                setFixtureWifi(false)
+                ActivityScenario.launch(MainActivity::class.java).use { newSelection ->
+                    newSelection.onActivity { app.playback.queue.replaceAndPlay(listOf(active), enterFm = false, startIndex = 0) }
+                    awaitPlaying(active.id)
+                    await("The app selection stopped the previous queue's request") { cancelledHistory.isCompleted }
+                    main {
+                        assertFalse(fresh.controllerOwnsQueue)
+                        assertEquals(1, fresh.player.mediaItemCount)
+                        assertEquals(null, PlaybackStateManager.controllerQueueForResume(app, TrackKey.ofSong(active)))
+                    }
                 }
-                assertEquals("The new service restores its ready items in queue order", restoredTracks.map { "song:$it" },
-                    List(fresh.player.mediaItemCount) { fresh.player.getMediaItemAt(it).mediaId })
+                return
+            }
+            if (mode == ControllerRestart.DEFERRED_HISTORY) {
+                main {
+                    assertEquals(3, fresh.player.mediaItemCount)
+                    assertEquals(tracks, PlaybackStateManager.controllerQueueForResume(app,
+                        TrackKey.of(MusicSource.NETEASE.key, selected))?.tracks?.map { it.id })
+                    fresh.player.seekTo(10_000L)
+                    releaseHistory.complete(Unit)
+                }
+            }
+            val restoredTracks = when (mode) {
+                ControllerRestart.SLOW_HISTORY -> tracks.drop(1)
+                ControllerRestart.SKIP_PREVIEW -> tracks - selected
+                else -> tracks
+            }
+            await("The restored controller playlist has the ready items in queue order") {
+                fresh.player.mediaItemCount == restoredTracks.size &&
+                    List(fresh.player.mediaItemCount) { fresh.player.getMediaItemAt(it).mediaId } == restoredTracks.map { "song:$it" }
+            }
+            if (mode == ControllerRestart.SLOW_HISTORY) {
+                await("The persisted playlist drops the missing earlier item after the lookup budget", timeoutMs = 17_000L) {
+                    PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, selected))
+                        ?.tracks?.map { it.id } == restoredTracks
+                }
+            }
+            main {
                 assertEquals(restoredTracks.indexOf(resumedId), fresh.player.currentMediaItemIndex)
                 if (skippedPreview || mode == ControllerRestart.FULL_FROM_PREVIEW) {
                     assertTrue("A different media timeline starts from the beginning", fresh.player.currentPosition < 3_000L)
                 } else assertTrue(fresh.player.currentPosition >= 8_000L)
+                if (mode == ControllerRestart.DEFERRED_HISTORY) assertTrue(fresh.player.currentPosition >= 10_000L)
                 if (mode == ControllerRestart.FULL_FROM_PREVIEW) {
                     assertEquals(0L, PlaybackStateManager.getSongPosition(app, selected))
                 }
