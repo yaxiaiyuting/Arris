@@ -1545,9 +1545,15 @@ class PlaybackService : MediaLibraryService() {
 
         canRestoreCurrentItem = room == null
         val startPlaying = intent.getBooleanExtra("startPlaying", true)
+        val requestedPosition = intent.getLongExtra("startPositionMs", 0L)
+        val content = controllerPlaylist?.let { OfflineUrlStore.contentForUrl(this, url) }
+        val position = if (controllerPlaylist != null) {
+            val previous = controllerPlaylist.items[controllerPlaylist.index].localConfiguration?.offlineContent(this)
+            positionForReplacementFile(songId, previous, content) { requestedPosition }
+        } else requestedPosition
         if (!startPlaying) resetPlaybackRecovery()
         persistPlaybackState(startPlaying)
-        playUrl(url, intent.getLongExtra("startPositionMs", 0L), startPlaying, controllerPlaylist)
+        playUrl(url, position, startPlaying, controllerPlaylist, content)
         persistServiceResumeIntent()
         if (!isServiceStarted) updateNotify()
         return true

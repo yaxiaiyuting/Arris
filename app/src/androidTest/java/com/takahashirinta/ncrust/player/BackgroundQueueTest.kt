@@ -1021,6 +1021,73 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun anAppControllerRetryKeepsOffsetsOnlyWithinTheSameFileTimeline() {
+        val active = prepareTracks(gapless = false).first()
+        val tracks = (961_160L..961_162L).toList()
+        val selected = tracks[1]
+        assertTrue(OfflineAudioCache.removeSong(app, selected))
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val playPreviews = TrialPlaybackSetting.read(settings)
+        val asset = "asset:///playback-regression-silence.wav"
+        val clip = OfflineContent(OfflineContent.TRIAL, 60, 75)
+        val full = OfflineContent(OfflineContent.FULL)
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                withController { controller ->
+                    main {
+                        settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String) = SongUrlResult(
+                                asset, level, cachedContent = if (song.id == selected) clip else full,
+                            )
+                        })
+                        controller.setMediaItems(tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }, 1, 8_000L)
+                        controller.prepare()
+                    }
+                    awaitPlaying(selected)
+                    await("The controller preview has its original timeline and siblings") {
+                        service.currentOfflineContent()?.variant == clip.variant && service.player.mediaItemCount == 3
+                    }
+                    fun retry(version: String, content: OfflineContent): String = onMain {
+                        val url = OfflineKeys.withContentKey("$asset?retry=$version", selected, "standard", content)
+                        val link = OfflineUrlStore.rememberResult(app, SongUrlResult(url, "standard", cachedContent = content)).url
+                        assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app).putExtra("songId", selected)
+                            .putExtra("startPositionMs", 8_000L).putExtra("url", link)))
+                        link
+                    }
+                    val sameClip = retry("same-clip", clip)
+                    await("An application retry can retain the same preview offset") {
+                        service.player.isPlaying && service.player.currentMediaItem?.localConfiguration?.uri?.toString() == sameClip
+                    }
+                    main {
+                        assertTrue(service.player.currentPosition >= 8_000L)
+                        service.player.seekTo(8_000L)
+                    }
+                    val fullTrack = retry("full", full)
+                    await("The application-provided full file takes over") {
+                        service.player.isPlaying && service.player.currentMediaItem?.localConfiguration?.uri?.toString() == fullTrack
+                    }
+                    main {
+                        assertTrue("The preview offset is invalid for the full file", service.player.currentPosition < 3_000L)
+                        assertEquals(0L, PlaybackStateManager.getSongPosition(app, selected))
+                        assertEquals(3, service.player.mediaItemCount)
+                        assertEquals(1, service.player.currentMediaItemIndex)
+                    }
+                }
+            } finally {
+                main {
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, playPreviews).apply()
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun aPreparedControllerItemReportsStartOnlyWhenPlaybackActuallyBegins() {
         val active = prepareTracks(gapless = false).first()
         val tracks = listOf(961_095L, 961_096L).map { id ->
