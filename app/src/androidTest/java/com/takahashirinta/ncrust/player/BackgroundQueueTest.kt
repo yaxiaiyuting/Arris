@@ -2482,6 +2482,76 @@ class BackgroundQueueTest {
     @Test
     fun aHoleBetweenCachedSpansKeepsTheControllerQueue() = verifyGappedCacheRecovery(controllerSelection = true)
 
+    @Test
+    fun aBiliStreamCanWaitForItsPartiallyCachedAudio() {
+        val warmup = prepareTracks(gapless = false).first()
+        val au = 962_086L
+        val track = warmup.copy(id = SourceIds.biliId(au), source = MusicSource.BILIBILI.key, sourceId = "au:$au")
+        val host = "upos-sz-mirrorhw.bilivideo.com"
+        val url = "https://$host/arris-fixtures/recovery-$au.wav?fixture=1"
+        val key = OfflineAudioCache.cacheKeyFor(url, host)
+        assertEquals("bili:recovery-$au.wav", key)
+        assertEquals(null, OfflineKeys.keyOf(url))
+        val cache = OfflineAudioCache.get(app)
+        cache.removeResource(key)
+        val audio = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
+        writeCacheSpan(key, 0L, audio.copyOf(32_044))
+        cache.applyContentMetadataMutations(key, ContentMetadataMutations().also {
+            ContentMetadataMutations.setContentLength(it, audio.size.toLong())
+        })
+        val failures = LinkedBlockingQueue<PlaybackFailure>()
+        val requests = LinkedBlockingQueue<SongItem>()
+        launchQueue(listOf(warmup)).use {
+            awaitPlaying(warmup.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val provider = onMain { requireNotNull(SourceRouter.provider(MusicSource.BILIBILI)) }
+            val previous = onMain { requireNotNull(PlaybackService.onPlaybackError) }
+            try {
+                main {
+                    PlaybackService.onPlaybackError = { id, failure, failedUrl ->
+                        previous(id, failure, failedUrl)
+                        if (id == track.id) failures.add(failure)
+                    }
+                    SourceRouter.register(object : MusicSourceProvider by provider {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                            requests.add(song)
+                            return if (NetworkAvailability.isOnline(app)) SongUrlResult(
+                                "asset:///playback-regression-silence.wav?bili-miss=1", level,
+                                cachedContent = OfflineContent(OfflineContent.FULL),
+                            ) else null
+                        }
+                    })
+                    val command = PlaybackCommands.intent(app).putExtra("url", url)
+                        .putExtra("songId", track.id).putExtra("sourceKey", track.source)
+                        .putExtra("sourceId", track.sourceId).putExtra("title", "B站缓存缺口夹具")
+                        .putExtra("startPositionMs", 8_000L).putExtra("playRevision", app.playback.beginUserPlayIntent())
+                    PlaybackCommands.putFileContent(command, OfflineContent(OfflineContent.FULL))
+                    service.onStartCommand(command, 0, 0)
+                }
+                assertTrue(failures.poll(12, TimeUnit.SECONDS)?.looksLikeSource == true)
+                main {
+                    assertTrue("Recovery recognizes the same cache key as Media3", service.waitingForUncachedAudio)
+                    assertEquals(track.id, PlaybackStateManager.serviceResumeState(app)?.songId)
+                }
+                assertTrue(requests.isEmpty())
+                setFixtureWifi(true)
+                val requested = requireNotNull(requests.poll(6, TimeUnit.SECONDS))
+                assertEquals(track.id, requested.id)
+                assertEquals(track.sourceId, requested.sourceId)
+                awaitPlaying(track.id)
+                main { assertTrue(service.player.currentPosition in 8_000L..10_999L) }
+            } finally {
+                main {
+                    PlaybackService.onPlaybackError = previous
+                    SourceRouter.register(provider)
+                    app.playback.stopService()
+                }
+                setFixtureWifi(false)
+                cache.removeResource(key)
+            }
+        }
+    }
+
     private fun verifyGappedCacheRecovery(controllerSelection: Boolean) {
         val successor = prepareTracks(gapless = false).first()
         val track = successor.copy(id = if (controllerSelection) 962_081L else 962_080L, name = "音频缺段夹具")

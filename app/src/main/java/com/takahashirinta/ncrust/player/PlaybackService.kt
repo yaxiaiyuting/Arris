@@ -2153,10 +2153,10 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun hasOfflineCacheMiss(failure: PlaybackFailure, uri: Uri?): Boolean {
-        if (!failure.looksLikeSource || (uri?.scheme != "https" && uri?.scheme != "http") ||
+        if (uri == null || !failure.looksLikeSource || (uri.scheme != "https" && uri.scheme != "http") ||
             NetworkAvailability.isOnline(this)
         ) return false
-        val key = OfflineKeys.keyOf(uri.toString()) ?: return false
+        val key = OfflineAudioCache.cacheKeyFor(uri.toString(), uri.host)
         return OfflineAudioCache.hasIncompleteFile(this, key)
     }
 
