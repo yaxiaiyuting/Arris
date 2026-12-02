@@ -2516,17 +2516,41 @@ class BackgroundQueueTest {
     fun controllerRestartCanResumeInTheCachedTailOfAGappedFile() =
         verifyRestartWithCachedPrefix(controllerSelection = true, cachedTail = true)
 
-    private fun verifyExplicitOfflineSeek(controllerSelection: Boolean, cachedTail: Boolean = false) {
+    @Test
+    fun phoneCanSeekIntoTheCachedTailWhenThePreviewIsDisabled() =
+        verifyExplicitOfflineSeek(controllerSelection = false, cachedTail = true, hiddenPreview = true)
+
+    @Test
+    fun controllerCanSeekIntoTheCachedTailWhenThePreviewIsDisabled() =
+        verifyExplicitOfflineSeek(controllerSelection = true, cachedTail = true, hiddenPreview = true)
+
+    @Test
+    fun phoneRestartResumesTheCachedTailWhenThePreviewIsDisabled() =
+        verifyRestartWithCachedPrefix(controllerSelection = false, cachedTail = true, hiddenPreview = true)
+
+    @Test
+    fun controllerRestartResumesTheCachedTailWhenThePreviewIsDisabled() =
+        verifyRestartWithCachedPrefix(controllerSelection = true, cachedTail = true, hiddenPreview = true)
+
+    private fun verifyExplicitOfflineSeek(
+        controllerSelection: Boolean, cachedTail: Boolean = false, hiddenPreview: Boolean = false,
+    ) {
         val warmup = prepareTracks(gapless = false).first()
-        val firstId = if (cachedTail) 962_082L else 962_070L
+        val firstId = when {
+            hiddenPreview -> 962_094L
+            cachedTail -> 962_082L
+            else -> 962_070L
+        }
         val id = if (controllerSelection) firstId + 1L else firstId
         val position = if (cachedTail) 17_000L else 8_000L
         val level = if (cachedTail) "higher" else "standard"
         val track = warmup.copy(id = id, name = "指定起播位置夹具 $id")
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val oldLevel = settings.getInt(QualityLadder.KEY_MOBILE, 1)
+        val oldTrial = TrialPlaybackSetting.read(settings)
         settings.edit().putInt(QualityLadder.KEY_MOBILE, 1).apply()
-        cacheOfflineSeekFixture(id, cachedTail)
+        if (hiddenPreview) settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
+        cacheOfflineSeekFixture(id, cachedTail, hiddenPreview)
         launchQueue(listOf(warmup)).use {
             try {
                 awaitPlaying(warmup.id)
@@ -2536,12 +2560,13 @@ class BackgroundQueueTest {
                 await("The explicit seek uses the expected cache at its position") {
                     val uri = service.player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
                     service.playingTrackKey()?.id == id && service.player.isPlaying &&
-                        OfflineKeys.keyOf(uri)?.let(OfflineKeys::levelOf) == level &&
+                        OfflineKeys.keyOf(uri) == OfflineKeys.key(id, level) &&
                         service.player.currentPosition in position..(position + 2_999L)
                 }
             } finally {
                 main {
-                    settings.edit().putInt(QualityLadder.KEY_MOBILE, oldLevel).apply()
+                    settings.edit().putInt(QualityLadder.KEY_MOBILE, oldLevel)
+                        .putBoolean(TrialPlaybackSetting.KEY, oldTrial).apply()
                     app.playback.stopService()
                 }
             }
@@ -3082,8 +3107,14 @@ class BackgroundQueueTest {
         }
     }
 
-    private fun verifyRestartWithCachedPrefix(controllerSelection: Boolean, cachedTail: Boolean = false) {
-        val firstId = if (cachedTail) 962_084L else 962_050L
+    private fun verifyRestartWithCachedPrefix(
+        controllerSelection: Boolean, cachedTail: Boolean = false, hiddenPreview: Boolean = false,
+    ) {
+        val firstId = when {
+            hiddenPreview -> 962_096L
+            cachedTail -> 962_084L
+            else -> 962_050L
+        }
         val id = if (controllerSelection) firstId + 1L else firstId
         val position = if (cachedTail) 17_000L else 8_000L
         val level = if (cachedTail) "higher" else "standard"
@@ -3091,7 +3122,9 @@ class BackgroundQueueTest {
         val track = warmup.copy(id = id)
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val oldLevel = settings.getInt(QualityLadder.KEY_MOBILE, 1)
+        val oldTrial = TrialPlaybackSetting.read(settings)
         settings.edit().putInt(QualityLadder.KEY_MOBILE, 1).apply()
+        if (hiddenPreview) settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
         cacheSilence(id)
         val initial = if (controllerSelection) warmup else track
         val scenario = launchQueue(listOf(initial))
@@ -3109,33 +3142,35 @@ class BackgroundQueueTest {
             removeTask(scenario)
             main { original.stopSelf() }
             await("The original service was released") { PlaybackService.instance == null }
-            cacheOfflineSeekFixture(id, cachedTail)
+            cacheOfflineSeekFixture(id, cachedTail, hiddenPreview)
 
             val restored = startServiceForSystemCallback(Service.START_STICKY)
             await("The offline service resumes beyond the gap from a playable cache") {
                 val uri = restored.player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
                 restored.player.isPlaying && restored.playingTrackKey()?.id == id &&
-                    OfflineKeys.keyOf(uri)?.let(OfflineKeys::levelOf) == level &&
+                    OfflineKeys.keyOf(uri) == OfflineKeys.key(id, level) &&
                     restored.player.currentPosition in position..(position + 3_999L)
             }
         } finally {
             scenario.close()
             ActivityScenario.launch(MainActivity::class.java).use { reopened ->
                 reopened.onActivity {
-                    settings.edit().putInt(QualityLadder.KEY_MOBILE, oldLevel).apply()
+                    settings.edit().putInt(QualityLadder.KEY_MOBILE, oldLevel)
+                        .putBoolean(TrialPlaybackSetting.KEY, oldTrial).apply()
                     app.playback.stopService()
                 }
             }
         }
     }
 
-    private fun cacheOfflineSeekFixture(id: Long, cachedTail: Boolean) {
+    private fun cacheOfflineSeekFixture(id: Long, cachedTail: Boolean, hiddenPreview: Boolean) {
         assertTrue(OfflineAudioCache.removeSong(app, id))
         if (cachedTail) cacheSilenceWithGap(id, prefixBytes = 128_044)
         else {
             cacheSilence(id, cachedBytes = 32_044)
             cacheSilence(id, level = "standard")
         }
+        if (hiddenPreview) cacheSilence(id, OfflineContent(OfflineContent.TRIAL, 60, 75))
     }
 
     private fun selectFixtureControllerQueue(service: PlaybackService, tracks: List<SongItem>, startPositionMs: Long) {

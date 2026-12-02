@@ -335,24 +335,27 @@ object OfflineUrlStore {
     ): SongUrlResult? {
         val (key, record) = synchronized(this) {
             val index = indexLocked(context)
-            fun cachedPrefix() = index.recallRecord(songId, level, preferNonPreview) {
-                OfflineAudioCache.coversStart(context, it)
+            fun playbackAllowed(content: OfflineContent?) = !preferNonPreview || content?.kind != OfflineContent.TRIAL
+            fun cachedPrefix(includeDisabledPreview: Boolean = false) = index.recallRecord(songId, level, preferNonPreview) {
+                (includeDisabledPreview || playbackAllowed(index.record(it)?.content)) && OfflineAudioCache.coversStart(context, it)
             }
-            if (seek == null) return@synchronized cachedPrefix()
+            if (seek == null) return@synchronized cachedPrefix(includeDisabledPreview = true)
             fun cacheForSeek() = index.recallRecord(songId, level, preferNonPreview) { key ->
                 val content = index.record(key)?.content
-                content != null && (!preferNonPreview || content.kind != OfflineContent.TRIAL) &&
+                content != null && playbackAllowed(content) &&
                     (seek.variant == null || content.variant == seek.variant) && OfflineAudioCache.hasStartBytes(context, key)
             }
-            val first = if (seek.variant == null) cachedPrefix() ?: cacheForSeek() else null
-            val variant = seek.variant ?: first?.second?.content?.variant ?: return@synchronized null
+            fun allowedStart() = cachedPrefix() ?: cacheForSeek()
+            val first = if (seek.variant == null) allowedStart() else null
+            val variant = seek.variant ?: first?.second?.content?.variant
             // A cached prefix cannot guarantee that the saved seek is readable.
-            val complete = index.recallRecord(songId, level, preferNonPreview) { key ->
+            val complete = if (variant == null) null else index.recallRecord(songId, level, preferNonPreview) { key ->
                 val content = index.record(key)?.content
-                content?.variant == variant && (!preferNonPreview || content.kind != OfflineContent.TRIAL) &&
-                    OfflineAudioCache.isComplete(context, key)
+                content?.variant == variant && playbackAllowed(content) && OfflineAudioCache.isComplete(context, key)
             }
-            complete ?: if (seek.completeOnly) null else first ?: cachedPrefix() ?: cacheForSeek()
+            if (complete != null || seek.completeOnly) return@synchronized complete
+            val allowed = if (seek.variant == null) first else allowedStart()
+            allowed ?: if (preferNonPreview) cachedPrefix(includeDisabledPreview = true) else null
         } ?: return null
         val storedLevel = OfflineKeys.levelOf(key)
         val actualLevel = storedLevel ?: level
