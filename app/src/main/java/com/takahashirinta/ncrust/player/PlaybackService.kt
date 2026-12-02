@@ -1264,7 +1264,10 @@ class PlaybackService : MediaLibraryService() {
                         playback.resumeAfterServiceRestart(savedTrack, revision, saved)
                 if (!resumed && playRequestGeneration.isCurrent(revision) &&
                     !hasActivePlaybackIntent() && !hasPendingPlayback()
-                ) stopSelfResult(startId)
+                ) {
+                    PlaybackStateManager.saveServiceResumeIntent(this@PlaybackService, false)
+                    stopSelfResult(startId)
+                }
             } finally {
                 if (cacheMissRestart === restart) cacheMissRestart = null
             }
@@ -1283,6 +1286,7 @@ class PlaybackService : MediaLibraryService() {
         val upcoming = savedControllerSegment(forward.subList(1, forward.size))
         val selected = forward.first()
         while (ownsRestart()) {
+            val cache = restartCacheCheck()
             val online = routes.snapshot().online
             val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
             if (queue.advanceAfterCurrent) {
@@ -1305,7 +1309,7 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             if (!ownsRestart() || (online && routes.snapshot().online)) return false
-            awaitRestartNetwork(routes, revision)
+            awaitRestartSourceChange(routes, revision, cache)
         }
         return false
     }
@@ -1359,30 +1363,47 @@ class PlaybackService : MediaLibraryService() {
         }, lookup)
 
     private suspend fun awaitAppRestartSource(saved: PlaybackStateManager.SavedState, revision: Int): Boolean {
-        if (!ownsServiceRestart(revision)) return false
         val routes = DefaultNetworkObserver(this)
-        if (!routes.snapshot().online) {
+        while (ownsServiceRestart(revision) && !routes.snapshot().online) {
+            val cache = restartCacheCheck()
             val level = currentQualityLevel()
             val playableOffline = withContext(Dispatchers.IO) {
                 val position = saved.resumePositionMs ?: PlaybackStateManager.getSongPosition(applicationContext, saved.songId)
                 OfflineUrlStore.recallPlaybackResult(
                     applicationContext, saved.songId, level,
-                    preferNonPreview = !TrialPlaybackSetting.read(settings),
+                    preferNonPreview = !cache.allowTrial,
                     seek = if (position > 0L) CachedSeek(saved.resumeFileVariant) else null,
                 ) != null
             }
             if (!ownsServiceRestart(revision)) return false
-            if (!playableOffline && !routes.snapshot().online) awaitRestartNetwork(routes, revision)
+            if (playableOffline && cache.allowTrial == trialPlaybackAllowed.value) break
+            if (!routes.snapshot().online) awaitRestartSourceChange(routes, revision, cache)
         }
         return ownsServiceRestart(revision)
     }
 
-    private suspend fun awaitRestartNetwork(routes: DefaultNetworkObserver, revision: Int) {
+    private data class RestartSourceUpdate(val endWait: Boolean, val cache: RecoveryCacheCheck)
+
+    private fun restartCacheCheck() = RecoveryCacheCheck(OfflineAudioCache.playbackChanges.value, trialPlaybackAllowed.value)
+
+    private fun restartSourceUpdates(routes: DefaultNetworkObserver, revision: Int) = combine(
+        routes.changes(), OfflineAudioCache.playbackChanges, trialPlaybackAllowed,
+        TogetherSession.memberPlayback, playRequestGeneration.changes,
+    ) { route, cacheRevision, allowTrial, member, playback ->
+        RestartSourceUpdate(
+            route.online || member.generation != null || playback != revision,
+            RecoveryCacheCheck(cacheRevision, allowTrial),
+        )
+    }
+
+    private suspend fun awaitRestartSourceChange(
+        routes: DefaultNetworkObserver, revision: Int, previousCache: RecoveryCacheCheck,
+    ) {
         PlaybackStateManager.saveServiceResumeIntent(this, true)
-        combine(routes.changes(), TogetherSession.memberPlayback, playRequestGeneration.changes) { route, member, playback ->
-            route.online || member.generation != null || playback != revision
-        }.first { it }
-        PlaybackStateManager.saveServiceResumeIntent(this, false)
+        val update = restartSourceUpdates(routes, revision).first { it.endWait || it.cache != previousCache }
+        if (update.endWait && playRequestGeneration.isCurrent(revision)) {
+            PlaybackStateManager.saveServiceResumeIntent(this, false)
+        }
     }
 
     private suspend fun awaitSavedCacheMissSource(saved: PlaybackStateManager.SavedState, revision: Int): Boolean {
@@ -1391,16 +1412,11 @@ class PlaybackService : MediaLibraryService() {
         val ready = withTimeoutOrNull(deadlineMs - System.currentTimeMillis()) {
             if (ownsServiceRestart(revision) && !routes.snapshot().online) {
                 PlaybackStateManager.saveServiceResumeIntent(this@PlaybackService, true)
-                combine(
-                    routes.changes(), OfflineAudioCache.playbackChanges, trialPlaybackAllowed,
-                    TogetherSession.memberPlayback, playRequestGeneration.changes,
-                ) { route, _, _, member, playback ->
-                    route.online || member.generation != null || playback != revision
-                }.first { done ->
-                    done || completeRecoveryCache(
+                restartSourceUpdates(routes, revision).first { update ->
+                    update.endWait || completeRecoveryCache(
                         saved.songId, currentQualityLevel(), saved.resumeFileVariant,
-                        trialPlaybackAllowed.value,
-                    ) != null
+                        update.cache.allowTrial,
+                    ) != null && trialPlaybackAllowed.value == update.cache.allowTrial
                 }
             }
             ownsServiceRestart(revision)

@@ -2532,6 +2532,14 @@ class BackgroundQueueTest {
     fun controllerRestartResumesTheCachedTailWhenThePreviewIsDisabled() =
         verifyRestartWithCachedPrefix(controllerSelection = true, cachedTail = true, hiddenPreview = true)
 
+    @Test
+    fun phoneRestartResumesWhenItsFirstCacheFileArrivesOffline() =
+        verifyRestartWithCachedPrefix(controllerSelection = false, awaitingCache = true)
+
+    @Test
+    fun controllerRestartResumesWhenItsFirstCacheFileArrivesOffline() =
+        verifyRestartWithCachedPrefix(controllerSelection = true, awaitingCache = true)
+
     private fun verifyExplicitOfflineSeek(
         controllerSelection: Boolean, cachedTail: Boolean = false, hiddenPreview: Boolean = false,
     ) {
@@ -3153,8 +3161,10 @@ class BackgroundQueueTest {
 
     private fun verifyRestartWithCachedPrefix(
         controllerSelection: Boolean, cachedTail: Boolean = false, hiddenPreview: Boolean = false,
+        awaitingCache: Boolean = false,
     ) {
         val firstId = when {
+            awaitingCache -> 962_104L
             hiddenPreview -> 962_096L
             cachedTail -> 962_084L
             else -> 962_050L
@@ -3171,7 +3181,8 @@ class BackgroundQueueTest {
         if (hiddenPreview) settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
         cacheSilence(id)
         val initial = if (controllerSelection) warmup else track
-        val scenario = launchQueue(listOf(initial))
+        val initialQueue = if (awaitingCache && !controllerSelection) listOf(initial, warmup) else listOf(initial)
+        val scenario = launchQueue(initialQueue)
         try {
             awaitPlaying(initial.id)
             val original = onMain { requireNotNull(PlaybackService.instance) }
@@ -3186,14 +3197,32 @@ class BackgroundQueueTest {
             removeTask(scenario)
             main { original.stopSelf() }
             await("The original service was released") { PlaybackService.instance == null }
-            cacheOfflineSeekFixture(id, cachedTail, hiddenPreview)
+            if (awaitingCache) assertTrue(OfflineAudioCache.removeSong(app, id))
+            else cacheOfflineSeekFixture(id, cachedTail, hiddenPreview)
 
             val restored = startServiceForSystemCallback(Service.START_STICKY)
+            if (awaitingCache) {
+                await("The service waits offline with the ordinary saved checkpoint") {
+                    val checkpoint = PlaybackStateManager.serviceResumeState(app)
+                    !restored.hasPlayableItem() && checkpoint?.songId == id && checkpoint.resumeNetworkDeadlineMs == null
+                }
+                cacheWholeFixtureThroughDataSource(id, initiallyUsable = true)
+            }
             await("The offline service resumes beyond the gap from a playable cache") {
                 val uri = restored.player.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
                 restored.player.isPlaying && restored.playingTrackKey()?.id == id &&
                     OfflineKeys.keyOf(uri) == OfflineKeys.key(id, level) &&
                     restored.player.currentPosition in position..(position + 3_999L)
+            }
+            if (awaitingCache) {
+                await("The original controller queue is ready") { !controllerSelection || restored.player.mediaItemCount == 2 }
+                main {
+                    assertFalse(NetworkAvailability.isOnline(app))
+                    assertEquals(controllerSelection, restored.controllerOwnsQueue)
+                    if (controllerSelection) restored.player.seekToNextMediaItem()
+                    else app.playback.queue.skip(forward = true)
+                }
+                awaitPlaying(warmup.id)
             }
         } finally {
             scenario.close()
@@ -3204,6 +3233,7 @@ class BackgroundQueueTest {
                     app.playback.stopService()
                 }
             }
+            if (awaitingCache) OfflineAudioCache.removeSong(app, id)
         }
     }
 
