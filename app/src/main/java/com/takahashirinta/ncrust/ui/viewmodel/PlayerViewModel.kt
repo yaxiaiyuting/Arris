@@ -2172,7 +2172,10 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         }
         if (failure.looksLikeSource) {
             val service = PlaybackService.instance
-            if (service?.controllerOwnsQueue == true || service?.waitingForUncachedAudio == true) return
+            if (service?.controllerOwnsQueue == true || service?.waitingForUncachedAudio == true) {
+                isPlaying.value = false
+                return
+            }
             currentTrack?.let(preloadCache::remove)
             latestRetryRequest = latestRetryRequest?.copy(positionMs = currentPosition.value)
             onUrlUnavailable(songId, lastRequestedLevel, lastPlayOrigin,
@@ -2954,7 +2957,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     fun togglePlayPause() {
         queue.cancelPendingSelection()
-        if (!isPlaying.value && PlaybackService.instance?.resumePendingControllerSkip() == true) return
+        if (!isPlaying.value && PlaybackService.instance?.resumePendingControllerPlayback() == true) return
         if (!isPlaying.value && resumeUnpreparedSelection()) return
         isPlaying.value = !isPlaying.value
         if (!isPlaying.value) invalidatePlaybackIntent()

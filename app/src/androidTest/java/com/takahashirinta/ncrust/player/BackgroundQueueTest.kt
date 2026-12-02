@@ -2357,25 +2357,38 @@ class BackgroundQueueTest {
 
     @Test
     fun offlineControllerCacheMissRetainsTheCheckpointThroughAnotherServiceRecreation() =
-        verifyCachedRangeWait(controllerSelection = true, recreateWhileWaiting = true)
+        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.RECREATE)
 
     @Test
     fun offlinePhoneCacheMissRetainsTheCheckpointThroughAnotherServiceRecreation() =
-        verifyCachedRangeWait(controllerSelection = false, recreateWhileWaiting = true)
+        verifyCachedRangeWait(controllerSelection = false, CachedRangeFollowUp.RECREATE)
 
     @Test
     fun losingTheDefaultRouteCancelsTheInFlightCachedRangeRecovery() =
-        verifyCachedRangeWait(controllerSelection = true, dropNetworkDuringRetry = true)
+        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.LOSE_ROUTE)
+
+    @Test
+    fun controllerPlayResumesThePausedQueueAfterACachedRangeFailure() =
+        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.CONTROLLER_PLAY)
+
+    @Test
+    fun phonePlayResumesThePausedControllerQueueAfterACachedRangeFailure() =
+        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.PHONE_PLAY)
+
+    private enum class CachedRangeFollowUp { WAIT, RECREATE, LOSE_ROUTE, CONTROLLER_PLAY, PHONE_PLAY }
 
     private fun verifyCachedRangeWait(
-        controllerSelection: Boolean, recreateWhileWaiting: Boolean = false, dropNetworkDuringRetry: Boolean = false,
+        controllerSelection: Boolean, followUp: CachedRangeFollowUp = CachedRangeFollowUp.WAIT,
     ) {
         val successor = prepareTracks(gapless = false).first()
-        val firstId = when {
-            dropNetworkDuringRetry -> 962_058L
-            recreateWhileWaiting -> 962_055L
-            else -> 962_053L
+        val firstId = when (followUp) {
+            CachedRangeFollowUp.WAIT -> 962_053L
+            CachedRangeFollowUp.RECREATE -> 962_055L
+            CachedRangeFollowUp.LOSE_ROUTE -> 962_058L
+            CachedRangeFollowUp.CONTROLLER_PLAY -> 962_064L
+            CachedRangeFollowUp.PHONE_PLAY -> 962_065L
         }
+        val manualPlay = followUp == CachedRangeFollowUp.CONTROLLER_PLAY || followUp == CachedRangeFollowUp.PHONE_PLAY
         val track = successor.copy(id = if (controllerSelection) firstId else firstId + 1L, name = "部分缓存夹具")
         assertTrue(OfflineAudioCache.removeSong(app, track.id))
         cacheSilence(track.id)
@@ -2412,7 +2425,7 @@ class BackgroundQueueTest {
                         override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
                             requests.add(song.id)
                             if (!NetworkAvailability.isOnline(app)) return null
-                            if (dropNetworkDuringRetry && song.id == track.id && firstRetry.complete(Unit)) {
+                            if (followUp == CachedRangeFollowUp.LOSE_ROUTE && song.id == track.id && firstRetry.complete(Unit)) {
                                 try {
                                     awaitCancellation()
                                 } finally {
@@ -2434,7 +2447,7 @@ class BackgroundQueueTest {
                     assertEquals(controllerSelection, service.controllerOwnsQueue)
                     assertFalse("The retry must wait instead of reopening the incomplete cache", service.hasPlayableItem())
                 }
-                if (recreateWhileWaiting) {
+                if (followUp == CachedRangeFollowUp.RECREATE) {
                     val before = onMain { PlaybackStateManager.serviceResumeState(app) }
                     assertEquals("The failed seek must remain restorable", track.id, before?.songId)
                     val position = requireNotNull(before?.resumePositionMs)
@@ -2454,12 +2467,14 @@ class BackgroundQueueTest {
                     }
                     assertEquals("The next service must not open the same missing range", null, errors.poll(6, TimeUnit.SECONDS))
                     assertTrue(requests.isEmpty())
-                } else {
+                } else if (!manualPlay) {
                     assertEquals("A confirmed offline miss must wait for a route", null, requests.poll(17, TimeUnit.SECONDS))
                 }
-                setFixtureWifi(true)
-                assertEquals(track.id, requests.poll(6, TimeUnit.SECONDS))
-                if (dropNetworkDuringRetry) {
+                if (manualPlay) resumePausedCacheMiss(service, requests, usePhone = followUp == CachedRangeFollowUp.PHONE_PLAY)
+                else setFixtureWifi(true)
+                val request: Long? = requests.poll(6, TimeUnit.SECONDS)
+                assertEquals("Playback requests the original track", track.id, request)
+                if (followUp == CachedRangeFollowUp.LOSE_ROUTE) {
                     await("The first recovery lookup is suspended") { firstRetry.isCompleted }
                     setFixtureWifi(false)
                     await("Losing the default route cancels the lookup", timeoutMs = 4_000L) {
@@ -2467,7 +2482,8 @@ class BackgroundQueueTest {
                     }
                     assertEquals(null, requests.poll(3, TimeUnit.SECONDS))
                     setFixtureWifi(true)
-                    assertEquals(track.id, requests.poll(6, TimeUnit.SECONDS))
+                    val renewed: Long? = requests.poll(6, TimeUnit.SECONDS)
+                    assertEquals(track.id, renewed)
                 }
                 await("The original item resumes at its failed seek") {
                     val queueRestored = if (controllerSelection) service.player.mediaItemCount == 2 else app.playback.queue.index == 0
@@ -2489,6 +2505,32 @@ class BackgroundQueueTest {
                 }
                 setFixtureWifi(false)
             }
+        }
+    }
+
+    private fun resumePausedCacheMiss(service: PlaybackService, requests: LinkedBlockingQueue<Long>, usePhone: Boolean) {
+        val future = onMain {
+            MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
+        }
+        try {
+            val controller = future.get(8, TimeUnit.SECONDS)
+            main {
+                assertTrue(controller.isCommandAvailable(Player.COMMAND_PLAY_PAUSE))
+                controller.pause()
+            }
+            await("Pausing revokes automatic cache-miss playback") {
+                !service.player.playWhenReady && PlaybackStateManager.serviceResumeState(app) == null
+            }
+            setFixtureWifi(true)
+            assertEquals("Reconnecting while paused must not start recovery", null, requests.poll(4, TimeUnit.SECONDS))
+            main {
+                if (usePhone) {
+                    assertFalse(app.playback.isPlaying.value)
+                    app.playback.togglePlayPause()
+                } else controller.play()
+            }
+        } finally {
+            main { MediaController.releaseFuture(future) }
         }
     }
 

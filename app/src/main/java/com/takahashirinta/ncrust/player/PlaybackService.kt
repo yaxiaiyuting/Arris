@@ -203,7 +203,9 @@ class PlaybackService : MediaLibraryService() {
         val controllerPlaylist: ControllerPlaylist?,
         val waitForNetwork: Boolean,
     )
+    private data class PausedControllerCacheMiss(val playback: FailedPlayback, val revision: Int)
     private var failedPlayback: FailedPlayback? = null
+    private var pausedControllerCacheMiss: PausedControllerCacheMiss? = null
     internal val waitingForUncachedAudio: Boolean get() = failedPlayback?.waitForNetwork == true
     private var playbackRecoveryJob: Job? = null
 
@@ -1151,7 +1153,7 @@ class PlaybackService : MediaLibraryService() {
             }
             "pause" -> {
                 PlaybackStateManager.saveServiceResumeIntent(this, false)
-                interruptPlayback(rememberControllerSkip = true)
+                interruptPlayback(rememberControllerQueue = true)
                 player.pause()
             }
             "resume" -> { resumePlayback() }
@@ -1564,6 +1566,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun cancelPlaybackTransition() {
         controllerTrialSkip = null
+        pausedControllerCacheMiss = null
         val pending = playbackTransitionJob
         playbackTransitionJob = null
         if (pending?.isActive == true) {
@@ -2155,27 +2158,34 @@ class PlaybackService : MediaLibraryService() {
     private fun resetPlaybackRecovery() {
         playbackRecovery.reset()
         failedPlayback = null
+        pausedControllerCacheMiss = null
         playbackRecoveryJob?.cancel()
         playbackRecoveryJob = null
     }
 
-    private fun interruptPlayback(rememberControllerSkip: Boolean = false) {
-        val skip = controllerTrialSkip?.takeIf {
-            rememberControllerSkip && ownsServiceRestart(it.revision) && controllerOwnsQueue && !hasPlayableItem()
-        }
+    private fun interruptPlayback(rememberControllerQueue: Boolean = false) {
+        val rememberQueue = rememberControllerQueue && controllerOwnsQueue && !hasPlayableItem()
+        val skip = controllerTrialSkip?.takeIf { rememberQueue && ownsServiceRestart(it.revision) }
+        val cacheMiss = if (rememberQueue && ownsServiceRestart(playRequestGeneration.current)) {
+            failedPlayback?.takeIf { it.waitForNetwork && it.controllerPlaylist != null }
+                ?: pausedControllerCacheMiss?.takeIf { ownsServiceRestart(it.revision) }?.playback
+        } else null
         cancelPlaybackTransition()
         resetPlaybackRecovery()
         onPlaybackInterrupted?.invoke()
-        // Pause revokes the old request. An explicit play can issue a new request for this queue.
-        controllerTrialSkip = skip?.copy(revision = playRequestGeneration.current)
+        // Pause revokes automatic playback; an explicit play can resume this queue.
+        val revision = playRequestGeneration.current
+        controllerTrialSkip = skip?.copy(revision = revision)
+        pausedControllerCacheMiss = cacheMiss?.let { PausedControllerCacheMiss(it, revision) }
     }
 
     /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
-    private fun canRecoverPlayback(nowMs: Long): Boolean =
-        !player.isPlaying && player.playbackState != Player.STATE_ENDED &&
-            player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
-            (player.currentMediaItem != null || failedPlayback != null) &&
-            playbackRecovery.wantsRecovery(nowMs, player.playWhenReady)
+    private fun canRecoverPlayback(nowMs: Long): Boolean {
+        if (player.isPlaying || player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return false
+        // Media3 can prepare an empty timeline while handling a controller Play command.
+        val hasSource = if (player.currentMediaItem == null) failedPlayback != null else player.playbackState != Player.STATE_ENDED
+        return hasSource && playbackRecovery.wantsRecovery(nowMs, player.playWhenReady)
+    }
 
     private fun remainingCacheMissWaitMs(): Long {
         if (!canRestoreCurrentItem || !waitingForUncachedAudio) return 0L
@@ -2992,7 +3002,17 @@ class PlaybackService : MediaLibraryService() {
         return track
     }
 
-    internal fun resumePendingControllerSkip(): Boolean {
+    internal fun resumePendingControllerPlayback(): Boolean {
+        if (controllerOwnsQueue && remainingCacheMissWaitMs() > 0L) return true
+        val paused = pausedControllerCacheMiss
+        pausedControllerCacheMiss = null
+        if (paused != null && controllerOwnsQueue && !hasPlayableItem() && ownsServiceRestart(paused.revision)) {
+            failedPlayback = paused.playback
+            playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
+            persistServiceResumeIntent()
+            runCatching { startService(PlaybackCommands.intent(this)) }
+            return true
+        }
         val skip = controllerTrialSkip ?: return false
         if (!ownsServiceRestart(skip.revision) || !controllerOwnsQueue || hasPlayableItem()) {
             controllerTrialSkip = null
@@ -3006,7 +3026,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun resumePlayback() {
-        if (playbackTransitionJob?.isActive == true || resumePendingControllerSkip()) return
+        if (playbackTransitionJob?.isActive == true || resumePendingControllerPlayback()) return
         resetPlaybackRecovery()
         if (onPlaybackResumeRequested?.invoke() == true) return
         // **空播放列表绝不能 play()**（v3.8.1 修）。
