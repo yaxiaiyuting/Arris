@@ -1215,10 +1215,13 @@ class PlaybackService : MediaLibraryService() {
                 else resolved.indexOfFirst { it.index == queue.index }
             if (index >= 0) {
                 val selected = resolved[index]
-                val content = selected.value.localConfiguration?.offlineContent()
-                val samePosition = selected.index == queue.index &&
-                    (content?.kind != OfflineContent.TRIAL || content.variant == queue.content?.variant)
-                val position = if (samePosition) PlaybackStateManager.getSongPosition(this, queue.tracks[queue.index].id) else 0L
+                val position = if (selected.index != queue.index) 0L else {
+                    val songId = queue.tracks[queue.index].id
+                    val updated = selected.value.localConfiguration?.offlineContent()
+                    positionForReplacementFile(songId, queue.content, updated) {
+                        PlaybackStateManager.getSongPosition(this, songId)
+                    }
+                }
                 acceptBrowseSelection(PlaylistOwner.CONTROLLER_QUEUE)
                 player.setMediaItems(resolved.map { it.value }, index, position)
                 player.playWhenReady = true
@@ -1845,6 +1848,17 @@ class PlaybackService : MediaLibraryService() {
         if (player.currentMediaItem != null) player.currentPosition.coerceAtLeast(0L)
         else failedPlayback?.positionMs ?: 0L
 
+    private fun positionForReplacementFile(
+        songId: Long,
+        previous: OfflineContent?,
+        updated: OfflineContent?,
+        position: () -> Long,
+    ): Long {
+        if (previous?.variant.orEmpty() == updated?.variant.orEmpty()) return position()
+        PlaybackStateManager.clearSongPosition(this, songId)
+        return 0L
+    }
+
     private fun controllerPlaylist(): ControllerPlaylist? {
         if (!controllerOwnsQueue) return null
         if (player.currentMediaItem == null) return failedPlayback?.controllerPlaylist
@@ -1938,10 +1952,7 @@ class PlaybackService : MediaLibraryService() {
                 return@launch
             }
             val previousContent = if (player.currentMediaItem != null) currentOfflineContent() else failedPlayback?.content
-            val positionMs = if (content.kind == OfflineContent.TRIAL && previousContent?.variant != content.variant) {
-                // The full track's offset does not belong to the preview file.
-                0L
-            } else recoveryPositionMs()
+            val positionMs = positionForReplacementFile(track.id, previousContent, content, ::recoveryPositionMs)
             val playable = OfflineUrlStore.rememberResult(this@PlaybackService, result)
             Log.i(
                 "PlaybackService",

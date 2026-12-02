@@ -1327,14 +1327,24 @@ class BackgroundQueueTest {
     fun systemRestartReissuesTheControllerLookupAfterTheSelectedSourceChangesAccount() =
         verifyControllerRestart(ControllerRestart.CHANGED_ACCOUNT)
 
+    @Test
+    fun systemRestartDoesNotReuseAPreviewOffsetInTheFullControllerTrack() =
+        verifyControllerRestart(ControllerRestart.FULL_FROM_PREVIEW)
+
+    @Test
+    fun systemRestartKeepsTheOffsetInTheSameControllerPreview() =
+        verifyControllerRestart(ControllerRestart.SAME_PREVIEW)
+
     private enum class ControllerRestart(val firstId: Long) {
         FRESH(961_050L), CACHED(961_054L), SLOW_HISTORY(961_058L), SKIP_PREVIEW(961_062L), MISSING_CURRENT(961_066L),
         RECREATED_OFFLINE(961_074L), PAUSED_OFFLINE(961_078L), CHANGED_ACCOUNT(961_086L),
+        FULL_FROM_PREVIEW(961_100L), SAME_PREVIEW(961_104L),
     }
 
     private fun verifyControllerRestart(mode: ControllerRestart) {
         val active = prepareTracks(gapless = false).first()
         val fromCache = mode == ControllerRestart.CACHED
+        val startsInPreview = mode == ControllerRestart.FULL_FROM_PREVIEW || mode == ControllerRestart.SAME_PREVIEW
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val previousPreviews = TrialPlaybackSetting.read(settings)
         val tracks = (mode.firstId..mode.firstId + 3).toList()
@@ -1360,7 +1370,7 @@ class BackgroundQueueTest {
             try {
                 val controller = controllerFuture.get(8, TimeUnit.SECONDS)
                 main {
-                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, startsInPreview).apply()
                     SourceRouter.register(object : MusicSourceProvider by original {
                         override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
                             val oldAccount = restarted && mode == ControllerRestart.CHANGED_ACCOUNT &&
@@ -1376,9 +1386,12 @@ class BackgroundQueueTest {
                                 restarted -> "$silent?run=restart"
                                 else -> silent
                             }
-                            val preview = restarted && mode == ControllerRestart.SKIP_PREVIEW && song.id == selected
+                            val preview = song.id == selected && when {
+                                !restarted -> startsInPreview
+                                else -> mode == ControllerRestart.SKIP_PREVIEW || mode == ControllerRestart.SAME_PREVIEW
+                            }
                             return SongUrlResult(url, level, playbackItem = PlaybackItem(
-                                url = url, code = 200, freeTrialInfo = FreeTrialInfo(0, 15).takeIf { preview },
+                                url = url, code = 200, freeTrialInfo = FreeTrialInfo(60, 75).takeIf { preview },
                             ))
                         }
                     })
@@ -1461,8 +1474,12 @@ class BackgroundQueueTest {
                 assertEquals("The new service restores its ready items in queue order", restoredTracks.map { "song:$it" },
                     List(fresh.player.mediaItemCount) { fresh.player.getMediaItemAt(it).mediaId })
                 assertEquals(restoredTracks.indexOf(resumedId), fresh.player.currentMediaItemIndex)
-                if (skippedPreview) assertTrue(fresh.player.currentPosition < 3_000L)
-                else assertTrue(fresh.player.currentPosition >= 8_000L)
+                if (skippedPreview || mode == ControllerRestart.FULL_FROM_PREVIEW) {
+                    assertTrue("A different media timeline starts from the beginning", fresh.player.currentPosition < 3_000L)
+                } else assertTrue(fresh.player.currentPosition >= 8_000L)
+                if (mode == ControllerRestart.FULL_FROM_PREVIEW) {
+                    assertEquals(0L, PlaybackStateManager.getSongPosition(app, selected))
+                }
                 if (mode == ControllerRestart.CHANGED_ACCOUNT) {
                     assertEquals("$silent?run=restart", fresh.player.currentMediaItem?.localConfiguration?.uri?.toString())
                 }
