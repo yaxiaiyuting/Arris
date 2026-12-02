@@ -163,8 +163,11 @@ internal class ControllerMediaResolver(
         val ref = reference?.takeIf { TrackKey.ofSong(it) == TrackKey(source, songId) && it.isResolvable }
             ?: withContext(Dispatchers.IO) { recoverPayload(context, source, songId) }
             ?: songRefOf(source, songId)
-        if (source.playbackAccountRevision() != account) return null
         val level = quality()
+        if (reference == null && !NetworkAvailability.isOnline(context)) {
+            recallLocalPlayback(songId, level)?.let { return BrowseResolution(TrackKey.ofSong(ref), it) }
+        }
+        if (source.playbackAccountRevision() != account) return null
         val link = (if (reference == null) SourceRouter.resolveUrl(ref, level) else resolveSavedBrowseSong(ref, source, level))
             ?: return null
         return BrowseResolution(TrackKey.ofSong(ref), link)
@@ -173,12 +176,16 @@ internal class ControllerMediaResolver(
     private suspend fun resolveSavedBrowseSong(song: SongItem, source: MusicSource, level: String): SongUrlResult? = resolveOfflineFirst(
         online = NetworkAvailability.isOnline(context),
         source = source,
-        offline = { withContext(Dispatchers.IO) { OfflineUrlStore.recallPlaybackResult(context, song.id, level) } },
+        offline = { recallLocalPlayback(song.id, level) },
         network = {
             SourceRouter.resolveUrl(song, level)?.let(ResolveOutcome::ok)
                 ?: ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, source)
         },
     ).result
+
+    private suspend fun recallLocalPlayback(songId: Long, level: String): SongUrlResult? = withContext(Dispatchers.IO) {
+        OfflineUrlStore.recallPlaybackResult(context, songId, level)
+    }
 
     private fun applyBrowseResolution(
         item: MediaItem,

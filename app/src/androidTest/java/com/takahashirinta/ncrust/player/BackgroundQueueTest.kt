@@ -336,19 +336,24 @@ class BackgroundQueueTest {
             val full = onMain { requireNotNull(service.player.currentMediaItem) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
-                val preview = withContext(Dispatchers.Main) {
-                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
-                    SourceRouter.register(object : MusicSourceProvider by original {
-                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult =
-                            SongUrlResult(
-                                previewUri, "standard",
-                                playbackItem = PlaybackItem(
-                                    url = previewUri, code = 200, level = "standard", fee = 1,
-                                    freeTrialInfo = FreeTrialInfo(0, 15),
-                                ),
-                            )
-                    })
-                    service.resolveBrowseMediaItems(listOf(MediaItem.Builder().setMediaId(full.mediaId).build())).single().value
+                val preview = try {
+                    setFixtureWifi(true)
+                    withContext(Dispatchers.Main) {
+                        settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult =
+                                SongUrlResult(
+                                    previewUri, "standard",
+                                    playbackItem = PlaybackItem(
+                                        url = previewUri, code = 200, level = "standard", fee = 1,
+                                        freeTrialInfo = FreeTrialInfo(0, 15),
+                                    ),
+                                )
+                        })
+                        service.resolveBrowseMediaItems(listOf(MediaItem.Builder().setMediaId(full.mediaId).build())).single().value
+                    }
+                } finally {
+                    setFixtureWifi(false)
                 }
                 main {
                     assertFalse("Resolving a preview must leave the full item classified as full", app.playback.currentIsTrial.value)
@@ -382,6 +387,7 @@ class BackgroundQueueTest {
     fun startingTheFirstOfTwoBrowseLinksKeepsItsOwnOfflineContent() = runBlocking {
         val active = prepareTracks(gapless = false).first()
         val songId = 961_042L
+        assertTrue(OfflineAudioCache.removeSong(app, songId))
         val item = MediaItem.Builder().setMediaId("song:$songId").build()
         val urls = (1..2).map { version ->
             OfflineKeys.withKey("asset:///playback-regression-silence.wav?version=$version", songId, "standard")
@@ -695,6 +701,7 @@ class BackgroundQueueTest {
         val first = appTracks.first().id
         val added = 961_082L
         val uri = "asset:///playback-regression-silence.wav"
+        val carTitle = "车机单曲夹具"
         launchQueue(appTracks).use {
             awaitPlaying(first)
             val service = onMain { requireNotNull(PlaybackService.instance) }
@@ -709,11 +716,12 @@ class BackgroundQueueTest {
                     SourceRouter.register(object : MusicSourceProvider by original {
                         override suspend fun resolveUrl(song: SongItem, level: String) = SongUrlResult(uri, level)
                     })
-                    controller.setMediaItem(MediaItem.Builder().setMediaId("song:$first").build())
+                    controller.setMediaItem(MediaItem.Builder().setMediaId("song:$first")
+                        .setMediaMetadata(MediaMetadata.Builder().setTitle(carTitle).build()).build())
                     controller.prepare()
                 }
                 await("The controller plays its single selection") {
-                    service.player.isPlaying && service.player.currentMediaItem?.localConfiguration?.uri.toString() == uri
+                    service.player.isPlaying && service.player.currentMediaItem?.browseDetails?.catalogMetadata?.title == carTitle
                 }
                 main { app.playback.queue.preloadCurrentSuccessor() }
                 await("The app holds a preload while the controller has only selected one track") {
@@ -966,6 +974,44 @@ class BackgroundQueueTest {
                 }
             } finally {
                 release.cancel()
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aControllerCanSelectAnOfflineTrackWithoutLookingUpItsProvider() {
+        val active = prepareTracks(gapless = false).first()
+        val selected = 961_155L
+        cacheSilence(selected)
+        val requested = LinkedBlockingQueue<Long>()
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                                requested.add(song.id)
+                                return null
+                            }
+                        })
+                        controller.setMediaItem(MediaItem.Builder().setMediaId("song:$selected").build(), 6_000L)
+                        controller.prepare()
+                    }
+                    awaitPlaying(selected, timeoutMs = 6_000L)
+                    main {
+                        val service = requireNotNull(PlaybackService.instance)
+                        assertTrue(service.player.currentPosition >= 6_000L)
+                        assertEquals(OfflineContent.FULL, service.currentOfflineContent()?.kind)
+                    }
+                    assertTrue("An offline selection with cached bytes must not ask the provider", requested.isEmpty())
+                }
+            } finally {
                 main {
                     SourceRouter.register(original)
                     app.playback.stopService()
