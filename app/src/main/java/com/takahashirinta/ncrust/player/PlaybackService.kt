@@ -2111,6 +2111,9 @@ class PlaybackService : MediaLibraryService() {
         if (player.currentMediaItem != null) player.currentPosition.coerceAtLeast(0L)
         else failedPlayback?.positionMs ?: 0L
 
+    internal fun failedFileCheckpoint(track: TrackKey): Pair<Long, String>? =
+        failedPlayback?.takeIf { it.track == track }?.let { it.positionMs to it.content?.variant.orEmpty() }
+
     private fun positionForReplacementFile(
         songId: Long,
         previous: OfflineContent?,

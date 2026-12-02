@@ -301,11 +301,17 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     private fun schedulePlaybackRetry(songId: Long, level: String, delayMs: Long, qualityRetry: Boolean = false) {
         val owner = currentTrack?.takeIf { it.id == songId } ?: return
         val request = latestRetryRequest?.takeIf { it.track == owner && playGate.isCurrent(it.revision) }
-            ?.let { if (qualityRetry) it.copy(positionMs = currentPosition.value) else it }
             ?: if (currentSongId.value == songId) RetryRequest(owner, playGate.current, currentSongName.value.orEmpty(),
                 currentSongArtist.value.orEmpty(), currentSongArtwork.value.orEmpty(), currentPosition.value, lastSongPrivilege)
             else return
-        playbackRetries.schedule(request, delayMs) { saved ->
+        val checkpoint = PlaybackService.instance?.failedFileCheckpoint(owner)
+        val retry = when {
+            checkpoint != null -> request.copy(positionMs = checkpoint.first, resumeFileVariant = checkpoint.second)
+            qualityRetry -> request.copy(positionMs = currentPosition.value)
+            else -> request
+        }
+        if (checkpoint != null) latestRetryRequest = retry
+        playbackRetries.schedule(retry, delayMs) { saved ->
             if (qualityRetry) qualityRetryGuard.onRetryStarted(System.currentTimeMillis())
             playSong(saved.track.id, saved.title, saved.artist, saved.artwork, level,
                 saved.track.source.key, saved.track.sourceId, saved.track.mediaId,
@@ -869,7 +875,10 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             val acceptedRevision = playGate.next()
             playbackRetries.cancel()
             playJob?.cancel()
-            latestRetryRequest = request.copy(revision = acceptedRevision, positionMs = positionMs, startPlaying = true)
+            latestRetryRequest = request.copy(
+                revision = acceptedRevision, positionMs = positionMs, startPlaying = true,
+                resumeFileVariant = result.offlineContent().variant,
+            )
             recovery.resolved(wanted = true)
             lastRequestedLevel = level
             applyQualityVerdict(level, result)
@@ -1002,6 +1011,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                         currentSongArtwork.value.orEmpty(), start, lastSongPrivilege,
                         roomGeneration = preloadRoom ?: latestRetryRequest?.takeIf { it.track == nextTrack }?.roomGeneration,
                         startPlaying = livePlayer?.playWhenReady == true,
+                        resumeFileVariant = content?.variant,
                     )
                     recovery.begin(wanted = livePlayer?.playWhenReady == true)
                     recovery.resolved()
@@ -1069,7 +1079,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     if (p.playWhenReady) {
                         currentTrack?.let { track ->
                             latestRetryRequest = RetryRequest(track, playGate.current, savedState.songName,
-                                savedState.songArtist, savedState.songArtwork, livePos, null)
+                                savedState.songArtist, savedState.songArtwork, livePos, null,
+                                resumeFileVariant = svc.currentOfflineContent()?.variant)
                         }
                         recovery.begin()
                         recovery.resolved()
@@ -1826,15 +1837,14 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         }
         if (resumeFileVariant == null) announceResume(resumeMs)
         fun startPositionForFile(variant: String): Long {
-            if (resumeFileVariant == null) return resumeMs
             val position = if (matchesPlaybackFileVariant(resumeFileVariant, variant)) resumeMs else {
                 PlaybackStateManager.clearSongPosition(getApplication(), songId)
                 currentPosition.value = 0L
                 resumedFromMs.value = 0L
                 0L
             }
-            latestRetryRequest = latestRetryRequest?.copy(positionMs = position, resumeFileVariant = null)
-            announceResume(position)
+            latestRetryRequest = latestRetryRequest?.copy(positionMs = position, resumeFileVariant = variant)
+            if (resumeFileVariant != null) announceResume(position)
             return position
         }
         // 显式传入 quality 的调用来自「播放失败降档重试」，那不是用户偏好，不能覆盖偏好档位。
@@ -2930,7 +2940,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             currentTrack?.let { track ->
                 latestRetryRequest = RetryRequest(track, playGate.current, currentSongName.value.orEmpty(),
                     currentSongArtist.value.orEmpty(), currentSongArtwork.value.orEmpty(),
-                    currentPosition.value, lastSongPrivilege)
+                    currentPosition.value, lastSongPrivilege, resumeFileVariant = svc?.currentOfflineContent()?.variant)
             }
             recovery.begin()
             recovery.resolved()

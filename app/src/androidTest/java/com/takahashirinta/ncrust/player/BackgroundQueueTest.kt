@@ -51,6 +51,7 @@ import java.net.SocketException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -2214,6 +2215,69 @@ class BackgroundQueueTest {
     fun systemRestartKeepsThePhoneOffsetInTheSamePreview() {
         val preview = OfflineContent(OfflineContent.TRIAL, 60, 75)
         verifyPhoneRestartFileVariant(962_033L, preview, preview)
+    }
+
+    @Test
+    fun phoneSourceRetryStartsAtZeroWhenAFullFileBecomesAPreview() =
+        verifyPhoneSourceRetryFile(962_067L, OfflineContent(OfflineContent.FULL), OfflineContent(OfflineContent.TRIAL, 60, 75))
+
+    @Test
+    fun phoneSourceRetryStartsAtZeroWhenAPreviewBecomesAFullFile() =
+        verifyPhoneSourceRetryFile(962_068L, OfflineContent(OfflineContent.TRIAL, 60, 75), OfflineContent(OfflineContent.FULL))
+
+    @Test
+    fun phoneSourceRetryKeepsTheOffsetInTheSamePreview() {
+        val preview = OfflineContent(OfflineContent.TRIAL, 60, 75)
+        verifyPhoneSourceRetryFile(962_069L, preview, preview)
+    }
+
+    private fun verifyPhoneSourceRetryFile(id: Long, initial: OfflineContent, replacement: OfflineContent) {
+        val warmup = prepareTracks(gapless = false).first()
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val allowPreviews = TrialPlaybackSetting.read(settings)
+        val attempts = AtomicInteger()
+        val missing = app.cacheDir.resolve("missing-retry-$id.wav").toURI().toString()
+        val valid = "asset:///playback-regression-silence.wav?phone-retry=$id"
+        launchQueue(listOf(warmup)).use {
+            awaitPlaying(warmup.id)
+            val source = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                main {
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
+                    SourceRouter.register(object : MusicSourceProvider by source {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                            if (song.id != id) return source.resolveUrl(song, level)
+                            val first = attempts.incrementAndGet() == 1
+                            return SongUrlResult(
+                                if (first) missing else valid, level, cachedContent = if (first) initial else replacement,
+                            )
+                        }
+
+                        override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome =
+                            if (song.id == id) ResolveOutcome.ok(checkNotNull(resolveUrl(song, level)))
+                            else source.resolveUrlOutcome(song, level)
+                    })
+                }
+                setFixtureWifi(true)
+                main { app.playback.playSong(id, title = "手机断流夹具 $id", startPositionMs = 8_000L) }
+                awaitPlaying(id)
+                assertEquals(2, attempts.get())
+                main {
+                    val service = requireNotNull(PlaybackService.instance)
+                    val position = service.player.currentPosition
+                    assertEquals(replacement.variant, service.currentOfflineContent()?.variant)
+                    if (initial.variant == replacement.variant) assertTrue(position in 8_000L..10_999L)
+                    else assertTrue("A replacement variant must start at zero, observed ${position}ms", position < 3_000L)
+                }
+            } finally {
+                main {
+                    SourceRouter.register(source)
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, allowPreviews).apply()
+                    app.playback.stopService()
+                }
+                setFixtureWifi(false)
+            }
+        }
     }
 
     private fun verifyPhoneRestartFileVariant(id: Long, initial: OfflineContent, updated: OfflineContent) {
