@@ -2688,18 +2688,23 @@ class BackgroundQueueTest {
     fun aCompleteCachedSeekFallbackKeepsTheSavedPreviewIntervalAndTheCurrentSetting() {
         val id = 962_052L
         val preview = OfflineContent(OfflineContent.TRIAL, 60, 75)
-        cacheSilence(id, preview, cachedBytes = 32_044)
-        cacheSilence(id, OfflineContent(OfflineContent.TRIAL, 75, 90), level = "standard")
-        cacheSilence(id, level = "standard")
         fun reopen(preferNonPreview: Boolean = false, seek: CachedSeek = CachedSeek(preview.variant)) = requireNotNull(
             OfflineUrlStore.recallPlaybackResult(app, id, "higher", preferNonPreview, seek = seek),
         )
-        assertEquals("higher", reopen().actualLevel)
-        assertEquals(preview.variant, reopen(seek = CachedSeek()).offlineContent().variant)
-        cacheSilence(id, preview, level = "lossless")
-        assertEquals("lossless", reopen().actualLevel)
-        assertEquals(preview.variant, reopen().offlineContent().variant)
-        assertEquals(OfflineContent.FULL, reopen(preferNonPreview = true).offlineContent().kind)
+        assertTrue(OfflineAudioCache.removeSong(app, id))
+        try {
+            cacheSilence(id, preview, cachedBytes = 32_044)
+            cacheSilence(id, OfflineContent(OfflineContent.TRIAL, 75, 90), level = "standard")
+            cacheSilence(id, level = "standard")
+            assertEquals("higher", reopen().actualLevel)
+            assertEquals(preview.variant, reopen(seek = CachedSeek()).offlineContent().variant)
+            cacheSilence(id, preview, level = "lossless")
+            assertEquals("lossless", reopen().actualLevel)
+            assertEquals(preview.variant, reopen().offlineContent().variant)
+            assertEquals(OfflineContent.FULL, reopen(preferNonPreview = true).offlineContent().kind)
+        } finally {
+            OfflineAudioCache.removeSong(app, id)
+        }
     }
 
     @Test
