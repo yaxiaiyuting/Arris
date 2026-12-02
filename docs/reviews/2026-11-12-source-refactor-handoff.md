@@ -1,5 +1,9 @@
 # Arris 主线源码查验与交接
 
+## 12 月 2 日使用 Android 回调传递的默认网络状态
+
+无声 Android 16 的回归中，Wi-Fi 断开后有一次在途取链未取消。另一次探针记录显示，应用收到掉线回调时同步查询仍返回同一 Wi-Fi 在线。现在观察器通过系统传来的网络能力、访问阻断状态和掉线事件更新默认路由，并按网络身份忽略已切出的路由事件。Android 14 和 16 均验证掉线取消在途取链，联网后恢复原断点。[探针日志](/home/duanjb666/.cache/arris-gapped-recovery-H0j2WR/route-probe-events-2-api36.log) [Android 回调文档](https://developer.android.com/reference/android/net/ConnectivityManager.NetworkCallback)
+
 ## 12 月 2 日等待期间补齐音频后离线续播
 
 无声 Android 14 复现读到缓存缺口后，新文件已完整落盘仍等待网络。Media3 提交片段或更新文件长度后，等待中的服务复核可用缓存。Android 14 和 16 均验证手机和车机在原服务及重建后保持离线，从约 8 秒处打开同版本完整标准档，并保留原来的下一首。没有完整缓存时仍按原期限等待。
