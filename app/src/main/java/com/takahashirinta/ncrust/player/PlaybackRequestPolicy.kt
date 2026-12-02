@@ -29,7 +29,7 @@ internal fun admitPreload(generationCurrent: Boolean, owner: TrackKey?, playing:
 /** The VM and Service share the same epoch, including commands waiting in Android's queue. */
 internal val playRequestGeneration = com.takahashirinta.ncrust.ui.viewmodel.PlayRequestGate()
 
-internal suspend fun <T : Any> resolveUntilInvalidated(
+internal suspend fun <T> resolveUntilInvalidated(
     invalidated: suspend () -> Unit,
     lookup: suspend () -> T,
 ): T? = coroutineScope {

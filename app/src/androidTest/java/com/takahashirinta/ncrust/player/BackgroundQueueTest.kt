@@ -1523,6 +1523,42 @@ class BackgroundQueueTest {
         }
 
     @Test
+    fun playbackErrorRecoveryCancelsTheOldAccountLookupAndUsesTheCurrentLogin() {
+        val previousAccount = onMain { CookieManager.snapshot().loginGeneration }
+        val cancelled = CompletableDeferred<Unit>()
+        fun url(account: Long) = "asset:///playback-regression-silence.wav?recoveryLogin=$account"
+        withFailedControllerPlaylist(resolveRecovery = { level ->
+            val account = CookieManager.snapshot().loginGeneration
+            if (account == previousAccount) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            }
+            SongUrlResult(url(account), level)
+        }) { service, _, tracks, requested ->
+            val selected = tracks[1]
+            main {
+                service.onStartCommand(PlaybackCommands.intent(app)
+                    .putExtra("action", "pause_failed").putExtra("playRevision", playRequestGeneration.current), 0, 0)
+            }
+            assertEquals(selected, requested.poll(23, TimeUnit.SECONDS))
+            val currentAccount = onMain {
+                CookieManager.advanceGeneration(app)
+                CookieManager.snapshot().loginGeneration
+            }
+            await("The failed track's old login lookup is cancelled", timeoutMs = 4_000L) { cancelled.isCompleted }
+            assertEquals(selected, requested.poll(6, TimeUnit.SECONDS))
+            awaitPlaying(selected)
+            main {
+                assertEquals(url(currentAccount), service.player.currentMediaItem?.localConfiguration?.uri?.toString())
+                assertTrue(service.player.currentPosition in 4_000L..7_000L)
+            }
+        }
+    }
+
+    @Test
     fun appRetryOfTheDetachedControllerPlaylistDoesNotReattachOldLoginLinks() =
         withFailedControllerPlaylist { service, _, tracks, _ ->
             val selected = tracks[1]
@@ -1562,7 +1598,7 @@ class BackgroundQueueTest {
         )
         settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
         try {
-            withFailedControllerPlaylist(result, releaseSuccessor) { service, controller, tracks, requested ->
+            withFailedControllerPlaylist(releaseSuccessor, resolveRecovery = { result }) { service, controller, tracks, requested ->
                 main {
                     service.onStartCommand(PlaybackCommands.intent(app)
                         .putExtra("action", "pause_failed")
@@ -1646,8 +1682,8 @@ class BackgroundQueueTest {
     }
 
     private fun withFailedControllerPlaylist(
-        recovered: SongUrlResult? = null,
         pendingSuccessor: CompletableDeferred<Unit>? = null,
+        resolveRecovery: suspend (String) -> SongUrlResult? = { null },
         check: (PlaybackService, MediaController, List<Long>, LinkedBlockingQueue<Long>) -> Unit,
     ) {
         val active = prepareTracks(gapless = false).first()
@@ -1681,7 +1717,7 @@ class BackgroundQueueTest {
                                     return SongUrlResult(missing, level)
                                 }
                                 requested.add(song.id)
-                                if (recovered != null) return recovered
+                                resolveRecovery(level)?.let { return it }
                             }
                             return SongUrlResult(silence, level)
                         }

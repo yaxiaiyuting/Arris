@@ -104,6 +104,7 @@ import com.takahashirinta.ncrust.source.TrackKey
 import com.takahashirinta.ncrust.source.isResolvable
 import com.takahashirinta.ncrust.source.musicSource
 import com.takahashirinta.ncrust.source.playbackAccountRevision
+import com.takahashirinta.ncrust.source.playbackAccountRevisions
 import com.takahashirinta.ncrust.source.songRefOf
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.stringsForCode
@@ -2023,12 +2024,16 @@ class PlaybackService : MediaLibraryService() {
         )
         playbackRecoveryJob = scope.launch {
             val level = currentQualityLevel()
-            val result = try {
-                SourceRouter.resolveUrl(song, level)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
+            val result = resolveUntilInvalidated({
+                track.source.playbackAccountRevisions().first { it != account }
+            }) {
+                try {
+                    SourceRouter.resolveUrl(song, level)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
             }
             if (!isActive) return@launch
             if (!playRequestGeneration.isCurrent(revision) ||
