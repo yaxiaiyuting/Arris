@@ -2053,6 +2053,14 @@ class BackgroundQueueTest {
         verifyControllerRestart(ControllerRestart.ENDED_RESTART)
 
     @Test
+    fun systemRestartStartsTheReadyNextControllerTrackBeforeALaterLinkArrives() =
+        verifyControllerRestart(ControllerRestart.ENDED_RESTART_READY_HEAD)
+
+    @Test
+    fun systemRestartCanAdvancePastAHangingNextControllerLinkAfterThePreviousTrackEnded() =
+        verifyControllerRestart(ControllerRestart.ENDED_RESTART_BLOCKED_HEAD)
+
+    @Test
     fun aHangingSuccessorDoesNotHideAnAlreadyPlayableTrackBehindIt() =
         verifyControllerRestart(ControllerRestart.BLOCKED_SUCCESSOR)
 
@@ -2102,6 +2110,7 @@ class BackgroundQueueTest {
         FULL_FROM_PREVIEW(961_100L), SAME_PREVIEW(961_104L), DEFERRED_HISTORY(961_114L), REPLACED_HISTORY(961_118L),
         LATE_SUCCESSOR(961_122L), PAUSED_SUCCESSOR(961_126L), BLOCKED_SUCCESSOR(961_141L), REPLACED_FILE(961_145L),
         ENDED_RESTART(961_165L), CACHED_SUCCESSOR(961_169L), SKIP_PREVIEW_BLOCKED(961_181L),
+        ENDED_RESTART_READY_HEAD(961_186L), ENDED_RESTART_BLOCKED_HEAD(961_190L),
     }
 
     private fun verifyControllerRestart(mode: ControllerRestart) {
@@ -2111,8 +2120,10 @@ class BackgroundQueueTest {
         val skipAcrossBlocked = mode == ControllerRestart.SKIP_PREVIEW_BLOCKED
         val blockedSuccessor = cachedSuccessor || mode == ControllerRestart.BLOCKED_SUCCESSOR
         val startsInPreview = mode == ControllerRestart.FULL_FROM_PREVIEW || mode == ControllerRestart.SAME_PREVIEW
-        val waitsForSuccessor = mode in setOf(ControllerRestart.LATE_SUCCESSOR, ControllerRestart.PAUSED_SUCCESSOR,
-            ControllerRestart.REPLACED_FILE, ControllerRestart.ENDED_RESTART)
+        val endsBeforeRestart = mode in setOf(ControllerRestart.ENDED_RESTART,
+            ControllerRestart.ENDED_RESTART_READY_HEAD, ControllerRestart.ENDED_RESTART_BLOCKED_HEAD)
+        val waitsForSuccessor = endsBeforeRestart || mode in setOf(ControllerRestart.LATE_SUCCESSOR,
+            ControllerRestart.PAUSED_SUCCESSOR, ControllerRestart.REPLACED_FILE)
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val previousPreviews = TrialPlaybackSetting.read(settings)
         val tracks = (mode.firstId..mode.firstId + 3).toList()
@@ -2128,7 +2139,10 @@ class BackgroundQueueTest {
         val releaseHistory = CompletableDeferred<Unit>()
         val cancelledHistory = CompletableDeferred<Unit>()
         val releaseSuccessor = CompletableDeferred<Unit>()
+        val laterLookup = CompletableDeferred<Unit>()
+        val releaseLater = CompletableDeferred<Unit>()
         var restarted = false
+        var restartingAfterEnd = false
         val silent = "asset:///playback-regression-silence.wav"
         val scenario = launchQueue(listOf(active))
         val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
@@ -2150,6 +2164,10 @@ class BackgroundQueueTest {
                             if (restarted) {
                                 requestedAfterRestart.add(song.id)
                                 if (waitsForSuccessor && song.id == tracks[2]) releaseSuccessor.await()
+                                if (mode == ControllerRestart.ENDED_RESTART_READY_HEAD && restartingAfterEnd && song.id == tracks.last()) {
+                                    laterLookup.complete(Unit)
+                                    releaseLater.await()
+                                }
                                 if ((blockedSuccessor || skipAcrossBlocked) && song.id == tracks[2]) awaitCancellation()
                                 if (song.id == tracks.first()) {
                                     if (mode == ControllerRestart.SLOW_HISTORY) awaitCancellation()
@@ -2261,8 +2279,18 @@ class BackgroundQueueTest {
             val skippedPreview = mode == ControllerRestart.SKIP_PREVIEW
             val resumedId = if (skippedPreview) tracks[2] else selected
             awaitPlaying(resumedId, timeoutMs = 8_000L)
-            if (mode == ControllerRestart.ENDED_RESTART) {
-                verifyEndedControllerRestart(fresh, tracks, releaseSuccessor)
+            if (endsBeforeRestart) {
+                val successor = releaseSuccessor.takeUnless { mode == ControllerRestart.ENDED_RESTART_BLOCKED_HEAD }
+                verifyEndedControllerRestart(fresh, tracks, successor, { restartingAfterEnd = true }) {
+                    if (mode == ControllerRestart.ENDED_RESTART_READY_HEAD) {
+                        await("The later track remains in its own lookup") { laterLookup.isCompleted }
+                        main {
+                            assertEquals(tracks[2], PlaybackService.instance?.playingTrackKey()?.id)
+                            assertFalse(releaseLater.isCompleted)
+                        }
+                        releaseLater.complete(Unit)
+                    }
+                }
                 return
             }
             if (mode == ControllerRestart.REPLACED_FILE) {
@@ -2367,7 +2395,8 @@ class BackgroundQueueTest {
     }
 
     private fun verifyEndedControllerRestart(
-        service: PlaybackService, tracks: List<Long>, releaseSuccessor: CompletableDeferred<Unit>,
+        service: PlaybackService, tracks: List<Long>, releaseSuccessor: CompletableDeferred<Unit>?,
+        beforeRestart: () -> Unit, onSuccessorPlaying: () -> Unit,
     ) {
         finishCurrentTrack()
         await("The active controller track ends before the next one arrives") {
@@ -2380,9 +2409,20 @@ class BackgroundQueueTest {
         }
         main { service.stopSelf() }
         await("The service waiting for the pending track was released") { PlaybackService.instance == null }
+        main { beforeRestart() }
         val fresh = startServiceForSystemCallback(Service.START_STICKY)
+        if (releaseSuccessor == null) {
+            awaitPlaying(tracks.last(), timeoutMs = 20_000L)
+            main {
+                assertFalse(List(fresh.player.mediaItemCount) { fresh.player.getMediaItemAt(it).mediaId }
+                    .contains("song:${tracks[2]}"))
+                assertTrue(fresh.player.currentPosition < 3_000L)
+            }
+            return
+        }
         releaseSuccessor.complete(Unit)
-        awaitPlaying(tracks[2])
+        awaitPlaying(tracks[2], timeoutMs = 5_000L)
+        onSuccessorPlaying()
         await("The recreated service restores the full queue around the next track") {
             List(fresh.player.mediaItemCount) { fresh.player.getMediaItemAt(it).mediaId } == tracks.map { "song:$it" }
         }

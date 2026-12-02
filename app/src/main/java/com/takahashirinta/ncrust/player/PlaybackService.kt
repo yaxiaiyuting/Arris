@@ -63,6 +63,7 @@ import com.takahashirinta.ncrust.qq.QqMusicSourceProvider
 import java.lang.ref.WeakReference
 import com.takahashirinta.ncrust.bili.BiliAuthStore
 import com.takahashirinta.ncrust.bili.BiliPrefs
+import com.takahashirinta.ncrust.network.BoundedParallel
 import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.OfflineKeys
@@ -219,6 +220,7 @@ class PlaybackService : MediaLibraryService() {
         var installed: List<MediaItem>,
         val deadline: Long,
         var upcomingInsertionIndex: Int,
+        val upcomingLookup: Deferred<BrowseBatch>?,
     ) {
         var job: Job? = null
     }
@@ -1236,36 +1238,69 @@ class PlaybackService : MediaLibraryService() {
         val forward = queue.tracks.subList(startIndex, queue.tracks.size)
         val earlier = savedControllerSegment(queue.tracks.subList(0, startIndex))
         val upcoming = savedControllerSegment(forward.subList(1, forward.size))
-        val afterEnd = if (queue.advanceAfterCurrent) savedControllerSegment(forward) else null
+        val selected = forward.first()
         while (ownsRestart()) {
             val online = routes.snapshot().online
             val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
-            val selection = if (afterEnd == null) resolveControllerRestartSelection(forward.first(), upcoming, deadline, ::ownsRestart)
-                else ControllerRestartSelection(
-                    lookupControllerQueue(afterEnd, ::ownsRestart, deadline, parallel = true).items.map { it.value },
-                    startsAtBeginning = true,
-                )
-            if (!ownsRestart()) return false
-            if (selection != null && selection.items.isNotEmpty()) {
-                val position = if (selection.startsAtBeginning) 0L else {
-                    val songId = forward.first().id
-                    val updated = selection.items[0].localConfiguration?.offlineContent(this)
-                    positionForReplacementFile(songId, queue.content, updated) {
-                        PlaybackStateManager.getSongPosition(this, songId)
+            if (queue.advanceAfterCurrent) {
+                if (resumeEndedControllerQueue(selected, earlier, upcoming, deadline, ::ownsRestart)) return true
+            } else {
+                val selection = resolveControllerRestartSelection(selected, upcoming, deadline, ::ownsRestart)
+                if (!ownsRestart()) return false
+                if (selection != null && selection.items.isNotEmpty()) {
+                    val position = if (selection.startsAtBeginning) 0L else {
+                        val updated = selection.items[0].localConfiguration?.offlineContent(this)
+                        positionForReplacementFile(selected.id, queue.content, updated) {
+                            PlaybackStateManager.getSongPosition(this, selected.id)
+                        }
                     }
+                    val remaining = upcoming.takeUnless { selection.startsAtBeginning }
+                    startControllerRestart(selection.items, position, buildControllerFill(earlier, remaining, selection.items, deadline))
+                    return true
                 }
-                acceptBrowseSelection(PlaylistOwner.CONTROLLER_QUEUE)
-                val remaining = upcoming.takeUnless { selection.startsAtBeginning }
-                pendingControllerFill = buildControllerFill(earlier, remaining, selection.items, deadline)
-                player.setMediaItems(selection.items, 0, position)
-                player.playWhenReady = true
-                player.prepare()
-                return true
             }
-            if (online && routes.snapshot().online) return false
+            if (!ownsRestart() || (online && routes.snapshot().online)) return false
             awaitRestartNetwork(routes, revision)
         }
         return false
+    }
+
+    private suspend fun resumeEndedControllerQueue(
+        successor: SongItem, earlier: ControllerQueueSegment, upcoming: ControllerQueueSegment, deadline: Long,
+        ownsRestart: () -> Boolean,
+    ): Boolean {
+        var fill: ControllerQueueFill? = null
+        fun ownsLookup() = fill?.let { pendingControllerFill === it && controllerOwnsQueue } ?: ownsRestart()
+        val remaining = upcoming.takeIf { it.items.isNotEmpty() }?.let { segment ->
+            scope.async {
+                lookupControllerQueue(segment, ::ownsLookup, deadline, parallel = true,
+                    parallelism = BoundedParallel.DEFAULT_MAX_CONCURRENCY - 1)
+            }
+        }
+        try {
+            val first = lookupControllerQueue(savedControllerSegment(listOf(successor)), ownsRestart, deadline, parallel = true)
+                .items.map { it.value }
+            if (!ownsRestart()) return false
+            if (first.isNotEmpty()) {
+                fill = buildControllerFill(earlier, upcoming, first, deadline, upcomingLookup = remaining)
+                startControllerRestart(first, 0L, fill)
+                return true
+            }
+            val later = lookupUpcomingControllerItems(upcoming, ownsRestart, deadline, remaining)
+            if (!ownsRestart() || later.isEmpty()) return false
+            startControllerRestart(later, 0L, buildControllerFill(earlier, null, later, deadline))
+            return true
+        } finally {
+            if (fill == null) remaining?.cancel()
+        }
+    }
+
+    private fun startControllerRestart(items: List<MediaItem>, position: Long, fill: ControllerQueueFill?) {
+        acceptBrowseSelection(PlaylistOwner.CONTROLLER_QUEUE)
+        pendingControllerFill = fill
+        player.setMediaItems(items, 0, position)
+        player.playWhenReady = true
+        player.prepare()
     }
 
     private fun ownsServiceRestart(revision: Int): Boolean =
@@ -1312,14 +1347,32 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun lookupControllerQueue(
         segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long, preferredIndex: Int = C.INDEX_UNSET,
         parallel: Boolean = false,
+        parallelism: Int = BoundedParallel.DEFAULT_MAX_CONCURRENCY,
     ): BrowseBatch {
         val budget = deadline - SystemClock.elapsedRealtime()
         if (segment.items.isEmpty() || budget <= 0L) return BrowseBatch(emptyList(), emptySet())
         if (parallel) {
-            return controllerMediaResolver.resolveSupplement(segment.items, ownsRequest, segment.references, preferredIndex, deadline)
+            return controllerMediaResolver.resolveSupplement(segment.items, ownsRequest, segment.references,
+                preferredIndex, deadline, parallelism)
         }
         return controllerMediaResolver.resolve(segment.items, ownsRequest, references = segment.references,
             preferredIndex = preferredIndex, lookupBudgetMs = budget)
+    }
+
+    private suspend fun lookupUpcomingControllerItems(
+        segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long, pending: Deferred<BrowseBatch>?,
+    ): List<MediaItem> {
+        val opened = pending?.await()
+        if (opened != null) {
+            val previews = TrialPlaybackSetting.read(settings)
+            val ready = opened.items.map { it.value }.filter {
+                it.localConfiguration?.canReuseBrowseLink(this, previews) == true
+            }
+            if ((ready.size == opened.items.size && (!previews || opened.blockedPreviews.isEmpty())) ||
+                deadline <= SystemClock.elapsedRealtime()
+            ) return ready
+        }
+        return lookupControllerQueue(segment, ownsRequest, deadline, parallel = true).items.map { it.value }
     }
 
     private fun ControllerQueueFill.matches(items: List<MediaItem>): Boolean =
@@ -1352,11 +1405,12 @@ class PlaybackService : MediaLibraryService() {
     private fun buildControllerFill(
         earlier: ControllerQueueSegment, upcoming: ControllerQueueSegment?, installed: List<MediaItem>, deadline: Long,
         upcomingInsertionIndex: Int = installed.size,
+        upcomingLookup: Deferred<BrowseBatch>? = null,
     ): ControllerQueueFill? {
-        if (deadline <= SystemClock.elapsedRealtime() || installed.isEmpty()) return null
+        if (installed.isEmpty() || (upcomingLookup == null && deadline <= SystemClock.elapsedRealtime())) return null
         val remaining = upcoming?.takeIf { it.items.isNotEmpty() }
         if (earlier.items.isEmpty() && remaining == null) return null
-        return ControllerQueueFill(earlier, remaining, installed, deadline, upcomingInsertionIndex)
+        return ControllerQueueFill(earlier, remaining, installed, deadline, upcomingInsertionIndex, upcomingLookup)
     }
 
     private fun reconcileControllerQueueFill() {
@@ -1379,7 +1433,7 @@ class PlaybackService : MediaLibraryService() {
             try {
                 val upcoming = fill.upcoming
                 if (upcoming != null) {
-                    val next = lookupControllerQueue(upcoming, ::ownsFill, fill.deadline, parallel = true).items.map { it.value }
+                    val next = lookupUpcomingControllerItems(upcoming, ::ownsFill, fill.deadline, fill.upcomingLookup)
                     if (!stillInstalled()) return@launch
                     fill.upcoming = null
                     if (next.isNotEmpty()) {
@@ -1424,6 +1478,7 @@ class PlaybackService : MediaLibraryService() {
         val fill = pendingControllerFill ?: return
         pendingControllerFill = null
         fill.job?.cancel()
+        fill.upcomingLookup?.cancel()
     }
 
     private fun cancelPlaybackTransition() {

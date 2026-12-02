@@ -81,12 +81,13 @@ internal class ControllerMediaResolver(
 
     suspend fun resolveSupplement(
         mediaItems: List<MediaItem>, ownsRequest: () -> Boolean, references: List<SongItem>?, preferredIndex: Int, deadline: Long,
+        parallelism: Int = BoundedParallel.DEFAULT_MAX_CONCURRENCY,
     ): BrowseBatch {
         val sources = mediaItems.mapNotNull { item ->
             item.browseDetails?.track?.source ?: SourceIds.parseMediaId(item.mediaId)?.first
         }.toSet()
         return resolveWithCurrentAccounts(sources, deadline, ownsRequest) { budget ->
-            resolve(mediaItems, ownsRequest, references, preferredIndex, budget, parallel = true)
+            resolve(mediaItems, ownsRequest, references, preferredIndex, budget, parallel = true, parallelism = parallelism)
         } ?: BrowseBatch(emptyList(), emptySet())
     }
 
@@ -97,6 +98,7 @@ internal class ControllerMediaResolver(
         preferredIndex: Int = C.INDEX_UNSET,
         lookupBudgetMs: Long = BROWSE_LOOKUP_BUDGET_MS,
         parallel: Boolean = false,
+        parallelism: Int = BoundedParallel.DEFAULT_MAX_CONCURRENCY,
     ): BrowseBatch {
         val accounts = MusicSource.entries.associateWith { it.playbackAccountRevision() }
         val resolved = arrayOfNulls<BrowseResolution>(mediaItems.size)
@@ -118,7 +120,7 @@ internal class ControllerMediaResolver(
         // Keep links resolved before the lookup budget expires, in the original playlist order.
         val timedOut = withTimeoutOrNull(lookupBudgetMs) {
             if (parallel && mediaItems.size > 1) {
-                BoundedParallel.runAll(order.map { index -> suspend { lookup(index) } })
+                BoundedParallel.runAll(order.map { index -> suspend { lookup(index) } }, limit = parallelism)
             } else {
                 for (index in order) lookup(index)
             }
