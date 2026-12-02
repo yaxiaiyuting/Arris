@@ -505,6 +505,50 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aControllerCanSelectPastADisabledPreviewAndAHangingTrack() {
+        val active = prepareTracks(gapless = false).first()
+        val tracks = (961_178L..961_180L).toList()
+        val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val requested = LinkedBlockingQueue<Long>()
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = TrialPlaybackSetting.read(settings)
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                withController { controller ->
+                    main {
+                        settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                requested.add(song.id)
+                                if (song.id == tracks[1]) awaitCancellation()
+                                val clip = OfflineContent(OfflineContent.TRIAL, 0, 15).takeIf { song.id == tracks[0] }
+                                return SongUrlResult("asset:///playback-regression-silence.wav", level, cachedContent = clip)
+                            }
+                        })
+                        controller.setMediaItems(items, 0, 9_000L)
+                        controller.prepare()
+                    }
+                    await("The later fallback is resolved within the budget", timeoutMs = 6_000L) { tracks.last() in requested }
+                    awaitPlaying(tracks.last(), timeoutMs = 18_000L)
+                    main {
+                        assertEquals(1, service.player.mediaItemCount)
+                        assertTrue(service.player.currentPosition < 3_000L)
+                    }
+                }
+            } finally {
+                main {
+                    SourceRouter.register(original)
+                    settings.edit().putBoolean(TrialPlaybackSetting.KEY, previous).apply()
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun mediaSessionKeepsRecoveredQqPayloadForTheAppAndSavedState() {
         val active = prepareTracks(gapless = false).first()
         val songMid = "local-browse-song-mid"
@@ -1886,6 +1930,10 @@ class BackgroundQueueTest {
         verifyControllerRestart(ControllerRestart.SKIP_PREVIEW)
 
     @Test
+    fun systemRestartSkipsADisabledPreviewAndAHangingSuccessor() =
+        verifyControllerRestart(ControllerRestart.SKIP_PREVIEW_BLOCKED)
+
+    @Test
     fun systemRestartDoesNotSkipUnconfirmedUnavailabilityInTheControllerPlaylist() =
         verifyControllerRestart(ControllerRestart.MISSING_CURRENT)
 
@@ -1914,13 +1962,14 @@ class BackgroundQueueTest {
         RECREATED_OFFLINE(961_074L), PAUSED_OFFLINE(961_078L), CHANGED_ACCOUNT(961_086L),
         FULL_FROM_PREVIEW(961_100L), SAME_PREVIEW(961_104L), DEFERRED_HISTORY(961_114L), REPLACED_HISTORY(961_118L),
         LATE_SUCCESSOR(961_122L), PAUSED_SUCCESSOR(961_126L), BLOCKED_SUCCESSOR(961_141L), REPLACED_FILE(961_145L),
-        ENDED_RESTART(961_165L), CACHED_SUCCESSOR(961_169L),
+        ENDED_RESTART(961_165L), CACHED_SUCCESSOR(961_169L), SKIP_PREVIEW_BLOCKED(961_181L),
     }
 
     private fun verifyControllerRestart(mode: ControllerRestart) {
         val active = prepareTracks(gapless = false).first()
         val fromCache = mode == ControllerRestart.CACHED
         val cachedSuccessor = mode == ControllerRestart.CACHED_SUCCESSOR
+        val skipAcrossBlocked = mode == ControllerRestart.SKIP_PREVIEW_BLOCKED
         val blockedSuccessor = cachedSuccessor || mode == ControllerRestart.BLOCKED_SUCCESSOR
         val startsInPreview = mode == ControllerRestart.FULL_FROM_PREVIEW || mode == ControllerRestart.SAME_PREVIEW
         val waitsForSuccessor = mode in setOf(ControllerRestart.LATE_SUCCESSOR, ControllerRestart.PAUSED_SUCCESSOR,
@@ -1962,7 +2011,7 @@ class BackgroundQueueTest {
                             if (restarted) {
                                 requestedAfterRestart.add(song.id)
                                 if (waitsForSuccessor && song.id == tracks[2]) releaseSuccessor.await()
-                                if (blockedSuccessor && song.id == tracks[2]) awaitCancellation()
+                                if ((blockedSuccessor || skipAcrossBlocked) && song.id == tracks[2]) awaitCancellation()
                                 if (song.id == tracks.first()) {
                                     if (mode == ControllerRestart.SLOW_HISTORY) awaitCancellation()
                                     if (mode == ControllerRestart.DEFERRED_HISTORY || mode == ControllerRestart.REPLACED_HISTORY) {
@@ -1985,7 +2034,8 @@ class BackgroundQueueTest {
                             val url = if (restarted) "$silent?run=restart" else silent
                             val preview = song.id == selected && when {
                                 !restarted -> startsInPreview
-                                else -> mode == ControllerRestart.SKIP_PREVIEW || mode == ControllerRestart.SAME_PREVIEW
+                                else -> mode == ControllerRestart.SKIP_PREVIEW || mode == ControllerRestart.SAME_PREVIEW ||
+                                    skipAcrossBlocked
                             }
                             return SongUrlResult(url, level, playbackItem = PlaybackItem(
                                 url = url, code = 200, freeTrialInfo = FreeTrialInfo(60, 75).takeIf { preview },
@@ -2059,6 +2109,14 @@ class BackgroundQueueTest {
                     assertFalse(fresh.player.playWhenReady)
                     fresh.stopSelf()
                 }
+                return
+            }
+            if (skipAcrossBlocked) {
+                await("The next candidate is requested during the preview fallback", timeoutMs = 6_000L) {
+                    tracks.last() in requestedAfterRestart
+                }
+                awaitPlaying(tracks.last(), timeoutMs = 18_000L)
+                main { assertTrue(fresh.player.currentPosition < 3_000L) }
                 return
             }
             val skippedPreview = mode == ControllerRestart.SKIP_PREVIEW

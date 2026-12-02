@@ -1307,7 +1307,7 @@ class PlaybackService : MediaLibraryService() {
     ): ControllerRestartSelection? = resolveWithCurrentAccounts(setOf(current.musicSource), deadline, ownsRestart) {
         val first = lookupControllerQueue(savedControllerSegment(listOf(current)), ownsRestart, deadline)
         val skipped = 0 in first.blockedPreviews
-        val items = if (skipped) lookupControllerQueue(upcoming, ownsRestart, deadline).items else first.items
+        val items = if (skipped) lookupControllerQueue(upcoming, ownsRestart, deadline, parallel = true).items else first.items
         ControllerRestartSelection(items.map { it.value }, skipped)
     }
 
@@ -1756,7 +1756,8 @@ class PlaybackService : MediaLibraryService() {
         val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
         val selected = lookupControllerQueue(ControllerQueueSegment(listOf(mediaItems[requested])), ownsRequest, deadline).items
         val following = ControllerQueueSegment(mediaItems.subList(requested + 1, mediaItems.size))
-        val ready = selected.ifEmpty { lookupControllerQueue(following, ownsRequest, deadline).items }.map { it.value }
+        val ready = selected.ifEmpty { lookupControllerQueue(following, ownsRequest, deadline, parallel = true).items }
+            .map { it.value }
         val position = if (startIndex == C.INDEX_UNSET || selected.isNotEmpty()) startPositionMs else C.TIME_UNSET
         val earlier = ControllerQueueSegment(mediaItems.subList(0, requested))
         val fill = buildControllerFill(earlier, following.takeIf { selected.isNotEmpty() }, ready, deadline)
