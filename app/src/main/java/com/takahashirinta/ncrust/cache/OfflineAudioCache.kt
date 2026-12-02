@@ -24,6 +24,9 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
 
 /**
@@ -75,6 +78,8 @@ object OfflineAudioCache {
 
     @Volatile
     private var cache: OfflineCacheWriteGuard? = null
+    private val mutableFileUpdates = MutableStateFlow(0L)
+    internal val fileUpdates = mutableFileUpdates.asStateFlow()
 
     /** 读取用户设置的上限（MB）。非法值一律回落默认，避免 prefs 被写坏时把缓存设成 0。 */
     fun maxBytes(context: Context): Long {
@@ -118,7 +123,7 @@ object OfflineAudioCache {
                 LeastRecentlyUsedCacheEvictor(maxBytes(app)),
                 StandaloneDatabaseProvider(app),
             )
-            return OfflineCacheWriteGuard(storage).also { cache = it }
+            return OfflineCacheWriteGuard(storage) { mutableFileUpdates.update { it + 1L } }.also { cache = it }
         }
     }
 

@@ -5,13 +5,18 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
 import java.util.IdentityHashMap
 
 /** Orders explicit deletion and file commits on the same monitor as Media3's range locks. */
 @OptIn(UnstableApi::class)
-internal class OfflineCacheWriteGuard(val storage: SimpleCache) : Cache by storage {
+internal class OfflineCacheWriteGuard(
+    val storage: SimpleCache,
+    private val onFileUpdated: () -> Unit = {},
+) : Cache by storage {
     private class Reservation(val span: CacheSpan, var discarded: Boolean = false)
     private data class PendingFile(val reservation: Reservation, val target: File)
     private val reservations = IdentityHashMap<CacheSpan, Reservation>()
@@ -44,16 +49,28 @@ internal class OfflineCacheWriteGuard(val storage: SimpleCache) : Cache by stora
     override fun commitFile(file: File, length: Long) = synchronized(storage) {
         val pending = pendingFiles.remove(file)
         when {
-            pending == null -> storage.commitFile(file, length)
+            pending == null -> commitSpan(file, length)
             pending.reservation.discarded || length == 0L -> deletePending(file)
             file.exists() -> {
                 if (!file.renameTo(pending.target)) {
                     deletePending(file)
                     throw Cache.CacheException("Could not publish an offline audio fragment")
                 }
-                storage.commitFile(pending.target, length)
+                commitSpan(pending.target, length)
             }
         }
+    }
+
+    private fun commitSpan(file: File, length: Long) {
+        storage.commitFile(file, length)
+        if (length > 0L && file.exists()) onFileUpdated()
+    }
+
+    override fun applyContentMetadataMutations(key: String, mutations: ContentMetadataMutations) = synchronized(storage) {
+        val previousLength = ContentMetadata.getContentLength(storage.getContentMetadata(key))
+        storage.applyContentMetadataMutations(key, mutations)
+        val length = ContentMetadata.getContentLength(storage.getContentMetadata(key))
+        if (length > 0L && length != previousLength) onFileUpdated()
     }
 
     override fun releaseHoleSpan(holeSpan: CacheSpan) = synchronized(storage) {
