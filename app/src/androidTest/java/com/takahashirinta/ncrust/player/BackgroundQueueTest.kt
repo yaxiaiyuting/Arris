@@ -2931,6 +2931,76 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun controllerPlayKeepsThePausedQueueAfterTheOldCacheMissWaitExpires() =
+        verifyExpiredPausedCacheMiss(phonePlay = false)
+
+    @Test
+    fun phonePlayKeepsThePausedControllerQueueAfterTheOldCacheMissWaitExpires() =
+        verifyExpiredPausedCacheMiss(phonePlay = true)
+
+    private fun verifyExpiredPausedCacheMiss(phonePlay: Boolean) {
+        val warmup = prepareTracks(gapless = false).first()
+        val id = if (phonePlay) 962_193L else 962_191L
+        val selected = warmup.copy(id = id, name = "超时后的续播夹具")
+        val successor = warmup.copy(id = id + 1, name = "原下一首")
+        cacheSilence(selected.id)
+        cacheSilence(successor.id)
+        launchQueue(listOf(warmup)).use {
+            try {
+                awaitPlaying(warmup.id)
+                val original = onMain { requireNotNull(PlaybackService.instance) }
+                selectFixtureControllerQueue(original, listOf(selected, successor), 8_000L)
+                val queue = requireNotNull(PlaybackStateManager.controllerQueueForResume(app, TrackKey.ofSong(selected)))
+                main {
+                    original.player.pause()
+                    original.stopSelf()
+                }
+                await("The paused original service was released") { PlaybackService.instance == null }
+                assertTrue(OfflineAudioCache.removeSong(app, selected.id))
+                // Represent a pause that outlasted the saved automatic recovery window.
+                val expired = System.currentTimeMillis() - 1_000L
+                PlaybackStateManager.saveState(
+                    app, selected.id, selected.name, "", "", false,
+                    controllerQueue = queue, resumePositionMs = 8_000L, resumeFileVariant = "",
+                    resumeNetworkDeadlineMs = expired,
+                )
+                PlaybackStateManager.saveManualServiceResumeIntent(app, true)
+                assertEquals(null, PlaybackStateManager.serviceResumeState(app))
+                if (phonePlay) {
+                    main {
+                        assertFalse(app.playback.isPlaying.value)
+                        app.playback.togglePlayPause()
+                    }
+                }
+                withController { controller ->
+                    if (!phonePlay) main { controller.play() }
+                    await("An explicit Play renews the expired cache-miss wait") {
+                        val saved = PlaybackStateManager.serviceResumeState(app)
+                        saved?.songId == selected.id && saved.resumePositionMs == 8_000L &&
+                            (saved.resumeNetworkDeadlineMs ?: 0L) > System.currentTimeMillis()
+                    }
+                    cacheWholeFixtureThroughDataSource(selected.id, initiallyUsable = true)
+                    awaitPlaying(selected.id)
+                    await("The selected item and the original successor are restored") {
+                        PlaybackService.instance?.player?.mediaItemCount == 2
+                    }
+                    main {
+                        val restored = requireNotNull(PlaybackService.instance)
+                        assertTrue(restored.controllerOwnsQueue)
+                        assertTrue(restored.player.currentPosition in 8_000L..11_999L)
+                        controller.seekToNextMediaItem()
+                    }
+                    awaitPlaying(successor.id)
+                }
+            } finally {
+                main { app.playback.stopService() }
+                OfflineAudioCache.removeSong(app, selected.id)
+                OfflineAudioCache.removeSong(app, successor.id)
+            }
+        }
+    }
+
+    @Test
     fun losingTheDefaultRouteCancelsTheInFlightCachedRangeRecovery() =
         verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.LOSE_ROUTE)
 

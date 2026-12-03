@@ -82,11 +82,11 @@ internal class PlaybackRecovery {
         resetBackoff()
     }
 
-    private companion object {
-        const val UNSET = -1L
+    companion object {
+        private const val UNSET = -1L
         // Let the 12s same-item stall repair run before requesting a new URL.
-        const val DEAD_AFTER_MS = 15_000L
+        private const val DEAD_AFTER_MS = 15_000L
         const val RETRY_WINDOW_MS = 30 * 60_000L
-        val BACKOFF_MS = longArrayOf(DEAD_AFTER_MS, 30_000L, 60_000L, 120_000L, 180_000L)
+        private val BACKOFF_MS = longArrayOf(DEAD_AFTER_MS, 30_000L, 60_000L, 120_000L, 180_000L)
     }
 }

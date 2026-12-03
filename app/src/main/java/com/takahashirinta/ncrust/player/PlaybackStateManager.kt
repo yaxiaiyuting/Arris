@@ -163,6 +163,11 @@ object PlaybackStateManager {
         }
     }
 
+    internal fun saveServiceCacheMissWait(context: Context, deadlineMs: Long) = synchronized(positionLock) {
+        getPrefs(context).edit().putBoolean(KEY_RESUME_SERVICE, true)
+            .putLong(KEY_SERVICE_NETWORK_DEADLINE, deadlineMs).apply()
+    }
+
     internal fun saveManualServiceResumeIntent(context: Context, active: Boolean) {
         val prefs = getPrefs(context)
         if (active) {
@@ -184,7 +189,7 @@ object PlaybackStateManager {
         val intentKey = if (manual) KEY_RESUME_SERVICE_ON_PLAY else KEY_RESUME_SERVICE
         if (!prefs.getBoolean(intentKey, false)) return@synchronized null
         val networkDeadline = prefs.getLong(KEY_SERVICE_NETWORK_DEADLINE, 0L).takeIf { it > 0L }
-        if (networkDeadline != null && networkDeadline <= System.currentTimeMillis()) return@synchronized null
+        if (!manual && networkDeadline != null && networkDeadline <= System.currentTimeMillis()) return@synchronized null
         val saved = getState(context)?.takeIf { it.songId > 0 } ?: return@synchronized null
         val track = TrackKey.of(prefs.getString(KEY_SONG_SOURCE, null), saved.songId)
         val live = serviceResumePosition?.takeIf { it.track == track }?.positionMs

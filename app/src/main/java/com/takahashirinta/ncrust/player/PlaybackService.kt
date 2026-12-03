@@ -1420,7 +1420,7 @@ class PlaybackService : MediaLibraryService() {
         val routes = DefaultNetworkObserver(this)
         val ready = withTimeoutOrNull(deadlineMs - System.currentTimeMillis()) {
             if (ownsServiceRestart(revision) && !routes.snapshot().online) {
-                PlaybackStateManager.saveServiceResumeIntent(this@PlaybackService, true)
+                PlaybackStateManager.saveServiceCacheMissWait(this@PlaybackService, deadlineMs)
                 restartSourceUpdates(routes, revision).first { update ->
                     update.endWait || completeRecoveryCache(
                         saved.songId, currentQualityLevel(), saved.resumeFileVariant,
@@ -3132,13 +3132,10 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun resumePendingServicePlayback(startId: Int = 0): Boolean {
         val restart = pendingServiceRestart
-        val deadline = restart?.saved?.resumeNetworkDeadlineMs
-        if (restart != null && !hasPlayableItem() && ownsServiceRestart(restart.revision) &&
-            (deadline == null || deadline > System.currentTimeMillis())
-        ) {
+        if (restart != null && !hasPlayableItem() && ownsServiceRestart(restart.revision)) {
             if (playbackTransitionJob?.isActive != true) {
                 PlaybackStateManager.saveManualServiceResumeIntent(this, false)
-                launchServiceRestart(restart)
+                launchServiceRestart(restart.copy(saved = restart.saved.forExplicitResume()))
             }
             return true
         }
@@ -3155,7 +3152,7 @@ class PlaybackService : MediaLibraryService() {
         }
         if (!controllerOwnsQueue && !hasPlayableItem() && !hasPendingPlayback()) {
             val saved = PlaybackStateManager.serviceResumeState(this, manual = true)
-            if (saved != null && beginSavedServiceRestart(saved, startId)) {
+            if (saved != null && beginSavedServiceRestart(saved.forExplicitResume(), startId)) {
                 if (startId == 0) runCatching { startService(PlaybackCommands.intent(this)) }
                 return true
             }
@@ -3171,6 +3168,10 @@ class PlaybackService : MediaLibraryService() {
         }
         return true
     }
+
+    private fun PlaybackStateManager.SavedState.forExplicitResume(): PlaybackStateManager.SavedState =
+        if (resumeNetworkDeadlineMs == null) this
+        else copy(resumeNetworkDeadlineMs = System.currentTimeMillis() + PlaybackRecovery.RETRY_WINDOW_MS)
 
     private fun resumePlayback(startId: Int = 0) {
         if (playbackTransitionJob?.isActive == true || resumePendingServicePlayback(startId)) return
