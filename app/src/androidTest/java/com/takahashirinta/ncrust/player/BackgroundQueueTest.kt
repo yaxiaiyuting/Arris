@@ -1787,6 +1787,83 @@ class BackgroundQueueTest {
     fun phonePlayResumesThePausedControllerQueueAfterADisallowedPreview() =
         verifyControllerPreviewRecovery(PreviewRecovery.PHONE_RESUMED)
 
+    @Test
+    fun systemRestartContinuesTheControllerQueuePastADisallowedPreview() =
+        verifyControllerPreviewSkipAcrossServiceRestart(paused = false)
+
+    @Test
+    fun controllerPlayRestoresThePausedPreviewSkipAfterTheServiceStops() =
+        verifyControllerPreviewSkipAcrossServiceRestart(paused = true)
+
+    private fun verifyControllerPreviewSkipAcrossServiceRestart(paused: Boolean) {
+        val first = if (paused) 962_133L else 962_130L
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val previous = TrialPlaybackSetting.read(settings)
+        val releaseSuccessor = CompletableDeferred<Unit>()
+        val clip = "asset:///playback-regression-silence.wav?trial=controller-restart"
+        val preview = SongUrlResult(
+            clip, "standard", playbackItem = PlaybackItem(url = clip, code = 200, freeTrialInfo = FreeTrialInfo(0, 15)),
+        )
+        settings.edit().putBoolean(TrialPlaybackSetting.KEY, false).apply()
+        try {
+            withFailedControllerPlaylist(
+                releaseSuccessor, resolveRecovery = { preview }, firstTrack = first,
+                afterControllerReleased = { original, tracks ->
+                    val saved = requireNotNull(PlaybackStateManager.serviceResumeState(app, manual = paused))
+                    assertEquals(tracks[1], saved.songId)
+                    val queue = requireNotNull(PlaybackStateManager.controllerQueueForResume(app,
+                        TrackKey.of(MusicSource.NETEASE.key, saved.songId)))
+                    assertTrue(queue.advanceAfterCurrent)
+                    main { original.stopSelf() }
+                    await("The service waiting for the successor was released") { PlaybackService.instance == null }
+                    assertEquals(saved, PlaybackStateManager.serviceResumeState(app, manual = paused))
+                    cacheSilence(tracks.first())
+                    cacheSilence(tracks.last())
+                    PlaybackStateManager.saveSongPosition(app, tracks.last(), 13_000L)
+                    if (!paused) startServiceForSystemCallback(Service.START_STICKY)
+                    withController { controller ->
+                        if (paused) {
+                            val service = onMain { requireNotNull(PlaybackService.instance) }
+                            main {
+                                assertFalse(service.hasPlayableItem())
+                                assertEquals(null, PlaybackStateManager.serviceResumeState(app))
+                                controller.play()
+                            }
+                        }
+                        awaitPlaying(tracks.last())
+                        await("The previous permitted track is restored") {
+                            PlaybackService.instance?.player?.mediaItemCount == 2
+                        }
+                        main {
+                            val service = requireNotNull(PlaybackService.instance)
+                            assertEquals(1, service.player.currentMediaItemIndex)
+                            assertTrue("The successor starts at zero", service.player.currentPosition < 4_000L)
+                            controller.seekToPreviousMediaItem()
+                        }
+                        awaitPlaying(tracks.first())
+                    }
+                },
+            ) { service, controller, tracks, requested ->
+                main {
+                    service.onStartCommand(PlaybackCommands.intent(app)
+                        .putExtra("action", "pause_failed")
+                        .putExtra("playRevision", playRequestGeneration.current), 0, 0)
+                }
+                assertEquals(tracks[1], requested.poll(23, TimeUnit.SECONDS))
+                await("The preview is withdrawn while the successor is pending") {
+                    !service.hasPlayableItem() &&
+                        service.onStartCommand(PlaybackCommands.intent(app), 0, 0) == Service.START_STICKY
+                }
+                if (paused) pauseControllerRestart(service)
+            }
+        } finally {
+            releaseSuccessor.cancel()
+            settings.edit().putBoolean(TrialPlaybackSetting.KEY, previous).apply()
+            listOf(first, first + 2).forEach { assertTrue(OfflineAudioCache.removeSong(app, it)) }
+            PlaybackStateManager.clearSongPosition(app, first + 2)
+        }
+    }
+
     private enum class PreviewRecovery { READY, WAITING, PAUSED, RESUMED, PHONE_RESUMED }
 
     private fun verifyControllerPreviewRecovery(mode: PreviewRecovery = PreviewRecovery.READY) {
@@ -1951,10 +2028,12 @@ class BackgroundQueueTest {
         resolveRecovery: suspend (String) -> SongUrlResult? = { level ->
             SongUrlResult("asset:///playback-regression-silence.wav", level)
         },
+        firstTrack: Long = 961_045L,
+        afterControllerReleased: (PlaybackService, List<Long>) -> Unit = { _, _ -> },
         check: (PlaybackService, MediaController, List<Long>, LinkedBlockingQueue<Long>) -> Unit,
     ) {
         val active = prepareTracks(gapless = false).first()
-        val tracks = listOf(961_045L, 961_046L, 961_047L)
+        val tracks = listOf(firstTrack, firstTrack + 1, firstTrack + 2)
         val selected = tracks[1]
         val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
         val failed = LinkedBlockingQueue<Long>()
@@ -1966,41 +2045,38 @@ class BackgroundQueueTest {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             val originalError = onMain { PlaybackService.onPlaybackError }
-            val controllerFuture = onMain {
-                val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
-                MediaController.Builder(app, token).buildAsync()
-            }
             try {
-                val controller = controllerFuture.get(8, TimeUnit.SECONDS)
-                main {
-                    SourceRouter.register(object : MusicSourceProvider by originalSource {
-                        private var selectedRequested = false
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by originalSource {
+                            private var selectedRequested = false
 
-                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
-                            if (song.id == tracks[2]) pendingSuccessor?.await()
-                            if (song.id == selected) {
-                                if (!selectedRequested) {
-                                    selectedRequested = true
-                                    return SongUrlResult(missing, level)
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                                if (song.id == tracks[2]) pendingSuccessor?.await()
+                                if (song.id == selected) {
+                                    if (!selectedRequested) {
+                                        selectedRequested = true
+                                        return SongUrlResult(missing, level)
+                                    }
+                                    requested.add(song.id)
+                                    return resolveRecovery(level)
                                 }
-                                requested.add(song.id)
-                                return resolveRecovery(level)
+                                return SongUrlResult(silence, level)
                             }
-                            return SongUrlResult(silence, level)
-                        }
-                    })
-                    PlaybackService.onPlaybackError = { songId, _, _ -> failed.add(songId) }
-                    controller.setMediaItems(items, 1, 4_000L)
-                    controller.prepare()
+                        })
+                        PlaybackService.onPlaybackError = { songId, _, _ -> failed.add(songId) }
+                        controller.setMediaItems(items, 1, 4_000L)
+                        controller.prepare()
+                    }
+                    assertEquals(selected, failed.poll(8, TimeUnit.SECONDS))
+                    main { assertFalse("The error detached the timeline", service.hasPlayableItem()) }
+                    check(service, controller, tracks, requested)
                 }
-                assertEquals(selected, failed.poll(8, TimeUnit.SECONDS))
-                main { assertFalse("The error detached the timeline", service.hasPlayableItem()) }
-                check(service, controller, tracks, requested)
+                afterControllerReleased(service, tracks)
             } finally {
                 main {
                     PlaybackService.onPlaybackError = originalError
                     SourceRouter.register(originalSource)
-                    MediaController.releaseFuture(controllerFuture)
                     app.playback.stopService()
                 }
             }

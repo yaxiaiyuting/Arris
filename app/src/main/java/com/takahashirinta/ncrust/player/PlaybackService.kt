@@ -1648,6 +1648,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun persistServiceResumeIntent() {
+        // The saved queue owns the checkpoint while skipping an unavailable preview.
+        if (controllerTrialSkip != null && !hasPlayableItem()) return
         val remaining = remainingCacheMissWaitMs()
         if (remaining > 0L) {
             persistPlaybackState(playing = false, resumeNetworkDeadlineMs = System.currentTimeMillis() + remaining)
@@ -1819,9 +1821,9 @@ class PlaybackService : MediaLibraryService() {
 
     private fun persistPlaybackState(
         playing: Boolean, startPosition: Long? = null, startFileVariant: String? = null, resumeNetworkDeadlineMs: Long? = null,
+        controllerQueue: PlaybackStateManager.ControllerResumeQueue? = controllerQueueForResume(),
     ) {
         val songId = mediaSongId?.takeIf { it > 0L } ?: return
-        val queue = controllerQueueForResume()
         val track = TrackKey.of(mediaSourceKey, songId)
         val current = player.currentMediaItem != null && playingTrackKey() == track
         val failed = failedPlayback?.takeIf { it.track == track }
@@ -1829,22 +1831,25 @@ class PlaybackService : MediaLibraryService() {
             player.currentPosition.coerceAtLeast(0L)
         } else failed?.positionMs
         val variant = if (current) currentOfflineContent()?.variant else failed?.content?.variant
-        controllerAdvanceSaved = queue?.advanceAfterCurrent == true
+        controllerAdvanceSaved = controllerQueue?.advanceAfterCurrent == true
         PlaybackStateManager.saveState(
             this, songId, mediaTitle, mediaArtist, currentArtworkUrl.orEmpty(), playing,
             sourceKey = mediaSourceKey,
             sourceId = mediaSourceId,
             mediaId = mediaMediaId,
             resumeService = canRestoreCurrentItem && (playing || controllerAdvanceSaved || resumeNetworkDeadlineMs != null),
-            controllerQueue = queue,
+            controllerQueue = controllerQueue,
             resumePositionMs = position,
             resumeFileVariant = if (position != null) startFileVariant ?: variant.orEmpty() else null,
             resumeNetworkDeadlineMs = resumeNetworkDeadlineMs,
         )
     }
 
-    private fun controllerQueueForResume(): PlaybackStateManager.ControllerResumeQueue? {
-        val playlist = controllerPlaylist() ?: return null
+    private fun controllerQueueForResume(
+        playlist: ControllerPlaylist? = controllerPlaylist(),
+        advanceAfterCurrent: Boolean = waitingForControllerSuccessor(),
+    ): PlaybackStateManager.ControllerResumeQueue? {
+        if (playlist == null) return null
         val referenced = playlist.items.mapIndexedNotNull { index, item ->
             controllerSong(item)?.let { IndexedValue(index, it) }
         }
@@ -1860,7 +1865,7 @@ class PlaybackService : MediaLibraryService() {
         return PlaybackStateManager.ControllerResumeQueue(
             history + songs, current,
             playlist.items[playlist.index].localConfiguration?.offlineContent(this),
-            advanceAfterCurrent = fill != null && waitingForControllerSuccessor(),
+            advanceAfterCurrent = fill != null && advanceAfterCurrent,
         )
     }
 
@@ -2258,7 +2263,9 @@ class PlaybackService : MediaLibraryService() {
         controllerTrialSkip = skip?.copy(revision = revision)
         pausedControllerCacheMiss = cacheMiss?.let { PausedControllerCacheMiss(it, revision) }
         pendingServiceRestart = restart?.copy(revision = revision)
-        if (rememberRestart || cacheMiss != null) PlaybackStateManager.saveManualServiceResumeIntent(this, true)
+        if (rememberRestart || cacheMiss != null || skip != null) {
+            PlaybackStateManager.saveManualServiceResumeIntent(this, true)
+        }
     }
 
     /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
@@ -2485,6 +2492,7 @@ class PlaybackService : MediaLibraryService() {
         val revision = playRequestGeneration.current
         val skip = ControllerTrialSkip(playlist, revision)
         controllerTrialSkip = skip
+        persistPlaybackState(playing = false, controllerQueue = controllerQueueForResume(playlist, advanceAfterCurrent = true))
         fun ownsSkip() = controllerTrialSkip === skip && ownsServiceRestart(revision) && controllerOwnsQueue && !hasPlayableItem()
         val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
         playbackTransitionJob = scope.launch {
@@ -2504,7 +2512,10 @@ class PlaybackService : MediaLibraryService() {
                 player.playWhenReady = true
                 player.prepare()
             } finally {
-                if (controllerTrialSkip === skip) controllerTrialSkip = null
+                if (controllerTrialSkip === skip) {
+                    controllerTrialSkip = null
+                    if (isActive && !hasPlayableItem()) persistServiceResumeIntent()
+                }
             }
         }
     }
