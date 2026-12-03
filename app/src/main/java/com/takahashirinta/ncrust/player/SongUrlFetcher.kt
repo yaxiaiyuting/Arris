@@ -24,6 +24,7 @@ import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.auth.NeteaseSessionChangedException
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.network.ClientIdentity
+import com.takahashirinta.ncrust.network.NetworkRouteHistory
 import com.takahashirinta.ncrust.network.RetrofitClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -194,10 +195,7 @@ object SongUrlFetcher {
             // Address-family preference and cooldown belong to the same default route.
             com.takahashirinta.ncrust.network.AddressPreference.clearFailoverState()
         }
-        // v4.1.10 · B：按 host 的「哪一族最近成功/失败」记忆同样是**这张网**的属性。
-        com.takahashirinta.ncrust.network.AddressHealth.onNetworkRouteChanged()
-        // v4.1.10 · C3：换网可能换一整套中间设备，「h2 会被复位」的结论也不作数。
-        com.takahashirinta.ncrust.network.StreamResetMemo.clear()
+        NetworkRouteHistory.reset()
         // v4.1.10 · C1：在飞登记同样属于上一张网 —— 新网的调用者不得 join 旧路由的结论。
         inFlightFetches.clear()
         com.takahashirinta.ncrust.network.DnsCache.clear()

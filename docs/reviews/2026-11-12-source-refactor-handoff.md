@@ -1,5 +1,9 @@
 # Arris 主线源码查验与交接
 
+## 12 月 3 日迟到的连接结果归属发起时的默认网络
+
+离线 JVM 用 OkHttp 拦截器挂起一个取链请求，刷新路由记录后才返回 HTTP/2 流重置。旧实现把这个失败写进新路由的协议偏好，并发起额外的 HTTP/1.1 读取。现在协议回退和地址族记录都核对请求发起时的路由代次。28 项定向 JVM 验证通过，覆盖迟到结果、同路由回退和新路由的地址族偏好。[离线 JVM 日志](/home/duanjb666/.cache/arris-handover-u06yd9st/late-transport-green-jvm.log)
+
 ## 12 月 3 日车机独立运行也会刷新换网前的传输记录
 
 无声 Android 14 仅绑定媒体服务，复现蜂窝切到 Wi-Fi 后仍继续沿用前一张网的地址族和 HTTP/1.1 偏好。媒体服务和手机播放共用按默认网络刷新连接的入口，车机重新取链前会先准备当前路由。Android 14 和 16 各通过独立媒体服务双向切网及 5 项队列回归。默认网丢失回调直接撤销旧查找，系统暂时阻止访问时仍保留该网络身份。[Android 14 媒体服务](/home/duanjb666/.cache/arris-handover-u06yd9st/headless-handover-final-api34.log) [Android 16 媒体服务](/home/duanjb666/.cache/arris-handover-u06yd9st/headless-handover-final-api36.log)
