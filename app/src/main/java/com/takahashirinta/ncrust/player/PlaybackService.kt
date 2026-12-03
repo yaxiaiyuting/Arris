@@ -2353,6 +2353,9 @@ class PlaybackService : MediaLibraryService() {
         val room = TogetherSession.memberPlayback.value.generation
         val account = track.source.playbackAccountRevision()
         val waitForNetwork = cachedFailure == null && waitingForUncachedAudio
+        val routes = if (waitForNetwork) DefaultNetworkObserver(this) else null
+        val requestRoute = routes?.snapshot()
+        if (requestRoute?.online == false) return
         val previousContent = if (player.currentMediaItem != null) currentOfflineContent() else failedPlayback?.content
         val attempt = if (cachedFailure == null) playbackRecovery.beginAttempt(nowMs) else null
         if (attempt != null) Log.w(
@@ -2366,16 +2369,16 @@ class PlaybackService : MediaLibraryService() {
                 track.id, level, previousContent?.variant.orEmpty(), allowTrial,
             ) else resolveUntilInvalidated({
                 val accounts = track.source.playbackAccountRevisions()
-                if (waitForNetwork) {
-                    combine(accounts, DefaultNetworkObserver(this@PlaybackService).changes()) { current, route ->
-                        current != account || !route.online
+                if (routes != null && requestRoute != null) {
+                    combine(accounts, routes.changes()) { current, route ->
+                        current != account || !requestRoute.isSameDefaultRoute(route)
                     }.first { it }
                 } else accounts.first { it != account }
             }) {
                 resolveRecoveryUrl(song, level, previousContent?.variant.orEmpty())
             }
             if (!isActive) return@launch
-            if (waitForNetwork && !NetworkAvailability.isOnline(this@PlaybackService)) return@launch
+            if (routes != null && requestRoute != null && !requestRoute.isSameDefaultRoute(routes.snapshot())) return@launch
             if (!playRequestGeneration.isCurrent(revision) ||
                 TogetherSession.memberPlayback.value.generation != room ||
                 !canRecoverPlayback(SystemClock.elapsedRealtime()) || recoveryTrack() != track

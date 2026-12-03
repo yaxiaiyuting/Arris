@@ -1,5 +1,6 @@
 package com.takahashirinta.ncrust.player
 
+import android.net.NetworkCapabilities
 import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.offlineContent
 import com.takahashirinta.ncrust.network.PlaybackNetworkRoute
@@ -131,6 +132,14 @@ class PlaybackNetworkRecoveryTest {
         assertTrue(gate.networkChanged(PlaybackNetworkRoute(3L, true, 2)))
         assertTrue(gate.needsRecovery(false))
         assertFalse(gate.networkChanged(PlaybackNetworkRoute(3L, true, 2)))
+    }
+
+    @Test fun aServiceLookupDoesNotTreatValidationAloneAsAReplacementRoute() {
+        val network = wifi.copy(capabilities = 1 shl NetworkCapabilities.TRANSPORT_WIFI)
+        assertTrue(network.isSameDefaultRoute(network.copy(capabilities = network.capabilities or (1 shl 16))))
+        assertFalse(network.isSameDefaultRoute(network.copy(id = mobile.id)))
+        assertFalse(network.isSameDefaultRoute(network.copy(capabilities = 1 shl NetworkCapabilities.TRANSPORT_CELLULAR)))
+        assertFalse(network.isSameDefaultRoute(network.copy(online = false)))
     }
 
     @Test fun newNetworkAndNewSongDoNotInheritAnOldRequestsRetryTimer() {

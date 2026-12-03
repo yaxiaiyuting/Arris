@@ -1,5 +1,9 @@
 # Arris 主线源码查验与交接
 
+## 12 月 3 日运行中的缓存缺口恢复会跟随默认网络交接
+
+无声 Android 14 复现运行中的车机队列从缓存缺口联网恢复，蜂窝取链在切到 Wi-Fi 后仍挂起。服务现在放弃旧路由的取链和迟到结果，使用新路由继续恢复。Android 14 和 16 各通过 5 项定向验证，覆盖原断点和下一首、真正断网、离线补缓存和暂停后恢复。JVM 核对只有验证状态变化时不会把同一默认网当作新路由。[Android 14](/home/duanjb666/.cache/arris-handover-u06yd9st/live-handover-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-handover-u06yd9st/live-handover-green-api36.log)
+
 ## 12 月 3 日蜂窝切到 Wi-Fi 时车机重建会重新取链
 
 无声 Android 14 复现车机重建时的蜂窝取链挂起。默认网络切到 Wi-Fi 且应用收到的路由全程在线，原请求仍未取消。重建现在按实际默认网络重试，连续在线的交接共用原取链时限。Android 14 和 16 各通过 6 项定向验证，新取链使用 Wi-Fi 音质，从原 8 秒断点恢复并保留下一首。[Android 14](/home/duanjb666/.cache/arris-handover-u06yd9st/continuous-handover-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-handover-u06yd9st/continuous-handover-green-api36.log) [Android 默认网络文档](https://developer.android.com/develop/connectivity/network-ops/reading-network-state)
