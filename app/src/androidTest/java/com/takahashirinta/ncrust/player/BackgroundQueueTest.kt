@@ -4,6 +4,7 @@ package com.takahashirinta.ncrust.player
 import android.Manifest
 import android.app.Service
 import android.content.ComponentName
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -39,7 +40,9 @@ import com.takahashirinta.ncrust.cache.OfflineUrlStore
 import com.takahashirinta.ncrust.cache.offlineContent
 import com.takahashirinta.ncrust.listen.TogetherSession
 import com.takahashirinta.ncrust.local.LocalPlaylistRepository
+import com.takahashirinta.ncrust.network.DefaultNetworkObserver
 import com.takahashirinta.ncrust.network.NetworkAvailability
+import com.takahashirinta.ncrust.network.PlaybackNetworkRoute
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.qq.QqAuthStore
 import com.takahashirinta.ncrust.qq.QqRefreshCredential
@@ -58,12 +61,17 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -3977,6 +3985,98 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun systemRestartRetriesTheControllerLookupOnTheNewDefaultWifiRoute() {
+        val warmup = prepareTracks(gapless = false).first()
+        val selected = warmup.copy(id = 962_211L, name = "蜂窝交接续播夹具")
+        val successor = warmup.copy(id = 962_212L, name = "原下一首")
+        cacheSilence(selected.id)
+        cacheSilence(successor.id)
+        val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val oldWifi = settings.getInt(QualityLadder.KEY_WIFI, 3)
+        val oldMobile = settings.getInt(QualityLadder.KEY_MOBILE, 1)
+        val routes = DefaultNetworkObserver(app)
+        val observedRoutes = LinkedBlockingQueue<PlaybackNetworkRoute>()
+        val requests = LinkedBlockingQueue<String>()
+        val firstLookup = CompletableDeferred<Unit>()
+        val firstCancelled = CompletableDeferred<Unit>()
+        val scenario = launchQueue(listOf(warmup))
+        var observation: Job? = null
+        try {
+            awaitPlaying(warmup.id)
+            val original = onMain { requireNotNull(PlaybackService.instance) }
+            selectFixtureControllerQueue(original, listOf(selected, successor), 8_000L)
+            removeTask(scenario)
+            main { original.stopSelf() }
+            await("The original controller service is stopped") { PlaybackService.instance == null }
+            assertTrue(OfflineAudioCache.removeSong(app, selected.id))
+            setFixtureRadio("data", enabled = true)
+            val cellular = runBlocking {
+                withTimeoutOrNull(12_000L) { routes.changes().first { it.isFixtureCellular() } }
+            }
+            org.junit.Assume.assumeTrue("The test device supplies a default cellular route", cellular != null)
+            observation = CoroutineScope(Dispatchers.Default).launch {
+                routes.changes().collect { observedRoutes.add(it) }
+            }
+            assertTrue(observedRoutes.poll(4, TimeUnit.SECONDS)?.isFixtureCellular() == true)
+            main {
+                settings.edit().putInt(QualityLadder.KEY_WIFI, 3).putInt(QualityLadder.KEY_MOBILE, 0).apply()
+                SourceRouter.register(object : MusicSourceProvider by originalSource {
+                    override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                        if (song.id == selected.id) {
+                            requests.add(level)
+                            if (firstLookup.complete(Unit)) {
+                                try {
+                                    awaitCancellation()
+                                } finally {
+                                    firstCancelled.complete(Unit)
+                                }
+                            }
+                        }
+                        return SongUrlResult("asset:///playback-regression-silence.wav", level,
+                            cachedContent = OfflineContent(OfflineContent.FULL))
+                    }
+                })
+            }
+            val restarted = startServiceForSystemCallback(Service.START_STICKY)
+            assertEquals("standard", requests.poll(6, TimeUnit.SECONDS))
+            setFixtureRadio("wifi", enabled = true)
+            await("Android reports the replacement Wi-Fi default", timeoutMs = 9_000L) {
+                observedRoutes.any { it.online && it.usesWifi && it.id != cellular?.id }
+            }
+            assertTrue("The handover reports continuous connectivity: $observedRoutes", observedRoutes.all { it.online })
+            await("The handover cancels the old cellular lookup", timeoutMs = 4_000L) { firstCancelled.isCompleted }
+            assertEquals("lossless", requests.poll(5, TimeUnit.SECONDS))
+            awaitPlaying(selected.id)
+            await("The original successor remains queued") { restarted.player.mediaItemCount == 2 }
+            withController { controller ->
+                main {
+                    assertTrue(restarted.player.currentPosition in 8_000L..11_999L)
+                    controller.seekToNextMediaItem()
+                }
+                awaitPlaying(successor.id)
+            }
+        } finally {
+            observation?.cancel()
+            setFixtureRadio("data", enabled = false)
+            setFixtureWifi(false)
+            scenario.close()
+            ActivityScenario.launch(MainActivity::class.java).use {
+                it.onActivity {
+                    SourceRouter.register(originalSource)
+                    settings.edit().putInt(QualityLadder.KEY_WIFI, oldWifi).putInt(QualityLadder.KEY_MOBILE, oldMobile).apply()
+                    app.playback.stopService()
+                }
+            }
+            OfflineAudioCache.removeSong(app, selected.id)
+            OfflineAudioCache.removeSong(app, successor.id)
+        }
+    }
+
+    private fun PlaybackNetworkRoute.isFixtureCellular(): Boolean =
+        online && capabilities and (1 shl NetworkCapabilities.TRANSPORT_CELLULAR) != 0
+
+    @Test
     fun systemRestartReissuesTheControllerLookupAfterTheSelectedSourceChangesAccount() =
         verifyControllerRestart(ControllerRestart.CHANGED_ACCOUNT)
 
@@ -4408,12 +4508,16 @@ class BackgroundQueueTest {
     }
 
     private fun setFixtureWifi(enabled: Boolean) {
-        val action = if (enabled) "enable" else "disable"
-        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("svc wifi $action"))
-            .use { it.readBytes() }
+        setFixtureRadio("wifi", enabled)
         await("Wi-Fi state $enabled is visible to the app", timeoutMs = 25_000L) {
             NetworkAvailability.isOnline(app) == enabled
         }
+    }
+
+    private fun setFixtureRadio(radio: String, enabled: Boolean) {
+        val action = if (enabled) "enable" else "disable"
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("svc $radio $action"))
+            .use { it.readBytes() }
     }
 
     private fun startServiceForSystemCallback(expectedMode: Int): PlaybackService {

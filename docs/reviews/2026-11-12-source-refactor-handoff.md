@@ -1,5 +1,9 @@
 # Arris 主线源码查验与交接
 
+## 12 月 3 日蜂窝切到 Wi-Fi 时车机重建会重新取链
+
+无声 Android 14 复现车机重建时的蜂窝取链挂起。默认网络切到 Wi-Fi 且应用收到的路由全程在线，原请求仍未取消。重建现在按实际默认网络重试，连续在线的交接共用原取链时限。Android 14 和 16 各通过 6 项定向验证，新取链使用 Wi-Fi 音质，从原 8 秒断点恢复并保留下一首。[Android 14](/home/duanjb666/.cache/arris-handover-u06yd9st/continuous-handover-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-handover-u06yd9st/continuous-handover-green-api36.log) [Android 默认网络文档](https://developer.android.com/develop/connectivity/network-ops/reading-network-state)
+
 ## 12 月 3 日全量回归与下一轮断点
 
 Android 14 和 16 无声模拟器各通过后台队列 153 项、缓存清理 3 项和前台播放归属 2 项。Android 16 的实时通知另通过 1 项，系统未开放晋升通知的 1 项跳过。[Android 14 后台队列](/home/duanjb666/.cache/arris-paused-restart-TwIbjP/final-background-api34.log) [Android 16 后台队列](/home/duanjb666/.cache/arris-paused-restart-TwIbjP/final-background-api36.log)

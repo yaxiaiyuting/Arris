@@ -1312,20 +1312,29 @@ class PlaybackService : MediaLibraryService() {
             return true
         }
 
+        var onlineDeadline: Long? = null
         while (ownsRestart()) {
             val cache = restartCacheCheck()
-            val online = routes.snapshot().online
-            val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
-            val resumed = if (online) {
-                resolveUntilInvalidated({ routes.changes().first { !it.online && !routes.snapshot().online } }) {
+            val route = routes.snapshot()
+            val now = SystemClock.elapsedRealtime()
+            if (!route.online) onlineDeadline = null
+            val deadline = onlineDeadline ?: now + BROWSE_LOOKUP_BUDGET_MS
+            if (deadline <= now) return false
+            if (route.online) onlineDeadline = deadline
+            val resumed = if (route.online) {
+                resolveUntilInvalidated({
+                    routes.changes().first { next ->
+                        if (next.online) !route.isSameDefaultRoute(next) else !routes.snapshot().online
+                    }
+                }) {
                     attempt(deadline)
                 }
             } else attempt(deadline)
             if (resumed == true) return true
             if (!ownsRestart()) return false
             // Recheck the cache with the current route before waiting for another change.
-            if (resumed == null || online && !routes.snapshot().online) continue
-            if (online) return false
+            if (resumed == null || route.online && !route.isSameDefaultRoute(routes.snapshot())) continue
+            if (route.online) return false
             awaitRestartSourceChange(routes, revision, cache)
         }
         return false
