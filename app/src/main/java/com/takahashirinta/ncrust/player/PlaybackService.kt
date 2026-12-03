@@ -204,19 +204,20 @@ class PlaybackService : MediaLibraryService() {
     )
     private data class ControllerTrialSkip(val playlist: ControllerPlaylist, val revision: Int)
     private data class RecoveryCacheCheck(val cacheRevision: Long, val allowTrial: Boolean)
+    private enum class SourceRecovery { RETRY, WAIT_FOR_NETWORK }
     private data class FailedPlayback(
         val track: TrackKey,
         val positionMs: Long,
         val content: OfflineContent?,
         val controllerPlaylist: ControllerPlaylist?,
-        val waitForNetwork: Boolean,
+        val sourceRecovery: SourceRecovery?,
     ) {
         var lastCacheCheck: RecoveryCacheCheck? = null
     }
-    private data class PausedControllerCacheMiss(val playback: FailedPlayback, val revision: Int)
+    private data class PausedControllerSourceFailure(val playback: FailedPlayback, val revision: Int)
     private var failedPlayback: FailedPlayback? = null
-    private var pausedControllerCacheMiss: PausedControllerCacheMiss? = null
-    internal val waitingForUncachedAudio: Boolean get() = failedPlayback?.waitForNetwork == true
+    private var pausedControllerSourceFailure: PausedControllerSourceFailure? = null
+    internal val waitingForUncachedAudio: Boolean get() = failedPlayback?.sourceRecovery == SourceRecovery.WAIT_FOR_NETWORK
     private var playbackRecoveryJob: Job? = null
 
     private val checkpoint = PlaybackCheckpoint()
@@ -917,7 +918,7 @@ class PlaybackService : MediaLibraryService() {
                 //   * reset 让 sink 有机会回到可配置状态；
                 //   * abandon 让**音频焦点立刻释放**，用户正在看的视频不会一直被我们攥着。
                 // 旧实现什么都不做，于是重试必然失败、而且每次重试都重新抢一次焦点。
-                runCatching { clearFailedMedia(hasOfflineCacheMiss(failure, failedUri)) }
+                runCatching { clearFailedMedia(sourceRecovery(failure, failedUri)) }
                     .onFailure { Log.w("PlaybackService", "stop after error failed", it) }
                 onPlaybackError?.invoke(mediaSongId ?: -1L, failure, failedUrl)
             }
@@ -1168,13 +1169,16 @@ class PlaybackService : MediaLibraryService() {
             "pause_failed" -> {
                 if (!playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1))) return playbackStartMode()
                 pendingSelection = null
-                PlaybackStateManager.saveServiceResumeIntent(this, false)
                 if (recoveryTrack() != null) playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
                 player.pause()
+                if (remainingSourceRecoveryMs() > 0L) {
+                    persistServiceResumeIntent()
+                    return START_STICKY
+                }
+                PlaybackStateManager.saveServiceResumeIntent(this, false)
                 return START_NOT_STICKY
             }
             "pause" -> {
-                PlaybackStateManager.saveServiceResumeIntent(this, false)
                 interruptPlayback(rememberForResume = true)
                 player.pause()
             }
@@ -1222,7 +1226,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun playbackStartMode(): Int =
         if (hasActivePlaybackIntent() || hasPendingPlayback() || playbackTransitionJob?.isActive == true ||
-            remainingCacheMissWaitMs() > 0L
+            remainingSourceRecoveryMs() > 0L
         ) {
             START_STICKY
         } else {
@@ -1691,7 +1695,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun cancelPlaybackTransition() {
         controllerTrialSkip = null
-        pausedControllerCacheMiss = null
+        pausedControllerSourceFailure = null
         pendingServiceRestart = null
         PlaybackStateManager.saveManualServiceResumeIntent(this, false)
         val pending = playbackTransitionJob
@@ -1705,7 +1709,7 @@ class PlaybackService : MediaLibraryService() {
     private fun persistServiceResumeIntent() {
         // The saved queue owns the checkpoint while skipping an unavailable preview.
         if (controllerTrialSkip != null && !hasPlayableItem()) return
-        val remaining = remainingCacheMissWaitMs()
+        val remaining = remainingSourceRecoveryMs()
         if (remaining > 0L) {
             persistPlaybackState(playing = false, resumeNetworkDeadlineMs = System.currentTimeMillis() + remaining)
             return
@@ -2286,35 +2290,42 @@ class PlaybackService : MediaLibraryService() {
         return ControllerPlaylist(track, items, player.currentMediaItemIndex, pendingControllerFill?.takeIf { it.matches(items) })
     }
 
-    private fun hasOfflineCacheMiss(failure: PlaybackFailure, uri: Uri?): Boolean {
-        if (uri == null || !failure.looksLikeSource || (uri.scheme != "https" && uri.scheme != "http") ||
-            NetworkAvailability.isOnline(this)
-        ) return false
-        val key = OfflineAudioCache.cacheKeyFor(uri.toString(), uri.host)
-        return OfflineAudioCache.hasIncompleteFile(this, key)
+    private fun sourceRecovery(failure: PlaybackFailure, uri: Uri?): SourceRecovery? {
+        if (uri == null || (uri.scheme != "https" && uri.scheme != "http")) return null
+        if (failure.looksLikeSource && !NetworkAvailability.isOnline(this)) {
+            val key = OfflineAudioCache.cacheKeyFor(uri.toString(), uri.host)
+            if (OfflineAudioCache.hasIncompleteFile(this, key)) return SourceRecovery.WAIT_FOR_NETWORK
+        }
+        val retryable = failure.httpResponseCode?.let { it in 500..599 || it == 408 || it == 429 }
+            ?: (failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+        return if (retryable) SourceRecovery.RETRY else null
     }
 
-    private fun clearFailedMedia(waitForNetwork: Boolean = false) {
+    private fun clearFailedMedia(sourceRecovery: SourceRecovery? = null) {
         if (player.currentMediaItem != null) {
-            failedPlayback = recoveryTrack()?.let {
-                FailedPlayback(it, recoveryPositionMs(), currentOfflineContent(), controllerPlaylist(), waitForNetwork)
-            }
-            if (failedPlayback != null && player.playWhenReady &&
+            val wantsRecovery = player.playWhenReady &&
                 player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
-            ) {
+            failedPlayback = recoveryTrack()?.let {
+                FailedPlayback(
+                    it, recoveryPositionMs(), currentOfflineContent(), controllerPlaylist(),
+                    sourceRecovery.takeIf { wantsRecovery },
+                )
+            }
+            if (failedPlayback != null && wantsRecovery) {
                 playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
             }
         }
         cancelControllerFill()
         player.stop()
         player.clearMediaItems()
-        if (waitForNetwork) persistServiceResumeIntent()
+        if (failedPlayback?.sourceRecovery != null) persistServiceResumeIntent()
     }
 
     private fun resetPlaybackRecovery() {
         playbackRecovery.reset()
         failedPlayback = null
-        pausedControllerCacheMiss = null
+        pausedControllerSourceFailure = null
         playbackRecoveryJob?.cancel()
         playbackRecoveryJob = null
     }
@@ -2326,19 +2337,20 @@ class PlaybackService : MediaLibraryService() {
             (restart != null || PlaybackStateManager.serviceResumeState(this, manual = true) != null)
         val rememberQueue = rememberUnprepared && controllerOwnsQueue
         val skip = controllerTrialSkip?.takeIf { rememberQueue && ownsServiceRestart(it.revision) }
-        val cacheMiss = if (rememberQueue && ownsServiceRestart(playRequestGeneration.current)) {
-            failedPlayback?.takeIf { it.waitForNetwork && it.controllerPlaylist != null }
-                ?: pausedControllerCacheMiss?.takeIf { ownsServiceRestart(it.revision) }?.playback
+        val failedSource = if (rememberQueue && ownsServiceRestart(playRequestGeneration.current)) {
+            failedPlayback?.takeIf { it.sourceRecovery != null && it.controllerPlaylist != null }
+                ?: pausedControllerSourceFailure?.takeIf { ownsServiceRestart(it.revision) }?.playback
         } else null
         cancelPlaybackTransition()
         resetPlaybackRecovery()
+        PlaybackStateManager.saveServiceResumeIntent(this, false)
         onPlaybackInterrupted?.invoke()
         // Pause revokes automatic playback while retaining the queue for an explicit play.
         val revision = playRequestGeneration.current
         controllerTrialSkip = skip?.copy(revision = revision)
-        pausedControllerCacheMiss = cacheMiss?.let { PausedControllerCacheMiss(it, revision) }
+        pausedControllerSourceFailure = failedSource?.let { PausedControllerSourceFailure(it, revision) }
         pendingServiceRestart = restart?.copy(revision = revision)
-        if (rememberRestart || cacheMiss != null || skip != null) {
+        if (rememberRestart || failedSource != null || skip != null) {
             PlaybackStateManager.saveManualServiceResumeIntent(this, true)
         }
     }
@@ -2351,8 +2363,8 @@ class PlaybackService : MediaLibraryService() {
         return hasSource && playbackRecovery.wantsRecovery(nowMs, player.playWhenReady)
     }
 
-    private fun remainingCacheMissWaitMs(): Long {
-        if (!canPersistServiceResume || !waitingForUncachedAudio) return 0L
+    private fun remainingSourceRecoveryMs(): Long {
+        if (!canPersistServiceResume || failedPlayback?.sourceRecovery == null) return 0L
         val now = SystemClock.elapsedRealtime()
         return if (canRecoverPlayback(now)) playbackRecovery.remainingWindowMs(now) else 0L
     }
@@ -3211,9 +3223,9 @@ class PlaybackService : MediaLibraryService() {
             return true
         }
         pendingServiceRestart = null
-        if (controllerOwnsQueue && remainingCacheMissWaitMs() > 0L) return true
-        val paused = pausedControllerCacheMiss
-        pausedControllerCacheMiss = null
+        if (controllerOwnsQueue && remainingSourceRecoveryMs() > 0L) return true
+        val paused = pausedControllerSourceFailure
+        pausedControllerSourceFailure = null
         if (paused != null && controllerOwnsQueue && !hasPlayableItem() && ownsServiceRestart(paused.revision)) {
             failedPlayback = paused.playback
             playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
@@ -3366,7 +3378,7 @@ class PlaybackService : MediaLibraryService() {
             ),
         )
         if (reading.stalled) handlePlaybackStall(positionMs, bufferedMs, state)
-        val cacheMiss = failedPlayback?.takeIf { it.waitForNetwork }
+        val cacheMiss = failedPlayback?.takeIf { it.sourceRecovery == SourceRecovery.WAIT_FOR_NETWORK }
         val canRecover = canRecoverPlayback(nowMs)
         if (cacheMiss != null && !NetworkAvailability.isOnline(this)) {
             if (canRecover) launchPlaybackRecovery(nowMs, cacheMiss)

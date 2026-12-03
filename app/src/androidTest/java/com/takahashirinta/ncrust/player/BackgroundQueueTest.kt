@@ -3524,6 +3524,182 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aCutAudioConnectionAfterHandoverKeepsTheControllerCheckpointAcrossRestart() =
+        verifyCutAudioCheckpoint(pauseBeforeRestart = false)
+
+    @Test
+    fun pausingACutOnlineStreamKeepsItsCheckpointForExplicitControllerPlay() =
+        verifyCutAudioCheckpoint(pauseBeforeRestart = true)
+
+    private fun verifyCutAudioCheckpoint(pauseBeforeRestart: Boolean) {
+        val successor = prepareTracks(gapless = false).first()
+        val selected = successor.copy(id = 962_231L, name = "换网断流夹具")
+        val track = TrackKey.ofSong(selected)
+        val audio = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
+        val routes = DefaultNetworkObserver(app)
+        val cut = CountDownLatch(1)
+        val initialResponse = CountDownLatch(1)
+        val errors = LinkedBlockingQueue<Pair<PlaybackFailure, Long?>>()
+        val restartLookup = CompletableDeferred<Unit>()
+        val recovered = "asset:///playback-regression-silence.wav?after-cut-stream"
+        val full = OfflineContent(OfflineContent.FULL)
+        assertTrue(OfflineAudioCache.removeSong(app, selected.id))
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
+            val serving = FutureTask<Unit> {
+                try {
+                    var isFirst = true
+                    while (!server.isClosed) {
+                        server.accept().use { socket ->
+                            socket.soTimeout = 4_000
+                            val reader = socket.getInputStream().bufferedReader()
+                            while (!reader.readLine().isNullOrEmpty()) Unit
+                            val out = socket.getOutputStream()
+                            if (isFirst) {
+                                isFirst = false
+                                val header = "HTTP/1.1 200 OK\r\nContent-Length: " + audio.size +
+                                    "\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n"
+                                out.write(header.toByteArray())
+                                out.write(audio, 0, 192_044)
+                                out.flush()
+                                initialResponse.countDown()
+                                check(cut.await(30, TimeUnit.SECONDS))
+                                socket.setSoLinger(true, 0)
+                            } else {
+                                out.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                                out.flush()
+                            }
+                        }
+                    }
+                } catch (e: SocketException) {
+                    if (!server.isClosed) throw e
+                }
+            }
+            Thread(serving, "cut-playback-stream").apply { isDaemon = true; start() }
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val scenario = launchQueue(listOf(successor))
+            try {
+                awaitPlaying(successor.id)
+                enableFixtureCellularDefault(routes)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                val originalError = onMain { requireNotNull(PlaybackService.onPlaybackError) }
+                try {
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            private var selectedOnce = false
+
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                                if (song.id != selected.id) {
+                                    return SongUrlResult("asset:///playback-regression-silence.wav?stream-next", level)
+                                }
+                                if (!selectedOnce) {
+                                    selectedOnce = true
+                                    val url = OfflineKeys.withKey("http://127.0.0.1:" + server.localPort + "/cut.wav", song.id, level)
+                                    return SongUrlResult(url, level, cachedContent = full)
+                                }
+                                if (!restartLookup.isCompleted) awaitCancellation()
+                                return SongUrlResult(recovered, level, cachedContent = full)
+                            }
+                        })
+                        PlaybackService.onPlaybackError = { id, failure, url ->
+                            if (id == selected.id) errors.add(failure to service.failedFileCheckpoint(track)?.first)
+                            originalError(id, failure, url)
+                        }
+                    }
+                    var interruptedPositionMs = 0L
+                    withController { controller ->
+                        val items = listOf(selected, successor).map { MediaItem.Builder().setMediaId("song:" + it.id).build() }
+                        main {
+                            controller.setMediaItems(items, 0, 0L)
+                            controller.prepare()
+                            controller.play()
+                        }
+                        assertTrue(initialResponse.await(8, TimeUnit.SECONDS))
+                        await("The current item is playing real buffered HTTP audio") {
+                            service.playingTrackKey() == track && service.player.isPlaying &&
+                                service.player.currentPosition >= 5_000L && service.player.mediaItemCount == 2
+                        }
+                        switchFixtureToWifiWhileOnline(routes)
+                        main { assertEquals(track, service.playingTrackKey()) }
+                        cut.countDown()
+                        val (failure, position) = requireNotNull(errors.poll(25, TimeUnit.SECONDS)) {
+                            "The cut HTTP stream must reach the playback error handler"
+                        }
+                        assertEquals(503, failure.httpResponseCode)
+                        interruptedPositionMs = requireNotNull(position)
+                        assertTrue(interruptedPositionMs in 5_000L..12_999L)
+                        main {
+                            assertTrue(routes.snapshot().usesWifi)
+                            assertFalse(service.hasPlayableItem())
+                            val checkpoint = requireNotNull(PlaybackStateManager.serviceResumeState(app)) {
+                                "The interrupted online stream must retain restart eligibility"
+                            }
+                            assertEquals(selected.id, checkpoint.songId)
+                            assertEquals(interruptedPositionMs, checkpoint.resumePositionMs)
+                            assertTrue(requireNotNull(checkpoint.resumeNetworkDeadlineMs) > System.currentTimeMillis())
+                        }
+                        if (pauseBeforeRestart) {
+                            main { controller.pause() }
+                            await("Pausing parks the interrupted stream for an explicit Play") {
+                                PlaybackStateManager.serviceResumeState(app) == null &&
+                                    PlaybackStateManager.serviceResumeState(app, manual = true)?.resumePositionMs ==
+                                    interruptedPositionMs
+                            }
+                        }
+                    }
+                    removeTask(scenario)
+                    main { service.stopSelf() }
+                    await("The service with the interrupted stream was released") { PlaybackService.instance == null }
+                    restartLookup.complete(Unit)
+                    if (pauseBeforeRestart) startServiceForSystemCallback(Service.START_NOT_STICKY)
+                    else startServiceForSystemCallback(Service.START_STICKY)
+                    val checkpoint = requireNotNull(PlaybackStateManager.controllerQueueForResume(app, track))
+                    assertEquals(listOf(selected.id, successor.id), checkpoint.tracks.map { it.id })
+                    withController { controller ->
+                        if (pauseBeforeRestart) {
+                            main {
+                                assertFalse(controller.isPlaying)
+                                controller.play()
+                            }
+                        }
+                        awaitPlaying(selected.id)
+                        val restored = onMain { requireNotNull(PlaybackService.instance) }
+                        await("The original successor returns") { restored.player.mediaItemCount == 2 }
+                        main {
+                            assertEquals(recovered, restored.player.currentMediaItem?.localConfiguration?.uri.toString())
+                            val resumedMs = restored.player.currentPosition
+                            assertTrue(
+                                "The restored stream resumes near $interruptedPositionMs ms: $resumedMs",
+                                resumedMs in interruptedPositionMs..interruptedPositionMs + 3_000L,
+                            )
+                            controller.seekToNextMediaItem()
+                        }
+                        awaitPlaying(successor.id)
+                    }
+                } finally {
+                    main { PlaybackService.onPlaybackError = originalError }
+                }
+            } finally {
+                cut.countDown()
+                server.close()
+                try {
+                    serving.get(3, TimeUnit.SECONDS)
+                } finally {
+                    scenario.close()
+                    setFixtureRadio("data", enabled = false)
+                    setFixtureWifi(false)
+                    ActivityScenario.launch(MainActivity::class.java).use {
+                        it.onActivity {
+                            SourceRouter.register(original)
+                            app.playback.stopService()
+                        }
+                    }
+                    OfflineAudioCache.removeSong(app, selected.id)
+                }
+            }
+        }
+    }
+
+    @Test
     fun temporaryHttpFailureKeepsExistingPlaybackCacheBytesUsable() {
         val track = prepareTracks(gapless = false).first().copy(id = 962_057L, name = "临时 HTTP 故障夹具")
         val failures = LinkedBlockingQueue<PlaybackFailure>()
