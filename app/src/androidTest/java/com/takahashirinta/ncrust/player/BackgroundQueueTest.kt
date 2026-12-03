@@ -859,21 +859,46 @@ class BackgroundQueueTest {
     }
 
     @Test
-    fun anExplicitControllerSelectionStartsWhileTheNextLookupIsPending() {
+    fun anExplicitControllerSelectionStartsWhileTheNextLookupIsPending() =
+        verifyControllerSuccessorLookup(switchDefaultRoute = false)
+
+    @Test
+    fun theDeferredControllerSuccessorFollowsTheNewDefaultRoute() =
+        verifyControllerSuccessorLookup(switchDefaultRoute = true)
+
+    private fun verifyControllerSuccessorLookup(switchDefaultRoute: Boolean) {
         val active = prepareTracks(gapless = false).first()
-        val tracks = (961_134L..961_136L).toList()
+        val firstId = if (switchDefaultRoute) 962_225L else 961_134L
+        val tracks = (firstId..firstId + 2L).toList()
         val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
         val releaseNext = CompletableDeferred<Unit>()
+        val routes = DefaultNetworkObserver(app)
+        val attempts = LinkedBlockingQueue<PlaybackNetworkRoute>()
+        val firstLookup = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
         launchQueue(listOf(active)).use {
             awaitPlaying(active.id)
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
+                if (switchDefaultRoute) enableFixtureCellularDefault(routes)
                 withController { controller ->
                     main {
                         SourceRouter.register(object : MusicSourceProvider by original {
                             override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
-                                if (song.id == tracks[2]) releaseNext.await()
+                                if (song.id == tracks[2]) {
+                                    if (switchDefaultRoute) {
+                                        attempts.add(routes.snapshot())
+                                        if (firstLookup.complete(Unit)) {
+                                            try {
+                                                awaitCancellation()
+                                            } finally {
+                                                cancelled.complete(Unit)
+                                            }
+                                        }
+                                    }
+                                    releaseNext.await()
+                                }
                                 return SongUrlResult("asset:///playback-regression-silence.wav", level)
                             }
                         })
@@ -886,8 +911,21 @@ class BackgroundQueueTest {
                         assertTrue(service.player.currentPosition >= 5_000L)
                         assertEquals(tracks, PlaybackStateManager.controllerQueueForResume(app,
                             TrackKey.of(MusicSource.NETEASE.key, tracks[1]))?.tracks?.map { it.id })
-                        releaseNext.complete(Unit)
                     }
+                    if (switchDefaultRoute) {
+                        assertTrue(attempts.poll(4, TimeUnit.SECONDS)?.isFixtureCellular() == true)
+                        val before = onMain { service.player.currentPosition }
+                        switchFixtureToWifiWhileOnline(routes)
+                        await("The successor's lookup releases the old default route", timeoutMs = 4_000L) {
+                            cancelled.isCompleted
+                        }
+                        assertTrue(attempts.poll(4, TimeUnit.SECONDS)?.usesWifi == true)
+                        main {
+                            assertEquals(tracks[1], service.playingTrackKey()?.id)
+                            assertTrue(service.player.isPlaying && service.player.currentPosition >= before)
+                        }
+                    }
+                    releaseNext.complete(Unit)
                     await("The remaining items join the selected controller list in order") {
                         List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == tracks.map { "song:$it" }
                     }
@@ -896,6 +934,10 @@ class BackgroundQueueTest {
                 }
             } finally {
                 releaseNext.cancel()
+                if (switchDefaultRoute) {
+                    setFixtureRadio("data", enabled = false)
+                    setFixtureWifi(false)
+                }
                 main {
                     SourceRouter.register(original)
                     app.playback.stopService()

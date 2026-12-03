@@ -1,5 +1,9 @@
 # Arris 主线源码查验与交接
 
+## 12 月 3 日车机待补齐的后续曲目随新默认网取链
+
+无声 Android 14 复现车机当前曲目已起播、原下一首的蜂窝取链仍挂起，切到 Wi-Fi 后下一首无法及时入队。前后待补齐的曲目现在按当前默认网络解析，并沿用原查找期限。Android 14 和 16 各通过 5 项定向验证，确认当前进度持续前进、下一首就绪后按原顺序接续，以及更后面的慢请求保持独立。[Android 14](/home/duanjb666/.cache/arris-handover-u06yd9st/successor-handover-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-handover-u06yd9st/successor-handover-green-api36.log)
+
 ## 12 月 3 日普通播放错误的在线恢复会随默认网切换
 
 无声 Android 14 复现车机在普通媒体读取失败后在线重新取链，从蜂窝切到 Wi-Fi 时旧请求仍挂起。现在所有已在线发起的服务恢复请求都核对发起时的默认路由。Android 14 和 16 各通过 5 项定向验证，确认切网后沿原 4 秒断点和队列继续，账号切换、缓存缺口恢复及暂停重建也通过。[Android 14](/home/duanjb666/.cache/arris-handover-u06yd9st/ordinary-recovery-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-handover-u06yd9st/ordinary-recovery-green-api36.log)

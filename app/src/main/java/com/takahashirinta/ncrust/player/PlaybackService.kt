@@ -1528,14 +1528,25 @@ class PlaybackService : MediaLibraryService() {
                 deadline <= SystemClock.elapsedRealtime()
             ) return ready
         }
-        return lookupControllerQueue(segment, ownsRequest, deadline, parallel = true).items.map { it.value }
+        return lookupDeferredControllerItems(segment, ownsRequest, deadline).items.map { it.value }
+    }
+
+    private suspend fun lookupDeferredControllerItems(
+        segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long,
+        preferredIndex: Int = C.INDEX_UNSET, parallelism: Int = BoundedParallel.DEFAULT_MAX_CONCURRENCY,
+    ): BrowseBatch {
+        if (segment.items.isEmpty()) return BrowseBatch(emptyList(), emptySet())
+        return lookupOnDefaultRoute(deadline, ownsRequest) {
+            lookupControllerQueue(segment, ownsRequest, deadline, preferredIndex, parallel = true,
+                parallelism = parallelism)
+        } ?: BrowseBatch(emptyList(), emptySet())
     }
 
     private fun CoroutineScope.lookupControllerTail(
         segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long,
     ): Deferred<BrowseBatch>? = segment.takeIf { it.items.isNotEmpty() }?.let {
         async {
-            lookupControllerQueue(it, ownsRequest, deadline, parallel = true,
+            lookupDeferredControllerItems(it, ownsRequest, deadline,
                 parallelism = BoundedParallel.DEFAULT_MAX_CONCURRENCY - 1)
         }
     }
@@ -1595,8 +1606,8 @@ class PlaybackService : MediaLibraryService() {
         fill.job = scope.launch {
             try {
                 if (!restoreControllerSuccessors(fill)) return@launch
-                val earlier = lookupControllerQueue(fill.earlier, { ownsControllerFill(fill) }, fill.deadline,
-                    fill.earlier.items.lastIndex, parallel = true).items
+                val earlier = lookupDeferredControllerItems(fill.earlier, { ownsControllerFill(fill) }, fill.deadline,
+                    fill.earlier.items.lastIndex).items
                 if (!controllerFillStillInstalled(fill)) return@launch
                 pendingControllerFill = null
                 insertRestoredControllerItems(0, earlier.map { it.value })
@@ -1625,7 +1636,7 @@ class PlaybackService : MediaLibraryService() {
             val head = ControllerQueueSegment(listOf(upcoming.items.first()), upcoming.references?.take(1))
             val rest = ControllerQueueSegment(upcoming.items.drop(1), upcoming.references?.drop(1))
             val first = async(start = CoroutineStart.UNDISPATCHED) {
-                lookupControllerQueue(head, ::ownsFill, fill.deadline, parallel = true).items.map { it.value }
+                lookupDeferredControllerItems(head, ::ownsFill, fill.deadline).items.map { it.value }
             }
             val remaining = lookupControllerTail(rest, ::ownsFill, fill.deadline)
             if (!attachControllerSuccessors(fill, first.await(), rest)) {
