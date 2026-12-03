@@ -1971,8 +1971,12 @@ class PlaybackService : MediaLibraryService() {
             controller: M3MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> {
+            val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
             return resolveBrowseRequest(browseSelectionRevision.value, playRequestGeneration.current, lookup = { owns ->
-                controllerMediaResolver.resolve(mediaItems, owns).items
+                lookupOnDefaultRoute(deadline, owns) {
+                    val budget = deadline - SystemClock.elapsedRealtime()
+                    controllerMediaResolver.resolve(mediaItems, owns, lookupBudgetMs = budget).items
+                }.orEmpty()
             }) { resolved ->
                 if (resolved.isNotEmpty() && playlistOwner == PlaylistOwner.CONTROLLER_SELECTION && player.currentMediaItem != null) {
                     discardPreload()

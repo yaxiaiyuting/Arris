@@ -4013,6 +4013,69 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun appendingAControllerItemFollowsTheNewDefaultRoute() {
+        val tracks = prepareTracks(gapless = false).take(2)
+        val added = 962_218L
+        val routes = DefaultNetworkObserver(app)
+        val requests = LinkedBlockingQueue<PlaybackNetworkRoute>()
+        val first = CompletableDeferred<Unit>()
+        val firstCancelled = CompletableDeferred<Unit>()
+        val source = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        launchQueue(listOf(tracks.first())).use {
+            try {
+                awaitPlaying(tracks.first().id)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                selectFixtureControllerQueue(service, tracks, 2_000L)
+                await("The original controller queue is ready") { service.player.mediaItemCount == 2 }
+                enableFixtureCellularDefault(routes)
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by source {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                            if (song.id == added) {
+                                requests.add(routes.snapshot())
+                                if (first.complete(Unit)) {
+                                    try {
+                                        awaitCancellation()
+                                    } finally {
+                                        firstCancelled.complete(Unit)
+                                    }
+                                }
+                            }
+                            return SongUrlResult("asset:///playback-regression-silence.wav?append-handover", level)
+                        }
+                    })
+                }
+                withController { controller ->
+                    val before = onMain { service.player.currentPosition }
+                    main { controller.addMediaItem(MediaItem.Builder().setMediaId("song:$added").build()) }
+                    assertTrue(requests.poll(5, TimeUnit.SECONDS)?.isFixtureCellular() == true)
+                    switchFixtureToWifiWhileOnline(routes)
+                    await("The append drops the old route's lookup", timeoutMs = 4_000L) { firstCancelled.isCompleted }
+                    assertTrue(requests.poll(4, TimeUnit.SECONDS)?.usesWifi == true)
+                    await("The new item is appended once") { service.player.mediaItemCount == 3 }
+                    main {
+                        val ids = (tracks.map { it.id } + added).map { "song:$it" }
+                        assertEquals(ids, List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId })
+                        assertEquals(tracks.first().id, service.playingTrackKey()?.id)
+                        assertTrue(service.player.isPlaying && service.player.currentPosition >= before)
+                        controller.seekToNextMediaItem()
+                    }
+                    awaitPlaying(tracks.last().id)
+                    main { controller.seekToNextMediaItem() }
+                    awaitPlaying(added)
+                }
+            } finally {
+                setFixtureRadio("data", enabled = false)
+                setFixtureWifi(false)
+                main {
+                    SourceRouter.register(source)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun aControllerSelectionFollowsTheNewDefaultRouteWhileItsUrlIsPending() {
         val warmup = prepareTracks(gapless = false).first()
         val selected = 962_215L

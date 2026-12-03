@@ -1,5 +1,9 @@
 # Arris 主线源码查验与交接
 
+## 12 月 3 日换网时车机追加项可继续入队
+
+无声 Android 14 复现车机追加一首歌时蜂窝取链一直挂起，切到 Wi-Fi 后追加迟迟没有完成。追加现在与点播共用按默认网络取链的入口，沿用原查找期限。Android 14 和 16 各通过 5 项定向验证，确认当前歌曲的进度持续前进，新曲只追加一次，原来的下一首仍排在新曲之前。[Android 14](/home/duanjb666/.cache/arris-handover-u06yd9st/append-handover-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-handover-u06yd9st/append-handover-green-api36.log)
+
 ## 12 月 3 日迟到的连接结果归属发起时的默认网络
 
 离线 JVM 用 OkHttp 拦截器挂起一个取链请求，刷新路由记录后才返回 HTTP/2 流重置。旧实现把这个失败写进新路由的协议偏好，并发起额外的 HTTP/1.1 读取。现在协议回退和地址族记录都核对请求发起时的路由代次。28 项定向 JVM 验证通过，覆盖迟到结果、同路由回退和新路由的地址族偏好。[离线 JVM 日志](/home/duanjb666/.cache/arris-handover-u06yd9st/late-transport-green-jvm.log)
