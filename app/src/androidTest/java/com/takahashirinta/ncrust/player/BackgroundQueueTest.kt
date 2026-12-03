@@ -55,6 +55,7 @@ import com.takahashirinta.ncrust.source.SourceRouter
 import com.takahashirinta.ncrust.source.TrackKey
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.SocketException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
@@ -3544,37 +3545,18 @@ class BackgroundQueueTest {
         val recovered = "asset:///playback-regression-silence.wav?after-cut-stream"
         val full = OfflineContent(OfflineContent.FULL)
         assertTrue(OfflineAudioCache.removeSong(app, selected.id))
-        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
-            val serving = FutureTask<Unit> {
-                try {
-                    var isFirst = true
-                    while (!server.isClosed) {
-                        server.accept().use { socket ->
-                            socket.soTimeout = 4_000
-                            val reader = socket.getInputStream().bufferedReader()
-                            while (!reader.readLine().isNullOrEmpty()) Unit
-                            val out = socket.getOutputStream()
-                            if (isFirst) {
-                                isFirst = false
-                                val header = "HTTP/1.1 200 OK\r\nContent-Length: " + audio.size +
-                                    "\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n"
-                                out.write(header.toByteArray())
-                                out.write(audio, 0, 192_044)
-                                out.flush()
-                                initialResponse.countDown()
-                                check(cut.await(30, TimeUnit.SECONDS))
-                                socket.setSoLinger(true, 0)
-                            } else {
-                                out.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
-                                out.flush()
-                            }
-                        }
-                    }
-                } catch (e: SocketException) {
-                    if (!server.isClosed) throw e
-                }
+        withFailingAudioServer(firstResponse = { socket ->
+            val header = "HTTP/1.1 200 OK\r\nContent-Length: " + audio.size +
+                "\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n"
+            socket.getOutputStream().apply {
+                write(header.toByteArray())
+                write(audio, 0, 192_044)
+                flush()
             }
-            Thread(serving, "cut-playback-stream").apply { isDaemon = true; start() }
+            initialResponse.countDown()
+            check(cut.await(30, TimeUnit.SECONDS))
+            socket.setSoLinger(true, 0)
+        }) { port ->
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             val scenario = launchQueue(listOf(successor))
             try {
@@ -3593,7 +3575,7 @@ class BackgroundQueueTest {
                                 }
                                 if (!selectedOnce) {
                                     selectedOnce = true
-                                    val url = OfflineKeys.withKey("http://127.0.0.1:" + server.localPort + "/cut.wav", song.id, level)
+                                    val url = OfflineKeys.withKey("http://127.0.0.1:$port/cut.wav", song.id, level)
                                     return SongUrlResult(url, level, cachedContent = full)
                                 }
                                 if (!restartLookup.isCompleted) awaitCancellation()
@@ -3680,18 +3662,150 @@ class BackgroundQueueTest {
                 }
             } finally {
                 cut.countDown()
-                server.close()
+                scenario.close()
+                setFixtureRadio("data", enabled = false)
+                setFixtureWifi(false)
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    it.onActivity {
+                        SourceRouter.register(original)
+                        app.playback.stopService()
+                    }
+                }
+                OfflineAudioCache.removeSong(app, selected.id)
+            }
+        }
+    }
+
+    private fun withFailingAudioServer(
+        firstResponse: (Socket) -> Unit = ::sendAudioUnavailable,
+        action: (Int) -> Unit,
+    ) {
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
+            val serving = FutureTask<Unit> {
                 try {
-                    serving.get(3, TimeUnit.SECONDS)
+                    var first = true
+                    while (!server.isClosed) {
+                        server.accept().use { socket ->
+                            socket.soTimeout = 4_000
+                            val reader = socket.getInputStream().bufferedReader()
+                            while (!reader.readLine().isNullOrEmpty()) Unit
+                            if (first) {
+                                first = false
+                                firstResponse(socket)
+                            } else sendAudioUnavailable(socket)
+                        }
+                    }
+                } catch (e: SocketException) {
+                    if (!server.isClosed) throw e
+                }
+            }
+            Thread(serving, "failing-audio-server").apply { isDaemon = true; start() }
+            try {
+                action(server.localPort)
+            } finally {
+                server.close()
+                serving.get(5, TimeUnit.SECONDS)
+            }
+        }
+    }
+
+    private fun sendAudioUnavailable(socket: Socket) {
+        val response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        socket.getOutputStream().apply {
+            write(response.toByteArray())
+            flush()
+        }
+    }
+
+    @Test
+    fun aLostRouteBeforeTheFirstAudioByteWaitsForTheNetwork() {
+        val successor = prepareTracks(gapless = false).first()
+        val selected = successor.copy(id = 962_232L, name = "首段音频断网夹具")
+        val track = TrackKey.ofSong(selected)
+        val routes = DefaultNetworkObserver(app)
+        val requested = CountDownLatch(1)
+        val respond = CountDownLatch(1)
+        val failures = LinkedBlockingQueue<PlaybackFailure>()
+        val recoveryRoutes = LinkedBlockingQueue<Boolean>()
+        val full = OfflineContent(OfflineContent.FULL)
+        assertTrue(OfflineAudioCache.removeSong(app, selected.id))
+        withFailingAudioServer(firstResponse = { socket ->
+            requested.countDown()
+            check(respond.await(15, TimeUnit.SECONDS))
+            sendAudioUnavailable(socket)
+        }) { port ->
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            launchQueue(listOf(successor)).use {
+                awaitPlaying(successor.id)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                val originalError = onMain { requireNotNull(PlaybackService.onPlaybackError) }
+                val initialKey = LinkedBlockingQueue<String>()
+                try {
+                    enableFixtureCellularDefault(routes)
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            private val calls = AtomicInteger()
+
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                                if (song.id != selected.id) {
+                                    return SongUrlResult("asset:///playback-regression-silence.wav?first-byte-successor", level)
+                                }
+                                if (calls.getAndIncrement() == 0) {
+                                    val url = OfflineKeys.withKey("http://127.0.0.1:$port/first-byte.wav", song.id, level)
+                                    initialKey.add(requireNotNull(OfflineKeys.keyOf(url)))
+                                    return SongUrlResult(url, level, cachedContent = full)
+                                }
+                                val online = routes.snapshot().online
+                                recoveryRoutes.add(online)
+                                if (!online) return null
+                                return SongUrlResult("asset:///playback-regression-silence.wav?first-byte-recovered", level)
+                            }
+                        })
+                        PlaybackService.onPlaybackError = { id, failure, url ->
+                            originalError(id, failure, url)
+                            if (id == selected.id) failures.add(failure)
+                        }
+                    }
+                    withController { controller ->
+                        main {
+                            controller.setMediaItems(listOf(selected, successor).map {
+                                MediaItem.Builder().setMediaId("song:${it.id}").build()
+                            })
+                            controller.prepare()
+                            controller.play()
+                        }
+                        assertTrue(requested.await(8, TimeUnit.SECONDS))
+                        await("The selected item waits for its first audio bytes") {
+                            service.playingTrackKey() == track && service.isActivelyBuffering()
+                        }
+                        setFixtureRadio("data", enabled = false)
+                        await("The emulator has no default route") { !routes.snapshot().online }
+                        respond.countDown()
+                        assertEquals(503, failures.poll(12, TimeUnit.SECONDS)?.httpResponseCode)
+                        val key = requireNotNull(initialKey.poll())
+                        assertTrue(OfflineAudioCache.get(app).getCachedSpans(key).isEmpty())
+                        main {
+                            assertTrue("A source failure without cached bytes must wait for the network",
+                                service.waitingForUncachedAudio)
+                            assertEquals(selected.id, PlaybackStateManager.serviceResumeState(app)?.songId)
+                        }
+                        assertEquals("Offline playback must not reissue the remote lookup", null,
+                            recoveryRoutes.poll(17, TimeUnit.SECONDS))
+                        setFixtureWifi(true)
+                        assertEquals(true, recoveryRoutes.poll(8, TimeUnit.SECONDS))
+                        awaitPlaying(selected.id)
+                        await("The original controller successor remains in the restored queue") {
+                            service.player.mediaItemCount == 2
+                        }
+                    }
                 } finally {
-                    scenario.close()
+                    respond.countDown()
                     setFixtureRadio("data", enabled = false)
                     setFixtureWifi(false)
-                    ActivityScenario.launch(MainActivity::class.java).use {
-                        it.onActivity {
-                            SourceRouter.register(original)
-                            app.playback.stopService()
-                        }
+                    main {
+                        PlaybackService.onPlaybackError = originalError
+                        SourceRouter.register(original)
+                        app.playback.stopService()
                     }
                     OfflineAudioCache.removeSong(app, selected.id)
                 }
@@ -3703,24 +3817,8 @@ class BackgroundQueueTest {
     fun temporaryHttpFailureKeepsExistingPlaybackCacheBytesUsable() {
         val track = prepareTracks(gapless = false).first().copy(id = 962_057L, name = "临时 HTTP 故障夹具")
         val failures = LinkedBlockingQueue<PlaybackFailure>()
-        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
-            val response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            val serving = FutureTask<Unit> {
-                try {
-                    while (!server.isClosed) {
-                        server.accept().use { socket ->
-                            socket.soTimeout = 4_000
-                            val reader = socket.getInputStream().bufferedReader()
-                            while (!reader.readLine().isNullOrEmpty()) Unit
-                            socket.getOutputStream().apply { write(response.toByteArray()); flush() }
-                        }
-                    }
-                } catch (e: SocketException) {
-                    if (!server.isClosed) throw e
-                }
-            }
-            Thread(serving).apply { isDaemon = true; start() }
-            val url = "http://127.0.0.1:${server.localPort}/range.wav"
+        withFailingAudioServer { port ->
+            val url = "http://127.0.0.1:$port/range.wav"
             cacheSilence(track.id, cachedBytes = 32_044, sourceUrl = url)
             PlaybackStateManager.saveSongPosition(app, track.id, 8_000L, 24_000L)
             val original = onMain {
@@ -3749,8 +3847,6 @@ class BackgroundQueueTest {
                     PlaybackService.onPlaybackError = original
                     app.playback.stopService()
                 }
-                server.close()
-                serving.get(3, TimeUnit.SECONDS)
             }
         }
     }

@@ -2292,14 +2292,14 @@ class PlaybackService : MediaLibraryService() {
 
     private fun sourceRecovery(failure: PlaybackFailure, uri: Uri?): SourceRecovery? {
         if (uri == null || (uri.scheme != "https" && uri.scheme != "http")) return null
-        if (failure.looksLikeSource && !NetworkAvailability.isOnline(this)) {
-            val key = OfflineAudioCache.cacheKeyFor(uri.toString(), uri.host)
-            if (OfflineAudioCache.hasIncompleteFile(this, key)) return SourceRecovery.WAIT_FOR_NETWORK
-        }
         val retryable = failure.httpResponseCode?.let { it in 500..599 || it == 408 || it == 429 }
             ?: (failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                 failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
-        return if (retryable) SourceRecovery.RETRY else null
+        if (!retryable && !failure.looksLikeSource) return null
+        if (NetworkAvailability.isOnline(this)) return if (retryable) SourceRecovery.RETRY else null
+        if (retryable) return SourceRecovery.WAIT_FOR_NETWORK
+        val key = OfflineAudioCache.cacheKeyFor(uri.toString(), uri.host)
+        return if (OfflineAudioCache.hasIncompleteFile(this, key)) SourceRecovery.WAIT_FOR_NETWORK else null
     }
 
     private fun clearFailedMedia(sourceRecovery: SourceRecovery? = null) {
@@ -2405,10 +2405,9 @@ class PlaybackService : MediaLibraryService() {
         val revision = playRequestGeneration.current
         val room = TogetherSession.memberPlayback.value.generation
         val account = track.source.playbackAccountRevision()
-        val waitForNetwork = cachedFailure == null && waitingForUncachedAudio
         val routes = if (cachedFailure == null) DefaultNetworkObserver(this) else null
         val requestRoute = routes?.snapshot()?.takeIf { it.online }
-        if (waitForNetwork && requestRoute == null) return
+        if (cachedFailure == null && failedPlayback?.sourceRecovery != null && requestRoute == null) return
         val previousContent = if (player.currentMediaItem != null) currentOfflineContent() else failedPlayback?.content
         val attempt = if (cachedFailure == null) playbackRecovery.beginAttempt(nowMs) else null
         if (attempt != null) Log.w(
@@ -3378,11 +3377,11 @@ class PlaybackService : MediaLibraryService() {
             ),
         )
         if (reading.stalled) handlePlaybackStall(positionMs, bufferedMs, state)
-        val cacheMiss = failedPlayback?.takeIf { it.sourceRecovery == SourceRecovery.WAIT_FOR_NETWORK }
+        val failedSource = failedPlayback?.takeIf { it.sourceRecovery != null }
         val canRecover = canRecoverPlayback(nowMs)
-        if (cacheMiss != null && !NetworkAvailability.isOnline(this)) {
-            if (canRecover) launchPlaybackRecovery(nowMs, cacheMiss)
-        } else if (playbackRecovery.isAttemptDue(nowMs, canRecover, confirmedReadFailure = cacheMiss != null)) {
+        if (failedSource != null && !NetworkAvailability.isOnline(this)) {
+            if (canRecover) launchPlaybackRecovery(nowMs, failedSource)
+        } else if (playbackRecovery.isAttemptDue(nowMs, canRecover, confirmedReadFailure = waitingForUncachedAudio)) {
             launchPlaybackRecovery(nowMs)
         }
         if (!intent) {
