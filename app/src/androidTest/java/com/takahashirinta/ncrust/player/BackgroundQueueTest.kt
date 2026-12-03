@@ -2874,9 +2874,13 @@ class BackgroundQueueTest {
     fun phonePlayResumesThePausedControllerCacheMissAfterRecreatingTheService() =
         verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.RECREATED_PHONE_PLAY)
 
+    @Test
+    fun controllerPlayRestoresAPausedLiveCacheMissAfterTheServiceStops() =
+        verifyCachedRangeWait(controllerSelection = true, CachedRangeFollowUp.STOPPED_CONTROLLER_PLAY)
+
     private enum class CachedRangeFollowUp {
         WAIT, RECREATE, COMPLETE_CACHE, FILL_LIVE_CACHE, FILL_RECREATED_CACHE, PAUSE_DURING_CACHE_CHECK, LOSE_ROUTE,
-        CONTROLLER_PLAY, PHONE_PLAY, RECREATED_CONTROLLER_PLAY, RECREATED_PHONE_PLAY,
+        CONTROLLER_PLAY, PHONE_PLAY, RECREATED_CONTROLLER_PLAY, RECREATED_PHONE_PLAY, STOPPED_CONTROLLER_PLAY,
     }
 
     private enum class ReplacementCache { SAME_FILE, REVALIDATED, FULL_AFTER_PREVIEW }
@@ -2898,6 +2902,7 @@ class BackgroundQueueTest {
             CachedRangeFollowUp.PHONE_PLAY -> 962_065L
             CachedRangeFollowUp.RECREATED_CONTROLLER_PLAY -> 962_091L
             CachedRangeFollowUp.RECREATED_PHONE_PLAY -> 962_092L
+            CachedRangeFollowUp.STOPPED_CONTROLLER_PLAY -> 962_124L
         }
         val manualPlayAfterRestart = followUp == CachedRangeFollowUp.RECREATED_CONTROLLER_PLAY ||
             followUp == CachedRangeFollowUp.RECREATED_PHONE_PLAY
@@ -2906,9 +2911,10 @@ class BackgroundQueueTest {
         val usesPhonePlay = followUp == CachedRangeFollowUp.PHONE_PLAY || followUp == CachedRangeFollowUp.RECREATED_PHONE_PLAY
         val cacheAddedForRestart = followUp == CachedRangeFollowUp.COMPLETE_CACHE
         val pausesDuringCacheCheck = followUp == CachedRangeFollowUp.PAUSE_DURING_CACHE_CHECK
+        val stopsWhilePaused = followUp == CachedRangeFollowUp.STOPPED_CONTROLLER_PLAY
         val cacheAddedLive = followUp == CachedRangeFollowUp.FILL_LIVE_CACHE || pausesDuringCacheCheck
         val cacheAddedAfterRestart = followUp == CachedRangeFollowUp.FILL_RECREATED_CACHE
-        val cacheAdded = cacheAddedForRestart || cacheAddedLive || cacheAddedAfterRestart
+        val cacheAdded = cacheAddedForRestart || cacheAddedLive || cacheAddedAfterRestart || stopsWhilePaused
         val switchesToFull = replacement == ReplacementCache.FULL_AFTER_PREVIEW
         val initialContent = if (switchesToFull) OfflineContent(OfflineContent.TRIAL, 60, 75)
             else OfflineContent(OfflineContent.FULL)
@@ -3015,6 +3021,27 @@ class BackgroundQueueTest {
                 } else if (cacheAddedLive) {
                     if (pausesDuringCacheCheck) pauseTheCacheCheckAndPlay(service, track.id)
                     else fillCache()
+                } else if (stopsWhilePaused) {
+                    val before = requireNotNull(PlaybackStateManager.serviceResumeState(app))
+                    withController { controller -> main { controller.pause() } }
+                    await("Pause revokes the active cache-miss wait") {
+                        !service.player.playWhenReady && PlaybackStateManager.serviceResumeState(app) == null
+                    }
+                    main { service.stopSelf() }
+                    await("The service holding a paused cache miss was released") { PlaybackService.instance == null }
+                    val parked = requireNotNull(PlaybackStateManager.serviceResumeState(app, manual = true))
+                    assertEquals(before.resumePositionMs, parked.resumePositionMs)
+                    assertEquals(before.resumeNetworkDeadlineMs, parked.resumeNetworkDeadlineMs)
+                    fillCache()
+                    SystemClock.sleep(800L)
+                    assertEquals(null, PlaybackService.instance)
+                    withController { controller ->
+                        main { controller.play() }
+                        awaitPlaying(track.id)
+                    }
+                    service = onMain { requireNotNull(PlaybackService.instance) }
+                    val savedPosition = requireNotNull(before.resumePositionMs)
+                    main { assertTrue(service.player.currentPosition in savedPosition..(savedPosition + 2_999L)) }
                 } else if (!manualPlay) {
                     assertEquals("A confirmed offline miss must wait for a route", null, requests.poll(17, TimeUnit.SECONDS))
                 }

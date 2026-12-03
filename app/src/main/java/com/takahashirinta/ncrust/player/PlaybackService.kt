@@ -2258,7 +2258,7 @@ class PlaybackService : MediaLibraryService() {
         controllerTrialSkip = skip?.copy(revision = revision)
         pausedControllerCacheMiss = cacheMiss?.let { PausedControllerCacheMiss(it, revision) }
         pendingServiceRestart = restart?.copy(revision = revision)
-        if (rememberRestart) PlaybackStateManager.saveManualServiceResumeIntent(this, true)
+        if (rememberRestart || cacheMiss != null) PlaybackStateManager.saveManualServiceResumeIntent(this, true)
     }
 
     /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
