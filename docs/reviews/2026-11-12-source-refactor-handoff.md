@@ -4,7 +4,7 @@
 
 离线 JVM 共 3800 项，零失败，跳过 6 项。Debug Lint 零错误，Release Kotlin 编译、Release Lint 与 R8 通过。[JVM 和构建日志](/home/duanjb666/.cache/arris-handover-u06yd9st/final-jvm-lint-release-compile.log) [Release Lint 和 R8](/home/duanjb666/.cache/arris-handover-u06yd9st/final-release-lint-r8.log)
 
-后台队列全量仍在两台无声模拟器运行。交接时 Android 14 已通过 81 项、Android 16 已通过 77 项，已结束的用例零失败。两台均完成独立媒体服务的双向换网验证。下轮先回收全量队列、缓存、前台归属和实时通知的最终结果，再核对切网时已有的真实音频连接中断后能否保留断点。实体车机和真实移动弱网待验证。 [Android 14 后台队列](/home/duanjb666/.cache/arris-handover-u06yd9st/final-background-api34.log) [Android 16 后台队列](/home/duanjb666/.cache/arris-handover-u06yd9st/final-background-api36.log)
+Android 14 和 16 无声模拟器各通过后台队列 159 项、缓存清理 3 项、前台播放归属 2 项和独立媒体服务双向换网 1 项。Android 16 实时通知另通过 1 项，系统未开放晋升通知的 1 项跳过。下一轮核对换网时已有的音频连接中断后能否保留断点。实体车机和真实移动弱网待验证。[Android 14 后台队列](/home/duanjb666/.cache/arris-handover-u06yd9st/final-background-api34.log) [Android 16 后台队列](/home/duanjb666/.cache/arris-handover-u06yd9st/final-background-api36.log)
 
 ## 12 月 3 日车机待补齐的后续曲目随新默认网取链
 
