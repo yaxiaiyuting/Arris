@@ -1,5 +1,13 @@
 # Arris 主线源码查验与交接
 
+## 12 月 3 日全量回归与下一轮断点
+
+Android 14 和 16 无声模拟器各通过后台队列 153 项、缓存清理 3 项和前台播放归属 2 项。Android 16 的实时通知另通过 1 项，系统未开放晋升通知的 1 项跳过。[Android 14 后台队列](/home/duanjb666/.cache/arris-paused-restart-TwIbjP/final-background-api34.log) [Android 16 后台队列](/home/duanjb666/.cache/arris-paused-restart-TwIbjP/final-background-api36.log)
+
+离线 JVM 共 3797 项，零失败，跳过 6 项。Debug Lint 零错误，Release Kotlin 编译、Release Lint 和 R8 通过。[JVM、Debug Lint 和 Release 编译](/home/duanjb666/.cache/arris-paused-restart-TwIbjP/final-jvm-lint-release-compile.log) [Release Lint 和 R8](/home/duanjb666/.cache/arris-paused-restart-TwIbjP/final-release-lint-r8.log)
+
+下一轮核对默认网在 Wi-Fi 与蜂窝之间连续切换时，车机在途取链和已播放队列的断点归属。实体车机和真实移动弱网待验证。
+
 ## 12 月 3 日车机新选曲取链时淘汰手机的迟到结果
 
 无声 Android 14 复现先从手机选曲，再从车机选曲，车机仍在等待链接时，手机迟到的结果会替换在播项。车机选曲现在在开始取链时就接管待提交的播放意图。Android 14 和 16 各通过 5 项定向验证，覆盖迟到手机结果、随后车机起播，以及车机取链期间的账号变化和保留下一首。
