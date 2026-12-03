@@ -3657,6 +3657,75 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun systemRestartUsesTheCacheAfterTheDefaultRouteDisappearsDuringControllerLookup() {
+        val warmup = prepareTracks(gapless = false).first()
+        val selected = warmup.copy(id = 962_171L, name = "切网续播夹具")
+        val successor = warmup.copy(id = 962_172L, name = "原下一首")
+        cacheSilence(selected.id)
+        cacheSilence(successor.id)
+        val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val scenario = launchQueue(listOf(warmup))
+        try {
+            awaitPlaying(warmup.id)
+            val original = onMain { requireNotNull(PlaybackService.instance) }
+            selectFixtureControllerQueue(original, listOf(selected, successor), 8_000L)
+            removeTask(scenario)
+            main { original.stopSelf() }
+            await("The original controller service is stopped") { PlaybackService.instance == null }
+            assertTrue(OfflineAudioCache.removeSong(app, selected.id))
+            main {
+                SourceRouter.register(object : MusicSourceProvider by originalSource {
+                    override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                        if (song.id != selected.id) return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                        started.complete(Unit)
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            cancelled.complete(Unit)
+                        }
+                    }
+                })
+            }
+            setFixtureWifi(true)
+            val restarted = startServiceForSystemCallback(Service.START_STICKY)
+            await("The selected track awaits its remote URL") { started.isCompleted && !restarted.hasPlayableItem() }
+            setFixtureWifi(false)
+            await("Losing the default route cancels the online lookup promptly", timeoutMs = 4_000L) {
+                cancelled.isCompleted
+            }
+            await("The controller preserves the checkpoint while offline") {
+                PlaybackStateManager.serviceResumeState(app)?.songId == selected.id
+            }
+            val cachedUrl = cacheWholeFixtureThroughDataSource(selected.id, initiallyUsable = true)
+            assertEquals(cachedUrl, OfflineUrlStore.recallPlaybackResult(app, selected.id, "standard", seek = CachedSeek(""))?.url)
+            awaitPlaying(selected.id)
+            await("The original successor is still queued") { restarted.player.mediaItemCount == 2 }
+            withController { controller ->
+                main {
+                    assertTrue(restarted.player.currentPosition in 8_000L..11_999L)
+                    val uri = requireNotNull(restarted.player.currentMediaItem?.localConfiguration?.uri)
+                    assertEquals(OfflineKeys.key(selected.id, "standard"), OfflineKeys.keyOf(uri.toString()))
+                    controller.seekToNextMediaItem()
+                }
+                awaitPlaying(successor.id)
+            }
+        } finally {
+            setFixtureWifi(false)
+            scenario.close()
+            ActivityScenario.launch(MainActivity::class.java).use {
+                it.onActivity {
+                    SourceRouter.register(originalSource)
+                    app.playback.stopService()
+                }
+            }
+            OfflineAudioCache.removeSong(app, selected.id)
+            OfflineAudioCache.removeSong(app, successor.id)
+        }
+    }
+
+    @Test
     fun systemRestartReissuesTheControllerLookupAfterTheSelectedSourceChangesAccount() =
         verifyControllerRestart(ControllerRestart.CHANGED_ACCOUNT)
 

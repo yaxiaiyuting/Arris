@@ -1286,30 +1286,38 @@ class PlaybackService : MediaLibraryService() {
         val earlier = savedControllerSegment(queue.tracks.subList(0, startIndex))
         val upcoming = savedControllerSegment(forward.subList(1, forward.size))
         val selected = forward.first()
+
+        suspend fun attempt(deadline: Long): Boolean {
+            if (queue.advanceAfterCurrent) return resumeEndedControllerQueue(selected, earlier, upcoming, deadline, revision)
+            val startPosition = savedPosition ?: PlaybackStateManager.getSongPosition(this, selected.id)
+            val seek = if (startPosition > 0L) CachedSeek(queue.content?.variant.orEmpty()) else null
+            val selection = resolveStandalonePlayback(revision) {
+                resolveControllerRestartSelection(selected, upcoming, deadline, seek, ::ownsRestart)
+            }
+            if (!ownsRestart() || selection == null || selection.items.isEmpty()) return false
+            val position = if (selection.startsAtBeginning) 0L else {
+                val updated = selection.items[0].localConfiguration?.offlineContent(this)
+                positionForReplacementFile(selected.id, queue.content, updated) { startPosition }
+            }
+            val remaining = upcoming.takeUnless { selection.startsAtBeginning }
+            startControllerRestart(selection.items, position, buildControllerFill(earlier, remaining, selection.items, deadline))
+            return true
+        }
+
         while (ownsRestart()) {
             val cache = restartCacheCheck()
             val online = routes.snapshot().online
             val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
-            if (queue.advanceAfterCurrent) {
-                if (resumeEndedControllerQueue(selected, earlier, upcoming, deadline, revision)) return true
-            } else {
-                val startPosition = savedPosition ?: PlaybackStateManager.getSongPosition(this, selected.id)
-                val seek = if (startPosition > 0L) CachedSeek(queue.content?.variant.orEmpty()) else null
-                val selection = resolveStandalonePlayback(revision) {
-                    resolveControllerRestartSelection(selected, upcoming, deadline, seek, ::ownsRestart)
+            val resumed = if (online) {
+                resolveUntilInvalidated({ routes.changes().first { !it.online && !routes.snapshot().online } }) {
+                    attempt(deadline)
                 }
-                if (!ownsRestart()) return false
-                if (selection != null && selection.items.isNotEmpty()) {
-                    val position = if (selection.startsAtBeginning) 0L else {
-                        val updated = selection.items[0].localConfiguration?.offlineContent(this)
-                        positionForReplacementFile(selected.id, queue.content, updated) { startPosition }
-                    }
-                    val remaining = upcoming.takeUnless { selection.startsAtBeginning }
-                    startControllerRestart(selection.items, position, buildControllerFill(earlier, remaining, selection.items, deadline))
-                    return true
-                }
-            }
-            if (!ownsRestart() || (online && routes.snapshot().online)) return false
+            } else attempt(deadline)
+            if (resumed == true) return true
+            if (!ownsRestart()) return false
+            // Recheck the cache with the current route before waiting for another change.
+            if (resumed == null || online && !routes.snapshot().online) continue
+            if (online) return false
             awaitRestartSourceChange(routes, revision, cache)
         }
         return false
