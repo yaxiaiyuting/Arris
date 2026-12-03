@@ -1710,6 +1710,56 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun switchingToWifiReissuesOrdinaryControllerPlaybackRecovery() {
+        val routes = DefaultNetworkObserver(app)
+        val attempts = LinkedBlockingQueue<PlaybackNetworkRoute>()
+        val firstLookup = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        try {
+            withFailedControllerPlaylist(
+                resolveRecovery = { level ->
+                    attempts.add(routes.snapshot())
+                    if (firstLookup.complete(Unit)) {
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            cancelled.complete(Unit)
+                        }
+                    }
+                    SongUrlResult("asset:///playback-regression-silence.wav?ordinary-handover", level)
+                },
+                firstTrack = 962_220L,
+            ) { service, controller, tracks, requested ->
+                enableFixtureCellularDefault(routes)
+                main {
+                    service.onStartCommand(PlaybackCommands.intent(app)
+                        .putExtra("action", "pause_failed")
+                        .putExtra("playRevision", playRequestGeneration.current), 0, 0)
+                }
+                assertEquals(tracks[1], requested.poll(23, TimeUnit.SECONDS))
+                assertTrue(attempts.poll(4, TimeUnit.SECONDS)?.isFixtureCellular() == true)
+                switchFixtureToWifiWhileOnline(routes)
+                await("The earlier recovery request loses its default route", timeoutMs = 4_000L) {
+                    cancelled.isCompleted
+                }
+                assertEquals(tracks[1], requested.poll(6, TimeUnit.SECONDS))
+                assertTrue(attempts.poll(4, TimeUnit.SECONDS)?.usesWifi == true)
+                awaitPlaying(tracks[1])
+                main {
+                    assertEquals(3, service.player.mediaItemCount)
+                    assertEquals(1, service.player.currentMediaItemIndex)
+                    assertTrue(service.player.currentPosition in 4_000L..7_999L)
+                    controller.seekToNextMediaItem()
+                }
+                awaitPlaying(tracks[2])
+            }
+        } finally {
+            setFixtureRadio("data", enabled = false)
+            setFixtureWifi(false)
+        }
+    }
+
+    @Test
     fun appRetryOfTheDetachedControllerPlaylistDoesNotReattachOldLoginLinks() =
         withFailedControllerPlaylist { service, _, tracks, _ ->
             val selected = tracks[1]

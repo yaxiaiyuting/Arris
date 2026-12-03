@@ -2383,9 +2383,9 @@ class PlaybackService : MediaLibraryService() {
         val room = TogetherSession.memberPlayback.value.generation
         val account = track.source.playbackAccountRevision()
         val waitForNetwork = cachedFailure == null && waitingForUncachedAudio
-        val routes = if (waitForNetwork) DefaultNetworkObserver(this) else null
-        val requestRoute = routes?.snapshot()
-        if (requestRoute?.online == false) return
+        val routes = if (cachedFailure == null) DefaultNetworkObserver(this) else null
+        val requestRoute = routes?.snapshot()?.takeIf { it.online }
+        if (waitForNetwork && requestRoute == null) return
         val previousContent = if (player.currentMediaItem != null) currentOfflineContent() else failedPlayback?.content
         val attempt = if (cachedFailure == null) playbackRecovery.beginAttempt(nowMs) else null
         if (attempt != null) Log.w(
@@ -2405,7 +2405,7 @@ class PlaybackService : MediaLibraryService() {
                     }.first { it }
                 } else accounts.first { it != account }
             }) {
-                if (routes != null) PlaybackTransportRefresh.refresh(routes)
+                if (routes != null && requestRoute != null) PlaybackTransportRefresh.refresh(routes)
                 resolveRecoveryUrl(song, level, previousContent?.variant.orEmpty())
             }
             if (!isActive) return@launch
