@@ -1110,7 +1110,10 @@ class PlaybackService : MediaLibraryService() {
         startStallWatch()
         // 网络恢复后下一次采样可绕过退避，仍受本轮恢复窗口约束。
         scope.launch {
-            DefaultNetworkObserver(this@PlaybackService).changes().collect { route ->
+            val routes = DefaultNetworkObserver(this@PlaybackService)
+            PlaybackTransportRefresh.rememberInitialRoute(routes.snapshot())
+            routes.changes().collect { route ->
+                PlaybackTransportRefresh.refresh(routes)
                 if (route.online) {
                     val previous = playbackRecovery.resetBackoff()
                     if (previous > 0) {
@@ -1388,9 +1391,12 @@ class PlaybackService : MediaLibraryService() {
     ): T? = resolveUntilInvalidated({
         routes.changes().first { next ->
             if (next.online) !route.isSameDefaultRoute(next)
-            else route.online && !routes.snapshot().online
+            else route.online && next.id == null
         }
-    }, lookup)
+    }) {
+        PlaybackTransportRefresh.refresh(routes)
+        lookup()
+    }
 
     private suspend fun <T : Any> lookupOnDefaultRoute(
         deadline: Long, ownsRequest: () -> Boolean, lookup: suspend () -> T,
@@ -2395,6 +2401,7 @@ class PlaybackService : MediaLibraryService() {
                     }.first { it }
                 } else accounts.first { it != account }
             }) {
+                if (routes != null) PlaybackTransportRefresh.refresh(routes)
                 resolveRecoveryUrl(song, level, previousContent?.variant.orEmpty())
             }
             if (!isActive) return@launch

@@ -44,6 +44,7 @@ import com.takahashirinta.ncrust.network.DefaultNetworkObserver
 import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.network.PlaybackNetworkRoute
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.network.StreamResetMemo
 import com.takahashirinta.ncrust.qq.QqAuthStore
 import com.takahashirinta.ncrust.qq.QqRefreshCredential
 import com.takahashirinta.ncrust.qq.QqRefreshStore
@@ -4020,7 +4021,9 @@ class BackgroundQueueTest {
         val oldWifi = settings.getInt(QualityLadder.KEY_WIFI, 3)
         val oldMobile = settings.getInt(QualityLadder.KEY_MOBILE, 1)
         val routes = DefaultNetworkObserver(app)
+        val fixtureHost = "selection-route-fixture.invalid"
         val requests = LinkedBlockingQueue<String>()
+        val wifiReusedOldTransportHistory = CompletableDeferred<Boolean>()
         val first = CompletableDeferred<Unit>()
         val firstCancelled = CompletableDeferred<Unit>()
         val releaseWifi = CompletableDeferred<Unit>()
@@ -4043,6 +4046,9 @@ class BackgroundQueueTest {
                                         firstCancelled.complete(Unit)
                                     }
                                 }
+                                wifiReusedOldTransportHistory.complete(
+                                    StreamResetMemo.prefersHttp1(fixtureHost, SystemClock.elapsedRealtime()),
+                                )
                                 releaseWifi.await()
                             }
                             return SongUrlResult("asset:///playback-regression-silence.wav?route-queue", level,
@@ -4054,11 +4060,13 @@ class BackgroundQueueTest {
                     val items = listOf(selected, next).map { MediaItem.Builder().setMediaId("song:$it").build() }
                     main { controller.setMediaItems(items, 0, 8_000L) }
                     assertEquals("standard", requests.poll(6, TimeUnit.SECONDS))
+                    StreamResetMemo.record(fixtureHost, SystemClock.elapsedRealtime())
                     switchFixtureToWifiWhileOnline(routes)
                     await("The old route's controller selection lookup is cancelled", timeoutMs = 4_000L) {
                         firstCancelled.isCompleted
                     }
                     assertEquals("lossless", requests.poll(5, TimeUnit.SECONDS))
+                    assertFalse(runBlocking { withTimeout(4_000L) { wifiReusedOldTransportHistory.await() } })
                     main {
                         assertEquals(warmup.id, service.playingTrackKey()?.id)
                         assertTrue(service.player.isPlaying)
@@ -4081,6 +4089,7 @@ class BackgroundQueueTest {
                 }
             } finally {
                 releaseWifi.cancel()
+                StreamResetMemo.clear()
                 setFixtureRadio("data", enabled = false)
                 setFixtureWifi(false)
                 main {

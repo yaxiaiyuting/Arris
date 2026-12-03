@@ -1,5 +1,9 @@
 # Arris 主线源码查验与交接
 
+## 12 月 3 日车机独立运行也会刷新换网前的传输记录
+
+无声 Android 14 仅绑定媒体服务，复现蜂窝切到 Wi-Fi 后仍继续沿用前一张网的地址族和 HTTP/1.1 偏好。媒体服务和手机播放共用按默认网络刷新连接的入口，车机重新取链前会先准备当前路由。Android 14 和 16 各通过独立媒体服务双向切网及 5 项队列回归。默认网丢失回调直接撤销旧查找，系统暂时阻止访问时仍保留该网络身份。[Android 14 媒体服务](/home/duanjb666/.cache/arris-handover-u06yd9st/headless-handover-final-api34.log) [Android 16 媒体服务](/home/duanjb666/.cache/arris-handover-u06yd9st/headless-handover-final-api36.log)
+
 ## 12 月 3 日车机点播取链会随默认网络交接
 
 无声 Android 14 复现车机新选曲仍在蜂窝取链，切换到 Wi-Fi 后请求继续挂起。点播现在沿用一个取链时限，按当前默认网络重试同一个选曲意图。Android 14 和 16 各通过 7 项定向验证，覆盖等待期间上一首继续播放、链接就绪后从指定的 8 秒起播、继续下一首，以及账号变化和迟到的手机选曲。[Android 14](/home/duanjb666/.cache/arris-handover-u06yd9st/selection-handover-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-handover-u06yd9st/selection-handover-green-api36.log)

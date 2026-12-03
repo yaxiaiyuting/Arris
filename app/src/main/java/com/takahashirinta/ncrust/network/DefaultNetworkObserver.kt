@@ -86,7 +86,8 @@ internal class DefaultNetworkObserver(context: Context) {
                 val route = candidate ?: return
                 val isBlocked = blocked ?: return
                 hasCallbackRoute = true
-                trySend(if (isBlocked) offline else route)
+                // Preserve the identity of a default network when the app's access is blocked.
+                trySend(if (isBlocked) route.copy(online = false) else route)
             }
         }
         val registered = try { cm?.registerDefaultNetworkCallback(callback); cm != null }

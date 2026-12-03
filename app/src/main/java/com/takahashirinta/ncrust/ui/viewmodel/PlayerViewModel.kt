@@ -70,7 +70,6 @@ import com.takahashirinta.ncrust.lyric.TtmlParser
 import com.takahashirinta.ncrust.bili.BiliAuthStore
 import com.takahashirinta.ncrust.bili.BiliSourceProvider
 import com.takahashirinta.ncrust.network.AppForegroundTracker
-import com.takahashirinta.ncrust.network.AppHttp
 import com.takahashirinta.ncrust.network.BoundedParallel
 import com.takahashirinta.ncrust.network.ConnectionWarmup
 import com.takahashirinta.ncrust.network.RetrofitClient
@@ -97,6 +96,7 @@ import com.takahashirinta.ncrust.player.NetworkWaitBackoff
 import com.takahashirinta.ncrust.player.PlayOrigin
 import com.takahashirinta.ncrust.player.PlaybackFailure
 import com.takahashirinta.ncrust.player.PlaybackService
+import com.takahashirinta.ncrust.player.PlaybackTransportRefresh
 import com.takahashirinta.ncrust.player.QualityCeilingMemory
 import com.takahashirinta.ncrust.player.QualityRetryGuard
 import com.takahashirinta.ncrust.player.SourceFallbackHintGate
@@ -322,7 +322,9 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     }
 
     private val networkObserver = com.takahashirinta.ncrust.network.DefaultNetworkObserver(application)
-    private val recovery = com.takahashirinta.ncrust.player.PlaybackRecoveryGate(networkObserver.snapshot())
+    private val recovery = com.takahashirinta.ncrust.player.PlaybackRecoveryGate(
+        networkObserver.snapshot().also(PlaybackTransportRefresh::rememberInitialRoute),
+    )
 
     /**
      * v4.1.7 · P0：网络型失败的等待退避（见 [NetworkWaitBackoff] 的 KDoc 与真机日志）。
@@ -335,12 +337,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
      */
     private val networkWait = com.takahashirinta.ncrust.player.NetworkWaitBackoff()
 
-    private suspend fun refreshPlaybackNetwork() = withContext(Dispatchers.IO) {
-        AppHttp.evictIdleConnections()
-        RetrofitClient.evictIdleConnections()
-        com.takahashirinta.ncrust.player.MediaHttp.evictIdleConnections()
-        SongUrlFetcher.onNetworkRouteChanged()
-    }
+    private suspend fun refreshPlaybackNetwork() = PlaybackTransportRefresh.refresh(networkObserver)
 
     /** No retry can survive a pause or a newer selection, including a default-route change. */
     private fun recoverCurrentRequest(networkRefreshed: Boolean, stalledPositionMs: Long? = null) {
