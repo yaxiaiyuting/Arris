@@ -3727,6 +3727,48 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aPendingAppSelectionKeepsThePlayingControllerQueueFromRearmingServiceRestart() {
+        val tracks = prepareTracks(gapless = false)
+        val (current, successor, newSelection) = tracks
+        launchQueue(listOf(current)).use {
+            try {
+                awaitPlaying(current.id)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                selectFixtureControllerQueue(service, listOf(current, successor), 20_000L)
+                await("The original queue and its restart checkpoint are ready") {
+                    service.player.mediaItemCount == 2 && PlaybackStateManager.serviceResumeState(app)?.songId == current.id
+                }
+                val revision = onMain { app.playback.beginUserPlayIntent() }
+                assertEquals(null, PlaybackStateManager.serviceResumeState(app))
+                awaitPlaying(successor.id)
+                main {
+                    assertTrue(playRequestGeneration.isCurrent(revision))
+                    assertEquals("The old queue must not rearm restart while the newer selection loads",
+                        null, PlaybackStateManager.serviceResumeState(app))
+                }
+                withController { controller ->
+                    main { controller.pause() }
+                    await("The controller pauses the retained queue") { !service.player.playWhenReady }
+                    main { controller.play() }
+                    awaitPlaying(successor.id)
+                }
+                await("Explicit Play adopts the retained track") {
+                    PlaybackStateManager.serviceResumeState(app)?.songId == successor.id
+                }
+                main {
+                    app.playback.queue.replaceAndPlay(listOf(newSelection), enterFm = false, startIndex = 0)
+                }
+                awaitPlaying(newSelection.id)
+                await("The new playback owns the saved restart") {
+                    PlaybackStateManager.serviceResumeState(app)?.songId == newSelection.id
+                }
+            } finally {
+                main { app.playback.stopService() }
+            }
+        }
+    }
+
+    @Test
     fun systemRestartUsesTheCacheAfterTheDefaultRouteDisappearsDuringControllerLookup() {
         val warmup = prepareTracks(gapless = false).first()
         val selected = warmup.copy(id = 962_171L, name = "切网续播夹具")

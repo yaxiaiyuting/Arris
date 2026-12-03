@@ -399,10 +399,15 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     /** Claim playback intent at the user action, before loading a remote list. */
     fun beginUserPlayIntent(): Int {
-        PlaybackStateManager.revokeServiceResumeIntents(getApplication())
+        revokeServiceResumeForNewSelection()
         invalidatePlaybackIntent()
         invalidatePreload()
         return playGate.current
+    }
+
+    private fun revokeServiceResumeForNewSelection() {
+        PlaybackService.instance?.deferServiceResumeForAppSelection()
+        PlaybackStateManager.revokeServiceResumeIntents(getApplication())
     }
 
     companion object {
@@ -1723,7 +1728,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             com.takahashirinta.ncrust.listen.TogetherSession.isCurrentFollow(roomGeneration)
         if (!roomStillOwnsRequest()) return
         if (origin == PlayOrigin.USER || origin == PlayOrigin.AUTO_NEXT) {
-            PlaybackStateManager.revokeServiceResumeIntents(getApplication())
+            revokeServiceResumeForNewSelection()
             listeningClock.restartOnNextBegin(songId)
         }
         playbackRetries.cancel()

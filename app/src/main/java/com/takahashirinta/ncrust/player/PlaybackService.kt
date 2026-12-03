@@ -235,6 +235,8 @@ class PlaybackService : MediaLibraryService() {
     private var pendingServiceRestart: ServiceRestart? = null
     private var controllerTrialSkip: ControllerTrialSkip? = null
     private var canRestoreCurrentItem = true
+    private var awaitingAppSelection = false
+    private val canPersistServiceResume: Boolean get() = canRestoreCurrentItem && !awaitingAppSelection
     private var controllerAdvanceSaved = false
     private data class PendingSelection(val revision: Int, val roomGeneration: Long?)
     private data class PendingCompletion(val revision: Int, val item: MediaItem)
@@ -1664,9 +1666,13 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         val track = playingTrackKey()
-        val active = canRestoreCurrentItem && track != null && track.id == mediaSongId && hasActivePlaybackIntent()
-        if (controllerAdvanceSaved || canRestoreCurrentItem && waitingForControllerSuccessor()) persistPlaybackState(active)
+        val active = canPersistServiceResume && track != null && track.id == mediaSongId && hasActivePlaybackIntent()
+        if (controllerAdvanceSaved || canPersistServiceResume && waitingForControllerSuccessor()) persistPlaybackState(active)
         else PlaybackStateManager.saveServiceResumeIntent(this, active)
+    }
+
+    internal fun deferServiceResumeForAppSelection() {
+        awaitingAppSelection = true
     }
 
     internal fun waitForPlaybackSelection(revision: Int, room: Long? = null, startPlaying: Boolean = true) {
@@ -1797,6 +1803,7 @@ class PlaybackService : MediaLibraryService() {
             intent.getStringExtra("artwork"))
 
         canRestoreCurrentItem = room == null
+        awaitingAppSelection = false
         val startPlaying = intent.getBooleanExtra("startPlaying", true)
         val requestedPosition = intent.getLongExtra("startPositionMs", 0L)
         val content = PlaybackCommands.fileContent(intent) ?: OfflineUrlStore.contentForUrl(this, url)
@@ -1845,7 +1852,7 @@ class PlaybackService : MediaLibraryService() {
             sourceKey = mediaSourceKey,
             sourceId = mediaSourceId,
             mediaId = mediaMediaId,
-            resumeService = canRestoreCurrentItem && (playing || controllerAdvanceSaved || resumeNetworkDeadlineMs != null),
+            resumeService = canPersistServiceResume && (playing || controllerAdvanceSaved || resumeNetworkDeadlineMs != null),
             controllerQueue = controllerQueue,
             resumePositionMs = position,
             resumeFileVariant = if (position != null) startFileVariant ?: variant.orEmpty() else null,
@@ -1988,6 +1995,7 @@ class PlaybackService : MediaLibraryService() {
         val revision = playRequestGeneration.current
         onBrowseSelectionAccepted?.invoke()
         if (playRequestGeneration.isCurrent(revision)) playRequestGeneration.next()
+        awaitingAppSelection = false
     }
 
     private data class ControllerBrowseSelection(
@@ -2285,7 +2293,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun remainingCacheMissWaitMs(): Long {
-        if (!canRestoreCurrentItem || !waitingForUncachedAudio) return 0L
+        if (!canPersistServiceResume || !waitingForUncachedAudio) return 0L
         val now = SystemClock.elapsedRealtime()
         return if (canRecoverPlayback(now)) playbackRecovery.remainingWindowMs(now) else 0L
     }
@@ -3187,6 +3195,8 @@ class PlaybackService : MediaLibraryService() {
             Log.w("PlaybackService", "resume: no media item, ignoring play()")
             return
         }
+        val adoptsCurrentItem = awaitingAppSelection
+        awaitingAppSelection = false
         if (PlaybackQueueLogic.needsRestartBeforePlay(
                 player.playbackState, player.currentMediaItem != null,
             )
@@ -3197,6 +3207,7 @@ class PlaybackService : MediaLibraryService() {
         }
         runCatching { player.play() }
             .onFailure { Log.w("PlaybackService", "play() rejected: ${it.message}") }
+        if (adoptsCurrentItem) persistServiceResumeIntent()
     }
 
     private fun hasActivePlaybackIntent(): Boolean = hasActivePlaybackIntent(
