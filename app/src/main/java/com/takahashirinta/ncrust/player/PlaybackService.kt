@@ -321,7 +321,7 @@ class PlaybackService : MediaLibraryService() {
         var onPlaybackNext: (() -> Unit)? = null
         var onPlaybackInterrupted: (() -> Unit)? = null
         var onPlaybackResumeRequested: (() -> Boolean)? = null
-        internal var onBrowseSelectionAccepted: (() -> Unit)? = null
+        internal var onBrowsePlaybackIntentClaimed: (() -> Unit)? = null
         internal var onPlaybackRecoveryResolved: ((PlaybackRecoveryResult) -> Unit)? = null
         var onIsPlayingChanged: ((Boolean) -> Unit)? = null
         // Fired on the main thread when ExoPlayer reports a playback error (decode/source
@@ -1961,6 +1961,8 @@ class PlaybackService : MediaLibraryService() {
             cancelPlaybackTransition()
             cancelControllerFill()
             val selection = browseSelectionRevision.updateAndGet { it + 1 }
+            val supersedesAppSelection = awaitingAppSelection && mediaItems.isNotEmpty()
+            if (supersedesAppSelection) claimBrowsePlaybackIntent()
             return resolveBrowseRequest(selection, playRequestGeneration.current, lookup = { owns ->
                 resolveBrowseSelection(mediaItems, startIndex, startPositionMs, owns)
             }) { resolved ->
@@ -1969,7 +1971,7 @@ class PlaybackService : MediaLibraryService() {
                     0 -> PlaylistOwner.APP
                     1 -> PlaylistOwner.CONTROLLER_SELECTION
                     else -> PlaylistOwner.CONTROLLER_QUEUE
-                })
+                }, claimIntent = !supersedesAppSelection)
                 pendingControllerFill = resolved.fill
                 M3MediaSession.MediaItemsWithStartPosition(resolved.items, resolved.index, resolved.positionMs)
             }
@@ -1989,16 +1991,20 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun acceptBrowseSelection(owner: PlaylistOwner) {
+    private fun acceptBrowseSelection(owner: PlaylistOwner, claimIntent: Boolean = true) {
         cancelControllerFill()
         playlistOwner = owner
         resetPlaybackRecovery()
         pendingSelection = null
         clearPendingNext()
-        val revision = playRequestGeneration.current
-        onBrowseSelectionAccepted?.invoke()
-        if (playRequestGeneration.isCurrent(revision)) playRequestGeneration.next()
+        if (claimIntent) claimBrowsePlaybackIntent()
         awaitingAppSelection = false
+    }
+
+    private fun claimBrowsePlaybackIntent() {
+        val revision = playRequestGeneration.current
+        onBrowsePlaybackIntentClaimed?.invoke()
+        if (playRequestGeneration.isCurrent(revision)) playRequestGeneration.next()
     }
 
     private data class ControllerBrowseSelection(

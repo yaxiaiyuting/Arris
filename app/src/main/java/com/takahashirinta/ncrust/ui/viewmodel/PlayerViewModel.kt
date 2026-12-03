@@ -856,7 +856,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             isPlaying.value = false
         }
         PlaybackService.onPlaybackResumeRequested = { resumeUnpreparedSelection() }
-        PlaybackService.onBrowseSelectionAccepted = {
+        PlaybackService.onBrowsePlaybackIntentClaimed = {
             queue.cancelPendingSelection()
             beginUserPlayIntent()
             latestRetryRequest = null
@@ -3062,7 +3062,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         PlaybackService.onPlaybackPrevious = null
         PlaybackService.onPlaybackNext = null
         PlaybackService.onPlaybackInterrupted = null
-        PlaybackService.onBrowseSelectionAccepted = null
+        PlaybackService.onBrowsePlaybackIntentClaimed = null
         PlaybackService.onPlaybackResumeRequested = null
         PlaybackService.onPlaybackRecoveryResolved = null
         PlaybackService.onIsPlayingChanged = null

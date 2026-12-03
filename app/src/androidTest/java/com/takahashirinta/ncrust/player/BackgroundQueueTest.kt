@@ -3788,6 +3788,65 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aNewControllerSelectionRejectsAnOlderAppResultWhileItsOwnUrlIsPending() {
+        val warmup = prepareTracks(gapless = false).first()
+        val old = warmup.copy(id = 962_197L, name = "手机旧选曲")
+        val selected = warmup.copy(id = 962_198L, name = "车机新选曲")
+        val controllerLookup = CompletableDeferred<Unit>()
+        val releaseControllerLookup = CompletableDeferred<Unit>()
+        val source = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        launchQueue(listOf(warmup)).use {
+            try {
+                awaitPlaying(warmup.id)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                val earlierAppRevision = onMain {
+                    SourceRouter.register(object : MusicSourceProvider by source {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                            if (song.id == selected.id) {
+                                controllerLookup.complete(Unit)
+                                releaseControllerLookup.await()
+                            }
+                            return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                        }
+
+                    })
+                    app.playback.beginUserPlayIntent()
+                }
+                withController { controller ->
+                    main {
+                        controller.setMediaItem(MediaItem.Builder().setMediaId("song:" + selected.id).build())
+                    }
+                    await("The newer controller request is waiting for a URL") { controllerLookup.isCompleted }
+                    main {
+                        service.submitResolvedPlayback(PlaybackCommands.intent(app)
+                            .putExtra("url", "asset:///playback-regression-silence.wav")
+                            .putExtra("songId", old.id).putExtra("title", old.name)
+                            .putExtra("sourceKey", MusicSource.NETEASE.key)
+                            .putExtra("playRevision", earlierAppRevision))
+                        assertEquals("The previous app result cannot replace the playing track", warmup.id,
+                            service.playingTrackKey()?.id)
+                    }
+                    releaseControllerLookup.complete(Unit)
+                    await("The controller's new item is installed") {
+                        PlaybackService.instance?.playingTrackKey()?.id == selected.id
+                    }
+                    main {
+                        controller.prepare()
+                        controller.play()
+                    }
+                    awaitPlaying(selected.id)
+                }
+            } finally {
+                releaseControllerLookup.cancel()
+                main {
+                    SourceRouter.register(source)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun aPendingAppSelectionKeepsThePlayingControllerQueueFromRearmingServiceRestart() {
         val tracks = prepareTracks(gapless = false)
         val (current, successor, newSelection) = tracks
