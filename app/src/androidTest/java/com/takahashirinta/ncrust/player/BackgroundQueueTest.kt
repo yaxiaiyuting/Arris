@@ -2931,6 +2931,67 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun anOnlineControllerRestartHonorsTheOriginalCacheMissDeadline() {
+        val warmup = prepareTracks(gapless = false).first()
+        val selected = warmup.copy(id = 962_195L, name = "取链超时夹具")
+        cacheSilence(selected.id)
+        val source = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val scenario = launchQueue(listOf(warmup))
+        try {
+            awaitPlaying(warmup.id)
+            val original = onMain { requireNotNull(PlaybackService.instance) }
+            selectFixtureControllerQueue(original, listOf(selected, warmup), 8_000L)
+            val queue = requireNotNull(PlaybackStateManager.controllerQueueForResume(app, TrackKey.ofSong(selected)))
+            removeTask(scenario)
+            main { original.stopSelf() }
+            await("The original controller service was released") { PlaybackService.instance == null }
+            assertTrue(OfflineAudioCache.removeSong(app, selected.id))
+            main {
+                SourceRouter.register(object : MusicSourceProvider by source {
+                    override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                        if (song.id != selected.id) return null
+                        started.complete(Unit)
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            cancelled.complete(Unit)
+                        }
+                    }
+                })
+            }
+            setFixtureWifi(true)
+            val deadline = System.currentTimeMillis() + 5_000L
+            PlaybackStateManager.saveState(
+                app, selected.id, selected.name, "", "", false, resumeService = true,
+                controllerQueue = queue, resumePositionMs = 8_000L, resumeFileVariant = "",
+                resumeNetworkDeadlineMs = deadline,
+            )
+            val restarted = startServiceForSystemCallback(Service.START_STICKY)
+            await("The online request starts before the saved deadline") { started.isCompleted }
+            assertTrue(System.currentTimeMillis() < deadline)
+            await("Expiry cancels the hanging online lookup", timeoutMs = 8_000L) { cancelled.isCompleted }
+            assertTrue(NetworkAvailability.isOnline(app))
+            await("The expired attempt can no longer restart playback") {
+                PlaybackService.instance == null ||
+                    !restarted.hasPlayableItem() &&
+                    restarted.onStartCommand(PlaybackCommands.intent(app), 0, 0) == Service.START_NOT_STICKY
+            }
+        } finally {
+            setFixtureWifi(false)
+            scenario.close()
+            ActivityScenario.launch(MainActivity::class.java).use {
+                it.onActivity {
+                    SourceRouter.register(source)
+                    app.playback.stopService()
+                }
+            }
+            OfflineAudioCache.removeSong(app, selected.id)
+        }
+    }
+
+    @Test
     fun controllerPlayKeepsThePausedQueueAfterTheOldCacheMissWaitExpires() =
         verifyExpiredPausedCacheMiss(phonePlay = false)
 

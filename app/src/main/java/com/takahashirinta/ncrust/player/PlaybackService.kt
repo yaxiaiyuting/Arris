@@ -1252,19 +1252,14 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun launchServiceRestart(restart: ServiceRestart) {
-        val (saved, savedTrack, revision, startId) = restart
+        val (saved, _, revision, startId) = restart
         pendingServiceRestart = restart
         playbackTransitionJob = scope.launch {
             try {
-                val playback = (application as NcrustApplication).playback
-                val controller = withContext(Dispatchers.IO) {
-                    PlaybackStateManager.controllerQueueForResume(this@PlaybackService, savedTrack)
+                val deadline = saved.resumeNetworkDeadlineMs
+                val resumed = if (deadline == null) restoreSavedServicePlayback(restart) else {
+                    withTimeoutOrNull(deadline - System.currentTimeMillis()) { restoreSavedServicePlayback(restart) } == true
                 }
-                if (!playRequestGeneration.isCurrent(revision)) return@launch
-                val resumed = awaitSavedCacheMissSource(saved, revision) &&
-                    if (controller != null) resumeControllerPlaylist(controller, revision, saved.resumePositionMs)
-                    else awaitAppRestartSource(saved, revision) &&
-                        playback.resumeAfterServiceRestart(savedTrack, revision, saved)
                 if (!resumed && playRequestGeneration.isCurrent(revision) &&
                     !hasActivePlaybackIntent() && !hasPendingPlayback()
                 ) {
@@ -1275,6 +1270,17 @@ class PlaybackService : MediaLibraryService() {
                 if (pendingServiceRestart === restart) pendingServiceRestart = null
             }
         }
+    }
+
+    private suspend fun restoreSavedServicePlayback(restart: ServiceRestart): Boolean {
+        val (saved, savedTrack, revision) = restart
+        val controller = withContext(Dispatchers.IO) {
+            PlaybackStateManager.controllerQueueForResume(this@PlaybackService, savedTrack)
+        }
+        if (!ownsServiceRestart(revision) || !awaitSavedCacheMissSource(saved, revision)) return false
+        return if (controller != null) resumeControllerPlaylist(controller, revision, saved.resumePositionMs)
+        else awaitAppRestartSource(saved, revision) &&
+            (application as NcrustApplication).playback.resumeAfterServiceRestart(savedTrack, revision, saved)
     }
 
     private suspend fun resumeControllerPlaylist(
@@ -1420,20 +1426,17 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun awaitSavedCacheMissSource(saved: PlaybackStateManager.SavedState, revision: Int): Boolean {
         val deadlineMs = saved.resumeNetworkDeadlineMs ?: return true
         val routes = DefaultNetworkObserver(this)
-        val ready = withTimeoutOrNull(deadlineMs - System.currentTimeMillis()) {
-            if (ownsServiceRestart(revision) && !routes.snapshot().online) {
-                PlaybackStateManager.saveServiceCacheMissWait(this@PlaybackService, deadlineMs)
-                restartSourceUpdates(routes, revision).first { update ->
-                    update.endWait || completeRecoveryCache(
-                        saved.songId, currentQualityLevel(), saved.resumeFileVariant,
-                        update.cache.allowTrial,
-                    ) != null && trialPlaybackAllowed.value == update.cache.allowTrial
-                }
+        if (ownsServiceRestart(revision) && !routes.snapshot().online) {
+            PlaybackStateManager.saveServiceCacheMissWait(this, deadlineMs)
+            restartSourceUpdates(routes, revision).first { update ->
+                update.endWait || completeRecoveryCache(
+                    saved.songId, currentQualityLevel(), saved.resumeFileVariant,
+                    update.cache.allowTrial,
+                ) != null && trialPlaybackAllowed.value == update.cache.allowTrial
             }
-            ownsServiceRestart(revision)
-        } == true
+        }
         if (playRequestGeneration.isCurrent(revision)) PlaybackStateManager.saveServiceResumeIntent(this, false)
-        return ready
+        return ownsServiceRestart(revision)
     }
 
     private suspend fun completeRecoveryCache(
