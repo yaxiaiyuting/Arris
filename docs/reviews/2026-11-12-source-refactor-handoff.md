@@ -1,5 +1,11 @@
 # Arris 主线源码查验与交接
 
+## 12 月 3 日晚间换网验证与交接
+
+离线 JVM 共 3800 项，零失败，跳过 6 项。Debug Lint 零错误，Release Kotlin 编译、Release Lint 与 R8 通过。[JVM 和构建日志](/home/duanjb666/.cache/arris-handover-u06yd9st/final-jvm-lint-release-compile.log) [Release Lint 和 R8](/home/duanjb666/.cache/arris-handover-u06yd9st/final-release-lint-r8.log)
+
+后台队列全量仍在两台无声模拟器运行。交接时 Android 14 已通过 81 项、Android 16 已通过 77 项，已结束的用例零失败。两台均完成独立媒体服务的双向换网验证。下轮先回收全量队列、缓存、前台归属和实时通知的最终结果，再核对切网时已有的真实音频连接中断后能否保留断点。实体车机和真实移动弱网待验证。 [Android 14 后台队列](/home/duanjb666/.cache/arris-handover-u06yd9st/final-background-api34.log) [Android 16 后台队列](/home/duanjb666/.cache/arris-handover-u06yd9st/final-background-api36.log)
+
 ## 12 月 3 日车机待补齐的后续曲目随新默认网取链
 
 无声 Android 14 复现车机当前曲目已起播、原下一首的蜂窝取链仍挂起，切到 Wi-Fi 后下一首无法及时入队。前后待补齐的曲目现在按当前默认网络解析，并沿用原查找期限。Android 14 和 16 各通过 5 项定向验证，确认当前进度持续前进、下一首就绪后按原顺序接续，以及更后面的慢请求保持独立。[Android 14](/home/duanjb666/.cache/arris-handover-u06yd9st/successor-handover-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-handover-u06yd9st/successor-handover-green-api36.log)
