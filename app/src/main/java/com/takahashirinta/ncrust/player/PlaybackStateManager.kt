@@ -45,6 +45,7 @@ object PlaybackStateManager {
     private const val KEY_SONG_MEDIA_ID = "song_media_id"
     private const val KEY_IS_PLAYING = "is_playing"
     private const val KEY_RESUME_SERVICE = "resume_media_service"
+    private const val KEY_RESUME_SERVICE_ON_PLAY = "resume_media_service_on_play"
     private const val KEY_CONTROLLER_QUEUE = "controller_queue_v1"
     private const val KEY_SERVICE_POSITION = "resume_media_service_position_ms"
     private const val KEY_SERVICE_FILE_VARIANT = "resume_media_service_file_variant"
@@ -118,6 +119,7 @@ object PlaybackStateManager {
             .putString(KEY_SONG_SOURCE_ID, sourceId)
             .putString(KEY_SONG_MEDIA_ID, mediaId)
             .putBoolean(KEY_RESUME_SERVICE, resumeService)
+            .remove(KEY_RESUME_SERVICE_ON_PLAY)
             .putString(KEY_CONTROLLER_QUEUE, controllerQueue?.let { gson.toJson(it) })
             .putString(KEY_SERVICE_FILE_VARIANT, resumeFileVariant)
             .remove(KEY_LEGACY_CONTROLLER_POSITION)
@@ -161,9 +163,26 @@ object PlaybackStateManager {
         }
     }
 
-    internal fun serviceResumeState(context: Context): SavedState? = synchronized(positionLock) {
+    internal fun saveManualServiceResumeIntent(context: Context, active: Boolean) {
         val prefs = getPrefs(context)
-        if (!prefs.getBoolean(KEY_RESUME_SERVICE, false)) return@synchronized null
+        if (active) {
+            prefs.edit().putBoolean(KEY_RESUME_SERVICE, false).putBoolean(KEY_RESUME_SERVICE_ON_PLAY, true).apply()
+        } else if (prefs.contains(KEY_RESUME_SERVICE_ON_PLAY)) {
+            prefs.edit().remove(KEY_RESUME_SERVICE_ON_PLAY).apply()
+        }
+    }
+
+    internal fun revokeServiceResumeIntents(context: Context) {
+        val prefs = getPrefs(context)
+        if (prefs.getBoolean(KEY_RESUME_SERVICE, false) || prefs.contains(KEY_RESUME_SERVICE_ON_PLAY)) {
+            prefs.edit().remove(KEY_RESUME_SERVICE).remove(KEY_RESUME_SERVICE_ON_PLAY).apply()
+        }
+    }
+
+    internal fun serviceResumeState(context: Context, manual: Boolean = false): SavedState? = synchronized(positionLock) {
+        val prefs = getPrefs(context)
+        val intentKey = if (manual) KEY_RESUME_SERVICE_ON_PLAY else KEY_RESUME_SERVICE
+        if (!prefs.getBoolean(intentKey, false)) return@synchronized null
         val networkDeadline = prefs.getLong(KEY_SERVICE_NETWORK_DEADLINE, 0L).takeIf { it > 0L }
         if (networkDeadline != null && networkDeadline <= System.currentTimeMillis()) return@synchronized null
         val saved = getState(context)?.takeIf { it.songId > 0 } ?: return@synchronized null
@@ -198,6 +217,7 @@ object PlaybackStateManager {
             .remove(KEY_SONG_MEDIA_ID)
             .remove(KEY_IS_PLAYING)
             .remove(KEY_RESUME_SERVICE)
+            .remove(KEY_RESUME_SERVICE_ON_PLAY)
             .remove(KEY_CONTROLLER_QUEUE)
             .remove(KEY_SERVICE_POSITION)
             .remove(KEY_SERVICE_FILE_VARIANT)

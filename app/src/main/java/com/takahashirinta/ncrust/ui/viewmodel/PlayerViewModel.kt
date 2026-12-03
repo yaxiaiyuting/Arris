@@ -399,6 +399,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     /** Claim playback intent at the user action, before loading a remote list. */
     fun beginUserPlayIntent(): Int {
+        PlaybackStateManager.revokeServiceResumeIntents(getApplication())
         invalidatePlaybackIntent()
         invalidatePreload()
         return playGate.current
@@ -1722,6 +1723,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             com.takahashirinta.ncrust.listen.TogetherSession.isCurrentFollow(roomGeneration)
         if (!roomStillOwnsRequest()) return
         if (origin == PlayOrigin.USER || origin == PlayOrigin.AUTO_NEXT) {
+            PlaybackStateManager.revokeServiceResumeIntents(getApplication())
             listeningClock.restartOnNextBegin(songId)
         }
         playbackRetries.cancel()
@@ -2969,8 +2971,16 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     fun togglePlayPause() {
         queue.cancelPendingSelection()
-        if (!isPlaying.value && PlaybackService.instance?.resumePendingServicePlayback() == true) return
-        if (!isPlaying.value && resumeUnpreparedSelection()) return
+        if (!isPlaying.value) {
+            val service = PlaybackService.instance
+            if (service?.resumePendingServicePlayback() == true) return
+            val app = getApplication<Application>()
+            if (service == null && PlaybackStateManager.serviceResumeState(app, manual = true) != null) {
+                app.startService(PlaybackCommands.intent(app).putExtra("action", "resume"))
+                return
+            }
+            if (resumeUnpreparedSelection()) return
+        }
         isPlaying.value = !isPlaying.value
         if (!isPlaying.value) invalidatePlaybackIntent()
         val intent = com.takahashirinta.ncrust.player.PlaybackCommands.intent(getApplication()).apply {

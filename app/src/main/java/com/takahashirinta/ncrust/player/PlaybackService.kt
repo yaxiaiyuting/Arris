@@ -1172,7 +1172,7 @@ class PlaybackService : MediaLibraryService() {
                 interruptPlayback(rememberForResume = true)
                 player.pause()
             }
-            "resume" -> { resumePlayback() }
+            "resume" -> { resumePlayback(startId) }
             "stop" -> {
                 interruptPlayback()
                 cancelControllerFill()
@@ -1226,26 +1226,27 @@ class PlaybackService : MediaLibraryService() {
     private fun resumeSystemRestart(startId: Int): Int {
         if (playbackStartMode() == START_STICKY) return START_STICKY
         val saved = PlaybackStateManager.serviceResumeState(this)
-        if (saved == null) {
-            stopSelfResult(startId)
-            return START_NOT_STICKY
-        }
+        if (saved != null && beginSavedServiceRestart(saved, startId)) return START_STICKY
+        stopSelfResult(startId)
+        return START_NOT_STICKY
+    }
 
+    private fun beginSavedServiceRestart(saved: PlaybackStateManager.SavedState, startId: Int): Boolean {
+        val revision = playRequestGeneration.current
+        if (!ownsServiceRestart(revision)) return false
         // Consume a lookup attempt. A confirmed offline wait can rearm the same checkpoint.
         PlaybackStateManager.saveServiceResumeIntent(this, false)
         mediaTitle = saved.songName
         mediaArtist = saved.songArtist
         updateNotify()
-        if (!isServiceStarted) {
-            stopSelfResult(startId)
-            return START_NOT_STICKY
-        }
+        if (!isServiceStarted) return false
+        PlaybackStateManager.saveManualServiceResumeIntent(this, false)
         RetrofitClient.init(this)
         NeteaseTokenRefresher.init(this)
         QqMusicSourceProvider.registerForPlayback(this)
         val savedTrack = TrackKey.of(PlaybackStateManager.getSourceKey(this), saved.songId)
-        launchServiceRestart(ServiceRestart(saved, savedTrack, playRequestGeneration.current, startId))
-        return START_STICKY
+        launchServiceRestart(ServiceRestart(saved, savedTrack, revision, startId))
+        return true
     }
 
     private fun launchServiceRestart(restart: ServiceRestart) {
@@ -1637,6 +1638,7 @@ class PlaybackService : MediaLibraryService() {
         controllerTrialSkip = null
         pausedControllerCacheMiss = null
         pendingServiceRestart = null
+        PlaybackStateManager.saveManualServiceResumeIntent(this, false)
         val pending = playbackTransitionJob
         playbackTransitionJob = null
         if (pending?.isActive == true) {
@@ -2240,6 +2242,8 @@ class PlaybackService : MediaLibraryService() {
     private fun interruptPlayback(rememberForResume: Boolean = false) {
         val rememberUnprepared = rememberForResume && !hasPlayableItem()
         val restart = pendingServiceRestart?.takeIf { rememberUnprepared && ownsServiceRestart(it.revision) }
+        val rememberRestart = rememberUnprepared && ownsServiceRestart(playRequestGeneration.current) &&
+            (restart != null || PlaybackStateManager.serviceResumeState(this, manual = true) != null)
         val rememberQueue = rememberUnprepared && controllerOwnsQueue
         val skip = controllerTrialSkip?.takeIf { rememberQueue && ownsServiceRestart(it.revision) }
         val cacheMiss = if (rememberQueue && ownsServiceRestart(playRequestGeneration.current)) {
@@ -2254,6 +2258,7 @@ class PlaybackService : MediaLibraryService() {
         controllerTrialSkip = skip?.copy(revision = revision)
         pausedControllerCacheMiss = cacheMiss?.let { PausedControllerCacheMiss(it, revision) }
         pendingServiceRestart = restart?.copy(revision = revision)
+        if (rememberRestart) PlaybackStateManager.saveManualServiceResumeIntent(this, true)
     }
 
     /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
@@ -3106,13 +3111,16 @@ class PlaybackService : MediaLibraryService() {
         return track
     }
 
-    internal fun resumePendingServicePlayback(): Boolean {
+    internal fun resumePendingServicePlayback(startId: Int = 0): Boolean {
         val restart = pendingServiceRestart
         val deadline = restart?.saved?.resumeNetworkDeadlineMs
         if (restart != null && !hasPlayableItem() && ownsServiceRestart(restart.revision) &&
             (deadline == null || deadline > System.currentTimeMillis())
         ) {
-            if (playbackTransitionJob?.isActive != true) launchServiceRestart(restart)
+            if (playbackTransitionJob?.isActive != true) {
+                PlaybackStateManager.saveManualServiceResumeIntent(this, false)
+                launchServiceRestart(restart)
+            }
             return true
         }
         pendingServiceRestart = null
@@ -3126,6 +3134,13 @@ class PlaybackService : MediaLibraryService() {
             runCatching { startService(PlaybackCommands.intent(this)) }
             return true
         }
+        if (!controllerOwnsQueue && !hasPlayableItem() && !hasPendingPlayback()) {
+            val saved = PlaybackStateManager.serviceResumeState(this, manual = true)
+            if (saved != null && beginSavedServiceRestart(saved, startId)) {
+                if (startId == 0) runCatching { startService(PlaybackCommands.intent(this)) }
+                return true
+            }
+        }
         val skip = controllerTrialSkip ?: return false
         if (!ownsServiceRestart(skip.revision) || !controllerOwnsQueue || hasPlayableItem()) {
             controllerTrialSkip = null
@@ -3138,8 +3153,8 @@ class PlaybackService : MediaLibraryService() {
         return true
     }
 
-    private fun resumePlayback() {
-        if (playbackTransitionJob?.isActive == true || resumePendingServicePlayback()) return
+    private fun resumePlayback(startId: Int = 0) {
+        if (playbackTransitionJob?.isActive == true || resumePendingServicePlayback(startId)) return
         resetPlaybackRecovery()
         if (onPlaybackResumeRequested?.invoke() == true) return
         // **空播放列表绝不能 play()**（v3.8.1 修）。

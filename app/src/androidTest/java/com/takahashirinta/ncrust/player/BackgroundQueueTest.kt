@@ -2549,6 +2549,14 @@ class BackgroundQueueTest {
     fun phonePlayResumesAnOrdinaryPausedControllerRestartFromItsNewCache() =
         verifyRestartWithCachedPrefix(controllerSelection = true, cacheArrival = RestartCacheArrival.WHILE_PAUSED_PHONE_PLAY)
 
+    @Test
+    fun controllerPlayRestoresItsPausedOfflineQueueAfterTheWaitingServiceStops() =
+        verifyRestartWithCachedPrefix(controllerSelection = true, cacheArrival = RestartCacheArrival.AFTER_PAUSED_SERVICE_STOPS)
+
+    @Test
+    fun phonePlayRestoresThePausedControllerQueueAfterTheWaitingServiceStops() =
+        verifyRestartWithCachedPrefix(controllerSelection = true, cacheArrival = RestartCacheArrival.AFTER_PAUSED_SERVICE_STOPS_PHONE_PLAY)
+
     private fun verifyExplicitOfflineSeek(
         controllerSelection: Boolean, cachedTail: Boolean = false, hiddenPreview: Boolean = false,
     ) {
@@ -3209,7 +3217,10 @@ class BackgroundQueueTest {
         }
     }
 
-    private enum class RestartCacheArrival { BEFORE_RESTART, WHILE_WAITING, WHILE_PAUSED, WHILE_PAUSED_PHONE_PLAY }
+    private enum class RestartCacheArrival {
+        BEFORE_RESTART, WHILE_WAITING, WHILE_PAUSED, WHILE_PAUSED_PHONE_PLAY,
+        AFTER_PAUSED_SERVICE_STOPS, AFTER_PAUSED_SERVICE_STOPS_PHONE_PLAY,
+    }
 
     private fun verifyRestartWithCachedPrefix(
         controllerSelection: Boolean, cachedTail: Boolean = false, hiddenPreview: Boolean = false,
@@ -3219,6 +3230,8 @@ class BackgroundQueueTest {
             cacheArrival == RestartCacheArrival.WHILE_WAITING -> 962_104L
             cacheArrival == RestartCacheArrival.WHILE_PAUSED -> 962_106L
             cacheArrival == RestartCacheArrival.WHILE_PAUSED_PHONE_PLAY -> 962_108L
+            cacheArrival == RestartCacheArrival.AFTER_PAUSED_SERVICE_STOPS -> 962_120L
+            cacheArrival == RestartCacheArrival.AFTER_PAUSED_SERVICE_STOPS_PHONE_PLAY -> 962_122L
             hiddenPreview -> 962_096L
             cachedTail -> 962_084L
             else -> 962_050L
@@ -3255,7 +3268,7 @@ class BackgroundQueueTest {
             if (awaitingCache) assertTrue(OfflineAudioCache.removeSong(app, id))
             else cacheOfflineSeekFixture(id, cachedTail, hiddenPreview)
 
-            val restored = startServiceForSystemCallback(Service.START_STICKY)
+            var restored = startServiceForSystemCallback(Service.START_STICKY)
             if (awaitingCache) {
                 await("The service waits offline with the ordinary saved checkpoint") {
                     val checkpoint = PlaybackStateManager.serviceResumeState(app)
@@ -3263,19 +3276,39 @@ class BackgroundQueueTest {
                 }
                 if (cacheArrival == RestartCacheArrival.WHILE_WAITING) {
                     cacheWholeFixtureThroughDataSource(id, initiallyUsable = true)
-                } else withController { controller ->
-                    main { controller.pause() }
+                } else {
+                    withController { controller -> main { controller.pause() } }
                     await("Pause revokes the ordinary restart") {
                         !restored.player.playWhenReady && PlaybackStateManager.serviceResumeState(app) == null
                     }
+                    val stopPausedService = cacheArrival == RestartCacheArrival.AFTER_PAUSED_SERVICE_STOPS ||
+                        cacheArrival == RestartCacheArrival.AFTER_PAUSED_SERVICE_STOPS_PHONE_PLAY
+                    if (stopPausedService) {
+                        main { restored.stopSelf() }
+                        await("The paused waiting service was released") { PlaybackService.instance == null }
+                        assertEquals(null, PlaybackStateManager.serviceResumeState(app))
+                        assertEquals(id, PlaybackStateManager.serviceResumeState(app, manual = true)?.songId)
+                    }
                     cacheWholeFixtureThroughDataSource(id, initiallyUsable = true)
                     SystemClock.sleep(3_000L)
+                    val phonePlay = cacheArrival == RestartCacheArrival.WHILE_PAUSED_PHONE_PLAY ||
+                        cacheArrival == RestartCacheArrival.AFTER_PAUSED_SERVICE_STOPS_PHONE_PLAY
                     main {
-                        assertFalse("A completed file must not start a paused queue", restored.hasPlayableItem())
-                        if (cacheArrival == RestartCacheArrival.WHILE_PAUSED_PHONE_PLAY) {
+                        if (stopPausedService) assertEquals(null, PlaybackService.instance)
+                        else assertFalse("A completed file must not start a paused queue", restored.hasPlayableItem())
+                        if (phonePlay) {
                             assertFalse(app.playback.isPlaying.value)
                             app.playback.togglePlayPause()
-                        } else controller.play()
+                        }
+                    }
+                    if (!phonePlay) withController { controller ->
+                        main { controller.play() }
+                        awaitPlaying(id)
+                    }
+                    if (stopPausedService) {
+                        awaitPlaying(id)
+                        restored = onMain { requireNotNull(PlaybackService.instance) }
+                        main { assertTrue(restored.player.currentPosition in position..(position + 2_999L)) }
                     }
                 }
             }
