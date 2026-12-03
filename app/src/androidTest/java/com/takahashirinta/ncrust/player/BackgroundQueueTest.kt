@@ -4012,6 +4012,88 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aControllerSelectionFollowsTheNewDefaultRouteWhileItsUrlIsPending() {
+        val warmup = prepareTracks(gapless = false).first()
+        val selected = 962_215L
+        val next = 962_216L
+        val settings = app.getSharedPreferences("ncrust_settings", 0)
+        val oldWifi = settings.getInt(QualityLadder.KEY_WIFI, 3)
+        val oldMobile = settings.getInt(QualityLadder.KEY_MOBILE, 1)
+        val routes = DefaultNetworkObserver(app)
+        val requests = LinkedBlockingQueue<String>()
+        val first = CompletableDeferred<Unit>()
+        val firstCancelled = CompletableDeferred<Unit>()
+        val releaseWifi = CompletableDeferred<Unit>()
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        launchQueue(listOf(warmup)).use {
+            try {
+                awaitPlaying(warmup.id)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                enableFixtureCellularDefault(routes)
+                main {
+                    settings.edit().putInt(QualityLadder.KEY_WIFI, 3).putInt(QualityLadder.KEY_MOBILE, 0).apply()
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                            if (song.id == selected) {
+                                requests.add(level)
+                                if (first.complete(Unit)) {
+                                    try {
+                                        awaitCancellation()
+                                    } finally {
+                                        firstCancelled.complete(Unit)
+                                    }
+                                }
+                                releaseWifi.await()
+                            }
+                            return SongUrlResult("asset:///playback-regression-silence.wav?route-queue", level,
+                                cachedContent = OfflineContent(OfflineContent.FULL))
+                        }
+                    })
+                }
+                withController { controller ->
+                    val items = listOf(selected, next).map { MediaItem.Builder().setMediaId("song:$it").build() }
+                    main { controller.setMediaItems(items, 0, 8_000L) }
+                    assertEquals("standard", requests.poll(6, TimeUnit.SECONDS))
+                    switchFixtureToWifiWhileOnline(routes)
+                    await("The old route's controller selection lookup is cancelled", timeoutMs = 4_000L) {
+                        firstCancelled.isCompleted
+                    }
+                    assertEquals("lossless", requests.poll(5, TimeUnit.SECONDS))
+                    main {
+                        assertEquals(warmup.id, service.playingTrackKey()?.id)
+                        assertTrue(service.player.isPlaying)
+                    }
+                    releaseWifi.complete(Unit)
+                    await("The selected controller item is attached after Wi-Fi answers") {
+                        service.playingTrackKey()?.id == selected
+                    }
+                    main {
+                        controller.prepare()
+                        controller.play()
+                    }
+                    awaitPlaying(selected)
+                    await("The original next item becomes available") { service.player.mediaItemCount == 2 }
+                    main {
+                        assertTrue(service.player.currentPosition in 8_000L..11_999L)
+                        controller.seekToNextMediaItem()
+                    }
+                    awaitPlaying(next)
+                }
+            } finally {
+                releaseWifi.cancel()
+                setFixtureRadio("data", enabled = false)
+                setFixtureWifi(false)
+                main {
+                    settings.edit().putInt(QualityLadder.KEY_WIFI, oldWifi)
+                        .putInt(QualityLadder.KEY_MOBILE, oldMobile).apply()
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
     fun systemRestartRetriesTheControllerLookupOnTheNewDefaultWifiRoute() {
         val warmup = prepareTracks(gapless = false).first()
         val selected = warmup.copy(id = 962_211L, name = "蜂窝交接续播夹具")

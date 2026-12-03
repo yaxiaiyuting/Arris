@@ -96,6 +96,7 @@ import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.DefaultNetworkObserver
 import com.takahashirinta.ncrust.network.NetworkAvailability
+import com.takahashirinta.ncrust.network.PlaybackNetworkRoute
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
@@ -1322,13 +1323,7 @@ class PlaybackService : MediaLibraryService() {
             if (deadline <= now) return false
             if (route.online) onlineDeadline = deadline
             val resumed = if (route.online) {
-                resolveUntilInvalidated({
-                    routes.changes().first { next ->
-                        if (next.online) !route.isSameDefaultRoute(next) else !routes.snapshot().online
-                    }
-                }) {
-                    attempt(deadline)
-                }
+                resolveBeforeRouteChange(routes, route) { attempt(deadline) }
             } else attempt(deadline)
             if (resumed == true) return true
             if (!ownsRestart()) return false
@@ -1387,6 +1382,27 @@ class PlaybackService : MediaLibraryService() {
                 member.generation != null || playback != revision
             }.first { it }
         }, lookup)
+
+    private suspend fun <T : Any> resolveBeforeRouteChange(
+        routes: DefaultNetworkObserver, route: PlaybackNetworkRoute, lookup: suspend () -> T,
+    ): T? = resolveUntilInvalidated({
+        routes.changes().first { next ->
+            if (next.online) !route.isSameDefaultRoute(next)
+            else route.online && !routes.snapshot().online
+        }
+    }, lookup)
+
+    private suspend fun <T : Any> lookupOnDefaultRoute(
+        deadline: Long, ownsRequest: () -> Boolean, lookup: suspend () -> T,
+    ): T? {
+        val routes = DefaultNetworkObserver(this)
+        while (ownsRequest() && SystemClock.elapsedRealtime() < deadline) {
+            val route = routes.snapshot()
+            val resolved = resolveBeforeRouteChange(routes, route, lookup)
+            if (resolved != null && route.isSameDefaultRoute(routes.snapshot())) return resolved
+        }
+        return null
+    }
 
     private suspend fun awaitAppRestartSource(saved: PlaybackStateManager.SavedState, revision: Int): Boolean {
         val routes = DefaultNetworkObserver(this)
@@ -1972,8 +1988,11 @@ class PlaybackService : MediaLibraryService() {
             val selection = browseSelectionRevision.updateAndGet { it + 1 }
             val supersedesAppSelection = awaitingAppSelection && mediaItems.isNotEmpty()
             if (supersedesAppSelection) claimBrowsePlaybackIntent()
+            val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
             return resolveBrowseRequest(selection, playRequestGeneration.current, lookup = { owns ->
-                resolveBrowseSelection(mediaItems, startIndex, startPositionMs, owns)
+                lookupOnDefaultRoute(deadline, owns) {
+                    resolveBrowseSelection(mediaItems, startIndex, startPositionMs, deadline, owns)
+                } ?: ControllerBrowseSelection(emptyList(), startIndex, startPositionMs)
             }) { resolved ->
                 if (mediaItems.isNotEmpty() && resolved.items.isEmpty()) return@resolveBrowseRequest null
                 acceptBrowseSelection(when (mediaItems.size) {
@@ -2021,19 +2040,20 @@ class PlaybackService : MediaLibraryService() {
     )
 
     private suspend fun resolveBrowseSelection(
-        mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long, ownsRequest: () -> Boolean,
+        mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long, deadline: Long, ownsRequest: () -> Boolean,
     ): ControllerBrowseSelection {
         val requested = startIndex.coerceAtLeast(0)
         if (requested !in mediaItems.indices) return ControllerBrowseSelection(emptyList(), startIndex, startPositionMs)
         if (mediaItems[requested].localConfiguration != null) {
-            val resolved = controllerMediaResolver.resolve(mediaItems, ownsRequest, preferredIndex = requested).items
+            val budget = deadline - SystemClock.elapsedRealtime()
+            val resolved = controllerMediaResolver.resolve(mediaItems, ownsRequest, preferredIndex = requested,
+                lookupBudgetMs = budget).items
             val index = resolved.indexOfFirst { it.index >= requested }
             if (index < 0) return ControllerBrowseSelection(emptyList(), startIndex, startPositionMs)
             val position = if (startIndex == C.INDEX_UNSET || resolved[index].index == startIndex) startPositionMs else C.TIME_UNSET
             return ControllerBrowseSelection(resolved.map { it.value }, if (startIndex == C.INDEX_UNSET) startIndex else index, position)
         }
 
-        val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
         val selected = lookupControllerQueue(
             ControllerQueueSegment(listOf(mediaItems[requested])), ownsRequest, deadline, parallel = true,
             seek = if (startPositionMs > 0L) CachedSeek() else null,
