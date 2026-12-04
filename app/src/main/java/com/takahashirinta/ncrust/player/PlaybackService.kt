@@ -262,6 +262,8 @@ class PlaybackService : MediaLibraryService() {
         var job: Job? = null
     }
     private var pendingControllerFill: ControllerQueueFill? = null
+    private class PendingControllerAppend(var previous: MediaItem?, val next: MediaItem?)
+    private val pendingControllerAppends = mutableListOf<PendingControllerAppend>()
     private enum class PlaylistOwner { APP, CONTROLLER_SELECTION, CONTROLLER_QUEUE }
     private var playlistOwner = PlaylistOwner.APP
     internal val controllerOwnsQueue: Boolean get() = playlistOwner == PlaylistOwner.CONTROLLER_QUEUE
@@ -1579,9 +1581,7 @@ class PlaybackService : MediaLibraryService() {
         waitForMissingSource: Boolean = false,
     ): BrowseBatch {
         if (segment.items.isEmpty()) return BrowseBatch(emptyList(), emptySet())
-        val hasUnconfiguredTrack = waitForMissingSource && segment.items.any {
-            it.localConfiguration == null && SourceIds.parseMediaId(it.mediaId) != null
-        }
+        val hasUnconfiguredTrack = waitForMissingSource && segment.items.any(::isUnconfiguredControllerTrack)
         val waitsForSource: ((BrowseBatch) -> Boolean)? = if (hasUnconfiguredTrack) {
             { batch -> batch.items.isEmpty() && batch.blockedPreviews.isEmpty() }
         } else null
@@ -1659,7 +1659,7 @@ class PlaybackService : MediaLibraryService() {
                     fill.earlier.items.lastIndex).items
                 if (!controllerFillStillInstalled(fill)) return@launch
                 pendingControllerFill = null
-                insertRestoredControllerItems(0, earlier.map { it.value })
+                insertControllerItems(0, earlier.map { it.value })
                 persistPlaybackState(hasActivePlaybackIntent())
             } finally {
                 if (pendingControllerFill === fill) pendingControllerFill = null
@@ -1706,14 +1706,17 @@ class PlaybackService : MediaLibraryService() {
             val insertion = fill.upcomingInsertionIndex
             fill.installed = fill.installed.toMutableList().apply { addAll(insertion, ready) }
             fill.upcomingInsertionIndex += ready.size
-            insertRestoredControllerItems(insertion, ready)
+            insertControllerItems(insertion, ready)
         }
         persistPlaybackState(hasActivePlaybackIntent())
         return true
     }
 
-    private fun insertRestoredControllerItems(index: Int, items: List<MediaItem>) {
+    private fun insertControllerItems(index: Int, items: List<MediaItem>, firstPendingAppendAfterInsertion: Int = 0) {
         if (items.isEmpty()) return
+        for (pending in pendingControllerAppends.drop(firstPendingAppendAfterInsertion)) {
+            if (controllerAppendIndex(pending) == index) pending.previous = items.last()
+        }
         if (player.playbackState != Player.STATE_ENDED) {
             player.addMediaItems(index, items)
             return
@@ -2072,18 +2075,26 @@ class PlaybackService : MediaLibraryService() {
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> {
             val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
-            return resolveBrowseRequest(browseSelectionRevision.value, playRequestGeneration.current, lookup = { owns ->
-                lookupOnDefaultRoute(deadline, owns) {
-                    val budget = deadline - SystemClock.elapsedRealtime()
-                    controllerMediaResolver.resolve(mediaItems, owns, lookupBudgetMs = budget).items
-                }.orEmpty()
+            val selection = browseSelectionRevision.value
+            val playback = playRequestGeneration.current
+            val segment = ControllerQueueSegment(mediaItems)
+            return resolveBrowseRequest(selection, playback, lookup = { owns ->
+                lookupOnDefaultRoute(deadline, owns) { route ->
+                    val batch = lookupControllerQueue(segment, owns, deadline)
+                    ControllerAppendResolution(batch.items.map { it.value },
+                        !route.online && batch.items.isEmpty() && batch.blockedPreviews.isEmpty() &&
+                            mediaItems.any(::isUnconfiguredControllerTrack))
+                } ?: ControllerAppendResolution(emptyList(), false)
             }) { resolved ->
-                if (mediaItems.isNotEmpty() && resolved.isEmpty()) return@resolveBrowseRequest null
-                if (resolved.isNotEmpty() && playlistOwner == PlaylistOwner.CONTROLLER_SELECTION && player.currentMediaItem != null) {
-                    discardPreload()
-                    playlistOwner = PlaylistOwner.CONTROLLER_QUEUE
+                if (resolved.waitsForSource) {
+                    val addition = QueueSessionPlayer.DeferredAddition { index ->
+                        waitForControllerAppend(index, segment, selection, playback, deadline)
+                    }
+                    return@resolveBrowseRequest mutableListOf(addition.asMediaItem())
                 }
-                resolved.mapTo(ArrayList(resolved.size)) { it.value }
+                if (mediaItems.isNotEmpty() && resolved.items.isEmpty()) return@resolveBrowseRequest null
+                if (resolved.items.isNotEmpty()) extendControllerOwnership()
+                resolved.items.toMutableList()
             }
         }
 
@@ -2147,6 +2158,66 @@ class PlaybackService : MediaLibraryService() {
             ) {
                 reconcileControllerQueueFill()
                 persistPlaybackState(player.playWhenReady)
+            }
+        }
+    }
+
+    private data class ControllerAppendResolution(val items: List<MediaItem>, val waitsForSource: Boolean)
+
+    private fun isUnconfiguredControllerTrack(item: MediaItem): Boolean =
+        item.localConfiguration == null && SourceIds.parseMediaId(item.mediaId) != null
+
+    private fun extendControllerOwnership() {
+        if (playlistOwner == PlaylistOwner.CONTROLLER_SELECTION && player.currentMediaItem != null) {
+            discardPreload()
+            playlistOwner = PlaylistOwner.CONTROLLER_QUEUE
+        }
+    }
+
+    private fun controllerAppendIndex(append: PendingControllerAppend): Int? {
+        fun indexOf(anchor: MediaItem): Int? = (0 until player.mediaItemCount).firstOrNull { index ->
+            val item = player.getMediaItemAt(index)
+            item === anchor || anchor.browseDetails != null && item.browseDetails === anchor.browseDetails
+        }
+        return append.previous?.let(::indexOf)?.plus(1) ?: append.next?.let(::indexOf)
+            ?: 0.takeIf { append.previous == null && append.next == null }
+    }
+
+    private fun waitForControllerAppend(
+        index: Int, segment: ControllerQueueSegment, selection: Long, playback: Int, deadline: Long,
+    ) {
+        if (!ownsBrowseRequest(selection, playback)) return
+        extendControllerOwnership()
+        val insertion = index.coerceAtMost(player.mediaItemCount)
+        val append = PendingControllerAppend(
+            (insertion - 1).takeIf { it >= 0 }?.let(player::getMediaItemAt),
+            insertion.takeIf { it < player.mediaItemCount }?.let(player::getMediaItemAt),
+        )
+        pendingControllerAppends += append
+        // Release the controller's command queue while the service waits for these links.
+        scope.launch {
+            fun owns() = ownsBrowseRequest(selection, playback)
+            try {
+                val resolved = resolveForBrowseRequest(selection, playback) {
+                    lookupDeferredControllerItems(segment, ::owns, deadline, waitForMissingSource = true)
+                } ?: return@launch
+                if (!owns() || resolved.items.isEmpty()) return@launch
+                val position = controllerAppendIndex(append) ?: return@launch
+                val order = pendingControllerAppends.indexOf(append)
+                pendingControllerAppends.removeAt(order)
+                val ready = resolved.items.map { it.value }
+                pendingControllerFill?.takeIf(::controllerFillStillInstalled)?.let { fill ->
+                    fill.installed = fill.installed.toMutableList().apply { addAll(position, ready) }
+                    if (position < fill.upcomingInsertionIndex) fill.upcomingInsertionIndex += ready.size
+                }
+                insertControllerItems(position, ready, firstPendingAppendAfterInsertion = order)
+                persistPlaybackState(hasActivePlaybackIntent())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w("PlaybackService", "Unable to apply the deferred controller append", failure)
+            } finally {
+                pendingControllerAppends.remove(append)
             }
         }
     }
@@ -4108,6 +4179,9 @@ class PlaybackService : MediaLibraryService() {
 
     private fun hasPendingPlayback(): Boolean {
         if (waitingForControllerSuccessor() || activeOfflineBrowseSelection()?.playWhenReady == true) return true
+        if (controllerOwnsQueue && player.playWhenReady && player.playbackState == Player.STATE_ENDED &&
+            pendingControllerAppends.any { (controllerAppendIndex(it) ?: -1) > player.currentMediaItemIndex }
+        ) return true
         val selection = pendingSelection
         if (selection != null && playRequestGeneration.isCurrent(selection.revision) &&
             (selection.roomGeneration == null ||

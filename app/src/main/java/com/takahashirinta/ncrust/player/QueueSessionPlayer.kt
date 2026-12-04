@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 yaxiaiyuting. Arris fork modification, GPL-3.0. */
 package com.takahashirinta.ncrust.player
 
+import android.net.Uri
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
@@ -29,6 +30,25 @@ internal class QueueSessionPlayer(
     companion object {
         private val deferredItem = MediaItem.Builder().build()
         val deferredSelection = listOf(deferredItem)
+    }
+
+    class DeferredAddition(val addAt: (Int) -> Unit) {
+        fun asMediaItem(): MediaItem = MediaItem.Builder().setUri(Uri.EMPTY).setTag(this).build()
+    }
+
+    private val List<MediaItem>.deferredAddition: DeferredAddition?
+        get() = singleOrNull()?.localConfiguration?.tag as? DeferredAddition
+
+    override fun handleAddMediaItems(index: Int, mediaItems: List<MediaItem>): ListenableFuture<*> {
+        val addition = mediaItems.deferredAddition ?: return super.handleAddMediaItems(index, mediaItems)
+        addition.addAt(index)
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleReplaceMediaItems(fromIndex: Int, toIndex: Int, mediaItems: List<MediaItem>): ListenableFuture<*> {
+        // Media3 also resolves replacements through onAddMediaItems. An unresolved replacement leaves its range in place.
+        if (mediaItems.deferredAddition != null) return Futures.immediateVoidFuture()
+        return super.handleReplaceMediaItems(fromIndex, toIndex, mediaItems)
     }
 
     override fun handleSetMediaItems(

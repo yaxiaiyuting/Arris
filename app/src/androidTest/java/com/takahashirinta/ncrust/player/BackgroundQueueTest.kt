@@ -1357,6 +1357,102 @@ class BackgroundQueueTest {
 
     private enum class OfflineSuccessorFollowup { NETWORK, ENDED_NETWORK, ENDED_CACHE }
 
+    @Test
+    fun anOfflineControllerAppendJoinsTheQueueWhenTheNetworkReturns() =
+        verifyOfflineControllerAppend(OfflineAppendFollowup.NETWORK)
+
+    @Test
+    fun anOfflineControllerAppendJoinsTheQueueWhenItsAudioIsCached() =
+        verifyOfflineControllerAppend(OfflineAppendFollowup.CACHE)
+
+    @Test
+    fun theAppendingControllerCanPauseWhileTheSourceIsUnavailable() =
+        verifyOfflineControllerAppend(OfflineAppendFollowup.PAUSE)
+
+    @Test
+    fun anOfflineIndexedControllerInsertionKeepsItsRequestedPosition() =
+        verifyOfflineControllerAppend(OfflineAppendFollowup.INDEXED)
+
+    @Test
+    fun anOfflineControllerAppendAfterASingleTrackEndsContinuesPlayback() =
+        verifyOfflineControllerAppend(OfflineAppendFollowup.ENDED)
+
+    private enum class OfflineAppendFollowup { NETWORK, CACHE, PAUSE, INDEXED, ENDED }
+
+    private fun verifyOfflineControllerAppend(followup: OfflineAppendFollowup) {
+        val (warmup, current, successor) = prepareTracks(gapless = false)
+        val appended = 962_320L + followup.ordinal
+        assertTrue(OfflineAudioCache.removeSong(app, appended))
+        val requests = LinkedBlockingQueue<Long>()
+        val originalIds = if (followup == OfflineAppendFollowup.ENDED) listOf(current.id) else listOf(current.id, successor.id)
+        val ids = originalIds + appended
+        val items = ids.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        launchQueue(listOf(warmup)).use {
+            awaitPlaying(warmup.id)
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                requests.add(song.id)
+                                return SongUrlResult("asset:///playback-regression-silence.wav?offline-append", level)
+                            }
+                        })
+                        controller.setMediaItems(items.dropLast(1))
+                        controller.prepare()
+                        controller.play()
+                    }
+                    awaitPlaying(current.id)
+                    await("The cached originals are ready") { service.player.mediaItemCount == originalIds.size }
+                    main {
+                        if (followup == OfflineAppendFollowup.INDEXED) controller.addMediaItem(1, items.last())
+                        else controller.addMediaItem(items.last())
+                    }
+                    assertEquals("An offline append must not call the source", null, requests.poll(1, TimeUnit.SECONDS))
+                    main { assertEquals(originalIds.size, service.player.mediaItemCount) }
+                    if (followup == OfflineAppendFollowup.PAUSE) {
+                        main { controller.pause() }
+                        await("The same controller can pause promptly", 4_000L) { !service.player.playWhenReady }
+                        setFixtureWifi(true)
+                        assertEquals("Pause cancels the pending append", null, requests.poll(2, TimeUnit.SECONDS))
+                        main { assertEquals(originalIds.size, service.player.mediaItemCount) }
+                        return@withController
+                    }
+                    if (followup == OfflineAppendFollowup.ENDED) {
+                        finishCurrentTrack()
+                        await("The current item ends while the append waits") { service.player.playbackState == Player.STATE_ENDED }
+                        main { service.onTaskRemoved(null) }
+                    }
+                    if (followup == OfflineAppendFollowup.NETWORK) {
+                        setFixtureWifi(true)
+                        assertTrue("The restored default route requests the appended track", requests.poll(5, TimeUnit.SECONDS) == appended)
+                    } else cacheWholeFixtureThroughDataSource(appended, initiallyUsable = true)
+                    val expected = if (followup == OfflineAppendFollowup.INDEXED) listOf(current.id, appended, successor.id) else ids
+                    await("The edit keeps its requested position") {
+                        List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == expected.map { "song:$it" }
+                    }
+                    if (followup != OfflineAppendFollowup.ENDED) {
+                        main {
+                            assertEquals(current.id, service.playingTrackKey()?.id)
+                            controller.seekTo(expected.indexOf(appended), 0L)
+                        }
+                    }
+                    awaitPlaying(appended)
+                    assertTrue(requests.isEmpty())
+                }
+            } finally {
+                setFixtureWifi(false)
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+                OfflineAudioCache.removeSong(app, appended)
+            }
+        }
+    }
+
     private fun verifyOfflineControllerSuccessor(followup: OfflineSuccessorFollowup) {
         val (warmup, current) = prepareTracks(gapless = false)
         val successor = 962_266L + followup.ordinal
