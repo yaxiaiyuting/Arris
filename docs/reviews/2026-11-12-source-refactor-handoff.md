@@ -1,5 +1,23 @@
 # Arris 主线源码查验与交接
 
+## 12 月 4 日断流续播与选曲交接
+
+无声模拟器从蜂窝切到 Wi-Fi 后，环回 HTTP 测试服务器主动切断正在读取的 WAV 音频，播放器收到连接中断和后续 503。修复后自动恢复沿用中断时的位置、文件版本、车机队列和原到期时间。替代链接尚未返回时再次重建服务也能续播。手动暂停保留断点，播放键才会接续。Android 14 和 16 均通过定向验证。[Android 14](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/repeat-restart-settled-api34.log) [Android 16](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/repeat-restart-final-api36.log)
+
+首个音频字节到来前失去默认网络也进入等待。离线期间保留队列和断点，完整缓存或默认网络就绪后恢复。Android 14 和 16 用延迟 HTTP 响应复现当时没有缓存，验证离线期间没有重新取链，恢复 Wi-Fi 后仍播放原曲及原下一首。[Android 14](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/first-byte-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/first-byte-green-api36.log)
+
+重建服务把取链交给手机队列后，查找和重试继续使用原到期时间。Android 14 验证第二次重建可从已保存的位置恢复，到期会取消挂起的查找。新车机选曲开始取链时即撤销上述旧意图，也取消已在查找替代链的车机断流恢复。独立媒体服务的暂停和停止会取消另一控制器尚未完成的选曲。[手机队列](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/phone-recovery-verified-api34.log) [选曲交接](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/takeover-green-api34.log) [独立媒体服务](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/headless-interrupt-green-api34.log)
+
+即使 Media3 仍处于 HTTP 缓冲，尚未给出失败回调，恢复循环也会等默认网络重新可用。无声 Android 14 的 5 项定向验证覆盖挂起响应、首字节前断网和原有后台恢复。另用真实 TCP 重置确认没有 HTTP 状态码时仍能从断点恢复，并确认服务端明确返回 403 后会撤销自动续播资格。[缓冲回归](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/offline-buffering-final-api34.log) [TCP 重置与 HTTP 状态](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/audio-failure-types-api34.log)
+
+当前实现的离线 JVM 共 3800 项，零失败，跳过 6 项。Debug Lint 零错误，Release Kotlin 编译、Release Lint 与 R8 通过。[JVM 和构建](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/latest-jvm-lint-compile.log) [Release Lint 和 R8](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/latest-release-lint-r8.log)
+
+Android 16 在 `e12de3e` 通过后台队列 163 项、缓存清理 3 项、独立媒体服务双向换网 1 项和前台播放归属 2 项。实时通知通过 1 项，另 1 项因系统未开放晋升通知跳过。实体车机和真实移动弱网待验证。[后台队列](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/broad-background-api36.log) [实时通知](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/broad-realtime-api36.log)
+
+同一份最新安装包 `ccdae2e` 在 Android 16 通过 10 项定向后台回归和 3 项独立媒体服务验证。Android 14 与 Android 16 的最新全量后台队列各登记 171 项，另有 Android 14 在 `89f55a5` 上的 168 项供对照。用日志末尾的 Instrumentation 结束记录确认全量结果。[Android 16 定向后台](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-focus-api36.log) [Android 16 独立服务](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-transport-focus-api36.log) [最新 Android 14 全量](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-background-api34.log) [最新 Android 16 全量](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-background-api36.log) [Android 14 对照](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/final-background-api34.log)
+
+下一轮先回收最新全量回归，再核对车机仅凭媒体 ID 在离线且无可播缓存时的首次选曲。`ControllerMediaResolver` 的该分支会直接调用音源。现有模拟器用例中部分音源返回本地测试音频，仍需验证真实离线入口和恢复默认网络后的行为。
+
 ## 12 月 3 日晚间换网验证与交接
 
 离线 JVM 共 3800 项，零失败，跳过 6 项。Debug Lint 零错误，Release Kotlin 编译、Release Lint 与 R8 通过。[JVM 和构建日志](/home/duanjb666/.cache/arris-handover-u06yd9st/final-jvm-lint-release-compile.log) [Release Lint 和 R8](/home/duanjb666/.cache/arris-handover-u06yd9st/final-release-lint-r8.log)
