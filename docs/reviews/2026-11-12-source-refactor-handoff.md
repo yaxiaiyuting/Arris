@@ -32,6 +32,8 @@
 
 下一轮从 `0991166` 的当前曲换源接续。Android 14 用无声测试文件复现了只剩当前曲时，替换同一首曲目的播放地址后，正等待缓存的离线追加无法入队。测试已确认新地址开始播放，随后写入追加曲目的缓存仍未恢复队列。检查同一队列条目的身份在地址替换前后的连续性，并覆盖原下一首也在等待的情况。实体车机及真实蜂窝弱网仍待验收。[复现日志](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/link-replacement-red-api34.log) [可应用的复现补丁](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/link-replacement-repro.patch)
 
+同一安装包第二次运行再次出现丢失追加，四项离线对照全部通过。追加位置依赖 `BrowseMediaDetails` 的对象身份，当前曲换源会创建新的对象，并取消、重建原列表的补齐任务。后续验收需覆盖仅有当前曲，以及原下一首与追加曲目同时等待的两种时间线。[Android 14 对照](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/link-replacement-red-controls-api34.log) [追加定位](/home/duanjb666/deepseek/arris/repos/Arris-refactor/app/src/main/java/com/takahashirinta/ncrust/player/PlaybackService.kt:2278) [更新当前曲的播放地址](/home/duanjb666/deepseek/arris/repos/Arris-refactor/app/src/main/java/com/takahashirinta/ncrust/player/PlaybackService.kt:2999)
+
 ## 12 月 4 日上午车机离线点播
 
 `0ad6180` 的全量回归已结束。Android 14 和 16 各通过后台队列 189 项、缓存清理 3 项、独立媒体服务 3 项和播放归属 2 项。Android 16 的实时通知通过 1 项，系统限制导致 1 项跳过。离线 JVM 共 3800 项，零失败，跳过 6 项。Debug Lint、Release Kotlin 编译、Release Lint 和 R8 均通过。[Android 14 后台队列](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-background-api34.log) [Android 16 后台队列](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-background-api36.log) [JVM、Lint 与编译](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-jvm-lint-compile.log) [Release Lint 与 R8](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-release-lint-r8.log)
