@@ -14,7 +14,9 @@
 
 Android 16 在 `e12de3e` 通过后台队列 163 项、缓存清理 3 项、独立媒体服务双向换网 1 项和前台播放归属 2 项。实时通知通过 1 项，另 1 项因系统未开放晋升通知跳过。实体车机和真实移动弱网待验证。[后台队列](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/broad-background-api36.log) [实时通知](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/broad-realtime-api36.log)
 
-同一份最新安装包 `ccdae2e` 在 Android 16 通过 10 项定向后台回归和 3 项独立媒体服务验证。Android 14 与 Android 16 的最新全量后台队列各登记 171 项，另有 Android 14 在 `89f55a5` 上的 168 项供对照。用日志末尾的 Instrumentation 结束记录确认全量结果。[Android 16 定向后台](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-focus-api36.log) [Android 16 独立服务](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-transport-focus-api36.log) [最新 Android 14 全量](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-background-api34.log) [最新 Android 16 全量](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-background-api36.log) [Android 14 对照](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/final-background-api34.log)
+Android 14 在 `89f55a5` 通过后台队列 168 项、缓存清理 3 项、独立媒体服务 3 项和前台播放归属 2 项，各组零失败。[后台队列](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/final-background-api34.log) [独立媒体服务](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/final-transport-api34.log)
+
+同一份最新安装包 `ccdae2e` 在 Android 16 通过 10 项定向后台回归和 3 项独立媒体服务验证。Android 14 与 Android 16 的最新全量后台队列各登记 171 项。用日志末尾的 Instrumentation 结束记录确认全量结果。[Android 16 定向后台](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-focus-api36.log) [Android 16 独立服务](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-transport-focus-api36.log) [最新 Android 14 全量](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-background-api34.log) [最新 Android 16 全量](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/current-background-api36.log)
 
 下一轮先回收最新全量回归，再核对车机仅凭媒体 ID 在离线且无可播缓存时的首次选曲。`ControllerMediaResolver` 的该分支会直接调用音源。现有模拟器用例中部分音源返回本地测试音频，仍需验证真实离线入口和恢复默认网络后的行为。
 
