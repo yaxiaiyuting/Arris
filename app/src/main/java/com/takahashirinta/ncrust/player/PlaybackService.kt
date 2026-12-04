@@ -1414,13 +1414,22 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private suspend fun <T : Any> lookupOnDefaultRoute(
-        deadline: Long, ownsRequest: () -> Boolean, lookup: suspend () -> T,
+        deadline: Long, ownsRequest: () -> Boolean,
+        waitsForSource: ((T) -> Boolean)? = null, lookup: suspend (PlaybackNetworkRoute) -> T,
     ): T? {
         val routes = DefaultNetworkObserver(this)
         while (ownsRequest() && SystemClock.elapsedRealtime() < deadline) {
             val route = routes.snapshot()
-            val resolved = resolveBeforeRouteChange(routes, route, lookup)
-            if (resolved != null && route.isSameDefaultRoute(routes.snapshot())) return resolved
+            val cache = if (waitsForSource != null && !route.online) restartCacheCheck() else null
+            val resolved = resolveBeforeRouteChange(routes, route) { lookup(route) }
+            if (resolved == null || !route.isSameDefaultRoute(routes.snapshot())) continue
+            if (cache == null || waitsForSource?.invoke(resolved) != true) return resolved
+            val available = withTimeoutOrNull(deadline - SystemClock.elapsedRealtime()) {
+                combine(routes.changes(), OfflineAudioCache.playbackChanges, trialPlaybackAllowed) { next, revision, allowTrial ->
+                    next.online || revision != cache.cacheRevision || allowTrial != cache.allowTrial
+                }.first { it }
+            }
+            if (available != true) break
         }
         return null
     }
@@ -2074,8 +2083,8 @@ class PlaybackService : MediaLibraryService() {
             }
             val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
             return resolveBrowseRequest(selection, playRequestGeneration.current, lookup = { owns ->
-                lookupOnDefaultRoute(deadline, owns) {
-                    resolveBrowseSelection(mediaItems, startIndex, startPositionMs, deadline, owns)
+                lookupOnDefaultRoute(deadline, owns, ControllerBrowseSelection::waitsForSource) { route ->
+                    resolveBrowseSelection(mediaItems, startIndex, startPositionMs, deadline, owns, route.online)
                 } ?: ControllerBrowseSelection(emptyList(), startIndex, startPositionMs)
             }) { resolved ->
                 if (mediaItems.isNotEmpty() && resolved.items.isEmpty()) return@resolveBrowseRequest null
@@ -2121,14 +2130,17 @@ class PlaybackService : MediaLibraryService() {
 
     private data class ControllerBrowseSelection(
         val items: List<MediaItem>, val index: Int, val positionMs: Long, val fill: ControllerQueueFill? = null,
+        val waitsForSource: Boolean = false,
     )
 
     private suspend fun resolveBrowseSelection(
         mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long, deadline: Long, ownsRequest: () -> Boolean,
+        online: Boolean,
     ): ControllerBrowseSelection {
         val requested = startIndex.coerceAtLeast(0)
         if (requested !in mediaItems.indices) return ControllerBrowseSelection(emptyList(), startIndex, startPositionMs)
-        if (mediaItems[requested].localConfiguration != null) {
+        val requestedItem = mediaItems[requested]
+        if (requestedItem.localConfiguration != null) {
             val budget = deadline - SystemClock.elapsedRealtime()
             val resolved = controllerMediaResolver.resolve(mediaItems, ownsRequest, preferredIndex = requested,
                 lookupBudgetMs = budget).items
@@ -2138,10 +2150,16 @@ class PlaybackService : MediaLibraryService() {
             return ControllerBrowseSelection(resolved.map { it.value }, if (startIndex == C.INDEX_UNSET) startIndex else index, position)
         }
 
-        val selected = lookupControllerQueue(
-            ControllerQueueSegment(listOf(mediaItems[requested])), ownsRequest, deadline, parallel = true,
+        val lookup = lookupControllerQueue(
+            ControllerQueueSegment(listOf(requestedItem)), ownsRequest, deadline, parallel = true,
             seek = if (startPositionMs > 0L) CachedSeek() else null,
-        ).items
+        )
+        val selected = lookup.items
+        if (!online && selected.isEmpty() && lookup.blockedPreviews.isEmpty() &&
+            SourceIds.parseMediaId(requestedItem.mediaId) != null
+        ) {
+            return ControllerBrowseSelection(emptyList(), startIndex, startPositionMs, waitsForSource = true)
+        }
         val following = ControllerQueueSegment(mediaItems.subList(requested + 1, mediaItems.size))
         val ready = selected.ifEmpty { lookupControllerQueue(following, ownsRequest, deadline, parallel = true).items }
             .map { it.value }

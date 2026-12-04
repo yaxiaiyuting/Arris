@@ -302,8 +302,7 @@ class BackgroundQueueTest {
         val secondStarted = CompletableDeferred<Unit>()
         val releaseSecond = CompletableDeferred<Unit>()
         val firstUrl = OfflineKeys.withKey("asset:///playback-regression-silence.wav", browseIds[0], "standard")
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             val service = onMain { requireNotNull(PlaybackService.instance) }
             try {
@@ -410,8 +409,7 @@ class BackgroundQueueTest {
         val urls = (1..2).map { version ->
             OfflineKeys.withKey("asset:///playback-regression-silence.wav?version=$version", songId, "standard")
         }
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
@@ -460,8 +458,7 @@ class BackgroundQueueTest {
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val previous = settings.getBoolean(TrialPlaybackSetting.KEY, TrialPlaybackSetting.DEFAULT)
         val uri = "asset:///playback-regression-silence.wav"
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             val controllerFuture = onMain {
                 val session = SessionToken(app, ComponentName(app, PlaybackService::class.java))
@@ -530,8 +527,7 @@ class BackgroundQueueTest {
         val requested = LinkedBlockingQueue<Long>()
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val previous = TrialPlaybackSetting.read(settings)
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
@@ -581,8 +577,7 @@ class BackgroundQueueTest {
         val requests = LinkedBlockingQueue<TrackKey>()
         try {
             requireNotNull(LocalPlaylistRepository.addTrack(app, playlist.key, song))
-            launchQueue(listOf(active)).use {
-                awaitPlaying(active.id)
+            withOnlineFixtureQueue(listOf(active)) {
                 val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.QQMUSIC)) }
                 val controllerFuture = onMain {
                     val session = SessionToken(app, ComponentName(app, PlaybackService::class.java))
@@ -637,8 +632,7 @@ class BackgroundQueueTest {
             .map { MediaItem.Builder().setMediaId("song:$it").build() }
         val uri = "asset:///playback-regression-silence.wav"
         val ended = LinkedBlockingQueue<Unit>()
-        launchQueue(local).use {
-            awaitPlaying(local[0].id)
+        withOnlineFixtureQueue(local) {
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             val originalEnded = onMain { PlaybackService.onPlaybackEnded }
             val service = onMain { requireNotNull(PlaybackService.instance) }
@@ -706,8 +700,7 @@ class BackgroundQueueTest {
         try {
             settings.edit().putBoolean(TrialPlaybackSetting.KEY, true).apply()
             requireNotNull(LocalPlaylistRepository.addTrack(app, playlist.key, other))
-            launchQueue(listOf(active)).use {
-                awaitPlaying(active.id)
+            withOnlineFixtureQueue(listOf(active)) {
                 val originals = onMain {
                     listOf(MusicSource.NETEASE, MusicSource.BILIBILI).map { requireNotNull(SourceRouter.provider(it)) }
                 }
@@ -764,8 +757,7 @@ class BackgroundQueueTest {
         val added = 961_082L
         val uri = "asset:///playback-regression-silence.wav"
         val carTitle = "车机单曲夹具"
-        launchQueue(appTracks).use {
-            awaitPlaying(first)
+        withOnlineFixtureQueue(appTracks) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             val controllerFuture = onMain {
@@ -818,8 +810,7 @@ class BackgroundQueueTest {
         val trackIds = listOf(961_090L, 961_091L, 961_092L)
         val items = trackIds.map { MediaItem.Builder().setMediaId("song:$it").build() }
         val requests = LinkedBlockingQueue<Long>()
-        launchQueue(listOf(appTrack)).use {
-            awaitPlaying(appTrack.id)
+        withOnlineFixtureQueue(listOf(appTrack)) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             val controllerFuture = onMain {
@@ -956,8 +947,7 @@ class BackgroundQueueTest {
         val cancelled = CompletableDeferred<Unit>()
         val silence = "asset:///playback-regression-silence.wav"
         assertTrue(OfflineAudioCache.removeSong(app, selected))
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
@@ -1015,8 +1005,7 @@ class BackgroundQueueTest {
             "asset:///playback-regression-silence.wav?revision=$revision", id, "standard",
         )
         tracks.forEach { assertTrue(OfflineAudioCache.removeSong(app, it)) }
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
@@ -1079,8 +1068,7 @@ class BackgroundQueueTest {
         val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
         val waiting = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
@@ -1135,8 +1123,7 @@ class BackgroundQueueTest {
         val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
         val waiting = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
@@ -1217,8 +1204,7 @@ class BackgroundQueueTest {
         val release = CompletableDeferred<Unit>()
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val previousPreviews = TrialPlaybackSetting.read(settings)
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
@@ -1273,6 +1259,64 @@ class BackgroundQueueTest {
 
     @Test
     fun aControllerCanSelectAnOfflineTrackWithoutLookingUpItsProvider() = verifyControllerCachedSelection(online = false)
+
+    @Test
+    fun anUncachedControllerSelectionWaitsForTheDefaultNetworkWithoutSkippingItsTrack() =
+        verifyUncachedOfflineControllerSelection(cacheArrives = false)
+
+    @Test
+    fun anUncachedControllerSelectionStartsWhenItsAudioIsCachedWhileStillOffline() =
+        verifyUncachedOfflineControllerSelection(cacheArrives = true)
+
+    private fun verifyUncachedOfflineControllerSelection(cacheArrives: Boolean) {
+        val (active, successor) = prepareTracks(gapless = false)
+        val selected = if (cacheArrives) 962_261L else 962_260L
+        assertTrue(OfflineAudioCache.removeSong(app, selected))
+        val requests = LinkedBlockingQueue<Pair<Long, Boolean>>()
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                                val online = NetworkAvailability.isOnline(app)
+                                requests.add(song.id to online)
+                                return if (online && song.id == selected) {
+                                    SongUrlResult("asset:///playback-regression-silence.wav?offline-selection", level)
+                                } else null
+                            }
+                        })
+                        controller.setMediaItems(listOf(selected, successor.id).map {
+                            MediaItem.Builder().setMediaId("song:$it").build()
+                        }, 0, 7_000L)
+                        controller.prepare()
+                        controller.play()
+                    }
+                    assertEquals("An offline cache miss must never call the source", null, requests.poll(2, TimeUnit.SECONDS))
+                    main { assertEquals(active.id, PlaybackService.instance?.playingTrackKey()?.id) }
+                    if (cacheArrives) cacheWholeFixtureThroughDataSource(selected, initiallyUsable = true)
+                    else setFixtureWifi(true)
+                    awaitPlaying(selected)
+                    await("The controller preserves the original following track") {
+                        val player = PlaybackService.instance?.player
+                        player?.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == "song:${successor.id}"
+                    }
+                    main { assertTrue(requireNotNull(PlaybackService.instance).player.currentPosition >= 7_000L) }
+                    if (cacheArrives) assertTrue(requests.isEmpty())
+                    else assertEquals(selected to true, requests.poll(3, TimeUnit.SECONDS))
+                }
+            } finally {
+                if (!cacheArrives) setFixtureWifi(false)
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+                OfflineAudioCache.removeSong(app, selected)
+            }
+        }
+    }
 
     @Test
     fun aControllerSelectsTheCachedFullFileWhenThePreferredQualityIsAHiddenPreview() =
@@ -1420,8 +1464,7 @@ class BackgroundQueueTest {
         val asset = "asset:///playback-regression-silence.wav"
         val clip = OfflineContent(OfflineContent.TRIAL, 60, 75)
         val full = OfflineContent(OfflineContent.FULL)
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
@@ -1489,8 +1532,7 @@ class BackgroundQueueTest {
         fun blockedReports() = ReportGateStats.counter.snapshot().blockedBiliToNetease ?: 0L
         try {
             tracks.forEach { requireNotNull(LocalPlaylistRepository.addTrack(app, playlist.key, it)) }
-            launchQueue(listOf(active)).use {
-                awaitPlaying(active.id)
+            withOnlineFixtureQueue(listOf(active)) {
                 val service = onMain { requireNotNull(PlaybackService.instance) }
                 val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.BILIBILI)) }
                 val future = onMain {
@@ -1546,8 +1588,7 @@ class BackgroundQueueTest {
         val active = prepareTracks(gapless = false).first()
         val trackIds = (961_110L..961_113L).toList()
         val items = trackIds.map { MediaItem.Builder().setMediaId("song:$it").build() }
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             val controllerFuture = onMain {
@@ -1588,8 +1629,7 @@ class BackgroundQueueTest {
         val active = prepareTracks(gapless = false).first()
         val tracks = (961_130L..961_132L).toList()
         val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
@@ -1639,8 +1679,7 @@ class BackgroundQueueTest {
         val settings = app.getSharedPreferences("ncrust_settings", 0)
         val previous = settings.getBoolean("session_metadata_lyrics", true)
         settings.edit().putBoolean("session_metadata_lyrics", false).apply()
-        launchQueue(listOf(active)).use {
-            awaitPlaying(active.id)
+        withOnlineFixtureQueue(listOf(active)) {
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val controllerFuture = onMain {
@@ -1773,8 +1812,8 @@ class BackgroundQueueTest {
                     SongUrlResult("asset:///playback-regression-silence.wav?ordinary-handover", level)
                 },
                 firstTrack = 962_220L,
+                initialCellular = routes,
             ) { service, controller, tracks, requested ->
-                enableFixtureCellularDefault(routes)
                 main {
                     service.onStartCommand(PlaybackCommands.intent(app)
                         .putExtra("action", "pause_failed")
@@ -1911,6 +1950,7 @@ class BackgroundQueueTest {
             withFailedControllerPlaylist(
                 releaseSuccessor, resolveRecovery = { preview }, firstTrack = first,
                 afterControllerReleased = { original, tracks ->
+                    setFixtureWifi(false)
                     val saved = requireNotNull(PlaybackStateManager.serviceResumeState(app, manual = paused))
                     assertEquals(tracks[1], saved.songId)
                     val queue = requireNotNull(PlaybackStateManager.controllerQueueForResume(app,
@@ -2131,6 +2171,7 @@ class BackgroundQueueTest {
             SongUrlResult("asset:///playback-regression-silence.wav", level)
         },
         firstTrack: Long = 961_045L,
+        initialCellular: DefaultNetworkObserver? = null,
         afterControllerReleased: (PlaybackService, List<Long>) -> Unit = { _, _ -> },
         check: (PlaybackService, MediaController, List<Long>, LinkedBlockingQueue<Long>) -> Unit,
     ) {
@@ -2148,6 +2189,7 @@ class BackgroundQueueTest {
             val originalSource = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             val originalError = onMain { PlaybackService.onPlaybackError }
             try {
+                if (initialCellular != null) enableFixtureCellularDefault(initialCellular) else setFixtureWifi(true)
                 withController { controller ->
                     main {
                         SourceRouter.register(object : MusicSourceProvider by originalSource {
@@ -2176,6 +2218,8 @@ class BackgroundQueueTest {
                 }
                 afterControllerReleased(service, tracks)
             } finally {
+                if (initialCellular != null) setFixtureRadio("data", enabled = false)
+                setFixtureWifi(false)
                 main {
                     PlaybackService.onPlaybackError = originalError
                     SourceRouter.register(originalSource)
@@ -4475,9 +4519,8 @@ class BackgroundQueueTest {
         val controllerLookup = CompletableDeferred<Unit>()
         val releaseControllerLookup = CompletableDeferred<Unit>()
         val source = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
-        launchQueue(listOf(warmup)).use {
+        withOnlineFixtureQueue(listOf(warmup)) {
             try {
-                awaitPlaying(warmup.id)
                 val service = onMain { requireNotNull(PlaybackService.instance) }
                 val earlierAppRevision = onMain {
                     SourceRouter.register(object : MusicSourceProvider by source {
@@ -5766,6 +5809,18 @@ class BackgroundQueueTest {
                 queue.replaceAndPlay(tracks, enterFm = false, startIndex = startIndex)
             }
         }
+
+    private inline fun <T> withOnlineFixtureQueue(
+        tracks: List<SongItem>, test: (ActivityScenario<MainActivity>) -> T,
+    ): T = launchQueue(tracks).use { scenario ->
+        awaitPlaying(tracks.first().id)
+        try {
+            setFixtureWifi(true)
+            test(scenario)
+        } finally {
+            setFixtureWifi(false)
+        }
+    }
 
     private fun removeTask(scenario: ActivityScenario<MainActivity>) {
         scenario.onActivity { it.finishAndRemoveTask() }

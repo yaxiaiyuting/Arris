@@ -186,12 +186,8 @@ internal class ControllerMediaResolver(
             ?: songRefOf(source, songId)
         if (cached != null) return BrowseResolution(TrackKey.ofSong(ref), cached)
         val online = NetworkAvailability.isOnline(context)
-        if (reference == null && !online) {
-            recallLocalPlayback(songId, level, seek)?.let { return BrowseResolution(TrackKey.ofSong(ref), it) }
-        }
         if (source.playbackAccountRevision() != account) return null
-        val link = if (reference == null && !online) SourceRouter.resolveUrl(ref, level)
-            else resolveWithCacheFallback(ref, source, level, online, seek)
+        val link = resolveWithCacheFallback(ref, source, level, online, seek)
         if (link == null) return null
         return BrowseResolution(TrackKey.ofSong(ref), link)
     }
