@@ -3945,7 +3945,14 @@ class BackgroundQueueTest {
     }
 
     @Test
-    fun aLostRouteBeforeTheFirstAudioByteWaitsForTheNetwork() {
+    fun aLostRouteBeforeTheFirstAudioByteWaitsForTheNetwork() =
+        verifyFirstAudioByteAfterRouteLoss(reportsHttpError = true)
+
+    @Test
+    fun offlineHttpBufferingWaitsForTheNetworkBeforeMedia3ReportsAnError() =
+        verifyFirstAudioByteAfterRouteLoss(reportsHttpError = false)
+
+    private fun verifyFirstAudioByteAfterRouteLoss(reportsHttpError: Boolean) {
         val successor = prepareTracks(gapless = false).first()
         val selected = successor.copy(id = 962_232L, name = "首段音频断网夹具")
         val track = TrackKey.ofSong(selected)
@@ -3958,7 +3965,7 @@ class BackgroundQueueTest {
         assertTrue(OfflineAudioCache.removeSong(app, selected.id))
         withFailingAudioServer(firstResponse = { socket ->
             requested.countDown()
-            check(respond.await(15, TimeUnit.SECONDS))
+            check(respond.await(35, TimeUnit.SECONDS))
             sendAudioUnavailable(socket)
         }) { port ->
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
@@ -4007,17 +4014,23 @@ class BackgroundQueueTest {
                         }
                         setFixtureRadio("data", enabled = false)
                         await("The emulator has no default route") { !routes.snapshot().online }
-                        respond.countDown()
-                        assertEquals(503, failures.poll(12, TimeUnit.SECONDS)?.httpResponseCode)
-                        val key = requireNotNull(initialKey.poll())
-                        assertTrue(OfflineAudioCache.get(app).getCachedSpans(key).isEmpty())
-                        main {
-                            assertTrue("A source failure without cached bytes must wait for the network",
-                                service.waitingForUncachedAudio)
-                            assertEquals(selected.id, PlaybackStateManager.serviceResumeState(app)?.songId)
+                        if (reportsHttpError) {
+                            respond.countDown()
+                            assertEquals(503, failures.poll(12, TimeUnit.SECONDS)?.httpResponseCode)
+                            val key = requireNotNull(initialKey.poll())
+                            assertTrue(OfflineAudioCache.get(app).getCachedSpans(key).isEmpty())
+                            main {
+                                assertTrue("A source failure without cached bytes must wait for the network",
+                                    service.waitingForUncachedAudio)
+                                assertEquals(selected.id, PlaybackStateManager.serviceResumeState(app)?.songId)
+                            }
                         }
                         assertEquals("Offline playback must not reissue the remote lookup", null,
-                            recoveryRoutes.poll(17, TimeUnit.SECONDS))
+                            recoveryRoutes.poll(19, TimeUnit.SECONDS))
+                        if (!reportsHttpError) {
+                            main { assertTrue(service.isActivelyBuffering()) }
+                            assertTrue("The player is still waiting for audio bytes", failures.isEmpty())
+                        }
                         setFixtureWifi(true)
                         assertEquals(true, recoveryRoutes.poll(8, TimeUnit.SECONDS))
                         awaitPlaying(selected.id)

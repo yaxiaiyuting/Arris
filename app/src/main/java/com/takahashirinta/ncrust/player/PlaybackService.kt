@@ -2349,8 +2349,10 @@ class PlaybackService : MediaLibraryService() {
         return ControllerPlaylist(track, items, player.currentMediaItemIndex, pendingControllerFill?.takeIf { it.matches(items) })
     }
 
+    private fun Uri.isHttpSource(): Boolean = scheme == "http" || scheme == "https"
+
     private fun sourceRecovery(failure: PlaybackFailure, uri: Uri?): SourceRecovery? {
-        if (uri == null || (uri.scheme != "https" && uri.scheme != "http")) return null
+        if (uri == null || !uri.isHttpSource()) return null
         val retryable = failure.httpResponseCode?.let { it in 500..599 || it == 408 || it == 429 }
             ?: (failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                 failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
@@ -2468,7 +2470,10 @@ class PlaybackService : MediaLibraryService() {
         val account = track.source.playbackAccountRevision()
         val routes = if (cachedFailure == null) DefaultNetworkObserver(this) else null
         val requestRoute = routes?.snapshot()?.takeIf { it.online }
-        if (cachedFailure == null && failedPlayback?.sourceRecovery != null && requestRoute == null) return
+        val bufferingHttp = player.playbackState == Player.STATE_BUFFERING &&
+            player.currentMediaItem?.localConfiguration?.uri?.isHttpSource() == true
+        val needsRoute = bufferingHttp || failedPlayback?.sourceRecovery != null
+        if (cachedFailure == null && requestRoute == null && needsRoute) return
         val previousContent = if (player.currentMediaItem != null) currentOfflineContent() else failedPlayback?.content
         val attempt = if (cachedFailure == null) playbackRecovery.beginAttempt(nowMs) else null
         if (attempt != null) Log.w(
