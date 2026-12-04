@@ -2275,7 +2275,10 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun controllerAppendAnchor(item: MediaItem): Any = item.browseDetails ?: item
+    private fun controllerAppendAnchor(item: MediaItem): Any {
+        val details = item.browseDetails ?: return item
+        return details.appendAnchor ?: details
+    }
 
     private fun controllerTimeline(): List<MediaItem> = List(player.mediaItemCount, player::getMediaItemAt)
 
@@ -2326,7 +2329,7 @@ class PlaybackService : MediaLibraryService() {
         extendControllerOwnership()
         val insertion = index.coerceAtMost(player.mediaItemCount)
         // An appended track must wait behind an earlier offline successor at the same gap.
-        val previousFill = pendingControllerFill?.takeIf { it.upcoming != null && insertion >= it.upcomingInsertionIndex }?.job
+        val previousFill = controllerFillBefore(insertion)
         val immediate = if (previousFill == null) ready else emptyList()
         val deferred = if (previousFill == null) remaining else (remaining + ready).sortedBy { it.index }
         installControllerAppends(insertion, immediate.map { it.value }, pendingControllerAppends.size)
@@ -2348,7 +2351,7 @@ class PlaybackService : MediaLibraryService() {
             try {
                 resolveForBrowseRequest(selection, playback) {
                     if (previousFill != null) {
-                        previousFill.join()
+                        awaitEarlierControllerFill(previousFill, appends.first(), deadline)
                         val previews = TrialPlaybackSetting.read(settings)
                         val needsCache = edit.resolvedOffline || !NetworkAvailability.isOnline(this@PlaybackService)
                         val available = appends.mapIndexedNotNull { index, append ->
@@ -2383,6 +2386,23 @@ class PlaybackService : MediaLibraryService() {
                 if (removed && readyByIndex.isNotEmpty() && instance === this@PlaybackService && owns()) {
                     persistPlaybackState(hasActivePlaybackIntent())
                 }
+            }
+        }
+    }
+
+    private fun controllerFillBefore(index: Int): Job? =
+        pendingControllerFill?.takeIf { it.upcoming != null && index >= it.upcomingInsertionIndex }?.job
+
+    private suspend fun awaitEarlierControllerFill(firstFill: Job, append: PendingControllerAppend, deadline: Long) {
+        withTimeoutOrNull(deadline - SystemClock.elapsedRealtime()) {
+            var fill = firstFill
+            while (true) {
+                fill.join()
+                // Replacing the current link can rebuild the earlier queue fill at the same position.
+                val index = controllerAppendIndex(append, controllerAppendSlots()) ?: break
+                val nextFill = controllerFillBefore(index) ?: break
+                if (nextFill === fill) break
+                fill = nextFill
             }
         }
     }
@@ -3002,6 +3022,7 @@ class PlaybackService : MediaLibraryService() {
         val details = BrowseMediaDetails(
             track, content?.takeIf { it.known }, track.source.playbackAccountRevision(),
             selected.browseDetails?.catalogMetadata ?: selected.mediaMetadata,
+            appendAnchor = controllerAppendAnchor(selected),
         )
         val replacement = selected.buildUpon()
             .setUri(url)
@@ -3009,16 +3030,16 @@ class PlaybackService : MediaLibraryService() {
             .build()
         val restored = reusableControllerItems(playlist, replacement)
         val index = restored.indexOfFirst { it.index == playlist.index }
-        installReusedControllerItems(playlist, restored, index, positionMs, SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS)
+        installReusedControllerItems(playlist, restored, index, positionMs)
     }
 
     private fun installReusedControllerItems(
-        playlist: ControllerPlaylist, restored: List<IndexedValue<MediaItem>>, index: Int, positionMs: Long, deadline: Long,
+        playlist: ControllerPlaylist, restored: List<IndexedValue<MediaItem>>, index: Int, positionMs: Long,
     ) {
         val items = restored.map { it.value }
         cancelControllerFill()
         pendingControllerFill = playlist.pendingFill?.let { fill ->
-            buildControllerFill(fill.earlier, fill.upcoming, items, deadline,
+            buildControllerFill(fill.earlier, fill.upcoming, items, fill.deadline,
                 upcomingInsertionIndex = restored.count { it.index < fill.upcomingInsertionIndex },
                 waitsAfterOutage = fill.waitsAfterOutage)
         }
@@ -3061,7 +3082,7 @@ class PlaybackService : MediaLibraryService() {
             player.clearMediaItems()
             return
         }
-        installReusedControllerItems(playlist, items, next, 0L, fill?.deadline ?: 0L)
+        installReusedControllerItems(playlist, items, next, 0L)
         player.playWhenReady = true
         player.prepare()
     }

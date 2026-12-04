@@ -1445,7 +1445,11 @@ class BackgroundQueueTest {
     fun anAppendStillWaitsForTheOriginalSuccessorAfterTheNetworkReturns() =
         verifyAppendBehindWaitingSuccessor(WaitingSuccessorFollowup.NETWORK)
 
-    private enum class WaitingSuccessorFollowup { CACHE, DEADLINE, RESTART, EVICTION, NETWORK }
+    @Test
+    fun anAppendStaysBehindTheOriginalSuccessorWhenTheCurrentSourceChanges() =
+        verifyAppendBehindWaitingSuccessor(WaitingSuccessorFollowup.REPLACE_LINK)
+
+    private enum class WaitingSuccessorFollowup { CACHE, DEADLINE, RESTART, EVICTION, NETWORK, REPLACE_LINK }
 
     private fun verifyAppendBehindWaitingSuccessor(followup: WaitingSuccessorFollowup) {
         val (warmup, current, appended) = prepareTracks(gapless = false)
@@ -1498,6 +1502,7 @@ class BackgroundQueueTest {
                         return@withController
                     }
                     if (followup == WaitingSuccessorFollowup.EVICTION) assertTrue(OfflineAudioCache.removeSong(app, appended.id))
+                    if (followup == WaitingSuccessorFollowup.REPLACE_LINK) replaceCurrentControllerLink(service, current.id)
                     finishCurrentTrack()
                     await("The queue waits on its original successor after the current track ends", 5_000L) {
                         service.player.playbackState == Player.STATE_ENDED && service.playingTrackKey()?.id == current.id
@@ -1634,14 +1639,21 @@ class BackgroundQueueTest {
     fun clearingTheControllerQueueCancelsAnOfflineAppendBeforeTheNetworkReturns() =
         verifyOfflineControllerAppend(OfflineAppendFollowup.CLEAR_QUEUE)
 
-    private enum class OfflineAppendFollowup { NETWORK, CACHE, PAUSE, INDEXED, ENDED, REMOVE_TAIL, CLEAR_QUEUE }
+    @Test
+    fun anOfflineControllerAppendSurvivesAReplacementSourceForTheCurrentTrack() =
+        verifyOfflineControllerAppend(OfflineAppendFollowup.REPLACE_LINK)
+
+    private enum class OfflineAppendFollowup { NETWORK, CACHE, PAUSE, INDEXED, ENDED, REMOVE_TAIL, CLEAR_QUEUE, REPLACE_LINK }
 
     private fun verifyOfflineControllerAppend(followup: OfflineAppendFollowup) {
         val (warmup, current, successor) = prepareTracks(gapless = false)
         val appended = 962_320L + followup.ordinal
         assertTrue(OfflineAudioCache.removeSong(app, appended))
         val requests = LinkedBlockingQueue<Long>()
-        val originalIds = if (followup == OfflineAppendFollowup.ENDED) listOf(current.id) else listOf(current.id, successor.id)
+        val originalIds = when (followup) {
+            OfflineAppendFollowup.ENDED, OfflineAppendFollowup.REPLACE_LINK -> listOf(current.id)
+            else -> listOf(current.id, successor.id)
+        }
         val ids = originalIds + appended
         val items = ids.map { MediaItem.Builder().setMediaId("song:$it").build() }
         launchQueue(listOf(warmup)).use {
@@ -1696,6 +1708,9 @@ class BackgroundQueueTest {
                         await("The current item ends while the append waits") { service.player.playbackState == Player.STATE_ENDED }
                         main { service.onTaskRemoved(null) }
                     }
+                    if (followup == OfflineAppendFollowup.REPLACE_LINK) {
+                        replaceCurrentControllerLink(service, current.id)
+                    }
                     if (followup == OfflineAppendFollowup.NETWORK) {
                         setFixtureWifi(true)
                         assertTrue("The restored default route requests the appended track", requests.poll(5, TimeUnit.SECONDS) == appended)
@@ -1747,6 +1762,18 @@ class BackgroundQueueTest {
     @Test
     fun anOfflineReplacementDoesNotTurnItsMissingItemIntoAnAppend() =
         verifyOfflineAppendOrder(OfflineAppendOrder.REPLACE_WITH_CACHE)
+
+    private fun replaceCurrentControllerLink(service: PlaybackService, songId: Long) {
+        val replacement = "asset:///playback-regression-silence.wav?replace-waiting-append"
+        main {
+            assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app)
+                .putExtra("songId", songId).putExtra("url", replacement)))
+        }
+        await("The retained controller track plays its new source") {
+            service.player.currentMediaItem?.localConfiguration?.uri?.toString() == replacement &&
+                service.playingTrackKey()?.id == songId && service.player.isPlaying
+        }
+    }
 
     private enum class OfflineAppendOrder {
         INDEXED_WITH_CACHE, BATCH_LATER_READY, SEPARATE_EARLIER_READY, SEPARATE_LATER_READY, REPLACE_WITH_CACHE,

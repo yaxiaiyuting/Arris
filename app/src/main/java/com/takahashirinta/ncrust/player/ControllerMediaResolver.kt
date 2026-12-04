@@ -41,6 +41,7 @@ internal data class BrowseMediaDetails(
     val content: OfflineContent?,
     val account: Long,
     val catalogMetadata: MediaMetadata,
+    val appendAnchor: Any? = null,
 )
 
 internal val MediaItem.browseDetails: BrowseMediaDetails?
