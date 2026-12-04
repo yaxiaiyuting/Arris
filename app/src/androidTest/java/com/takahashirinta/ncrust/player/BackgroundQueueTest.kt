@@ -1372,7 +1372,7 @@ class BackgroundQueueTest {
     @Test
     fun legacyPlayFromMediaIdStartsTheWaitingSelectionWhenItReceivesAudio() {
         val active = prepareTracks(gapless = false).first()
-        val selected = 962_288L
+        val selected = 962_297L
         assertTrue(OfflineAudioCache.removeSong(app, selected))
         launchQueue(listOf(active)).use {
             awaitPlaying(active.id)
@@ -1413,17 +1413,33 @@ class BackgroundQueueTest {
     fun aWaitingOfflineControllerSelectionRevokesTheOlderTracksAutomaticRestart() =
         verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.OLD_RESTART)
 
+    @Test
+    fun aWaitingOfflineControllerSelectionSurvivesTheEndOfTheOlderPhoneTrack() =
+        verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.OLD_PHONE_END)
+
+    @Test
+    fun aWaitingOfflineControllerSelectionSurvivesTheEndOfTheOlderTrackWithPreload() =
+        verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.OLD_PHONE_END_WITH_PRELOAD)
+
     private enum class OfflineSelectionFollowup {
         NETWORK, CACHE, PAUSE, REPLACE, OLD_RESTART, PAUSE_AFTER_PLAY, SAME_CONTROLLER_PAUSE, SAME_CONTROLLER_REPLACE,
+        OLD_PHONE_END, OLD_PHONE_END_WITH_PRELOAD,
     }
 
     private fun verifyUncachedOfflineControllerSelection(followup: OfflineSelectionFollowup) {
-        val (active, successor) = prepareTracks(gapless = false)
+        val gapless = followup == OfflineSelectionFollowup.OLD_PHONE_END_WITH_PRELOAD
+        val testOldTrackEnding = gapless || followup == OfflineSelectionFollowup.OLD_PHONE_END
+        val (active, successor) = prepareTracks(gapless)
         val selected = 962_280L + followup.ordinal
         assertTrue(OfflineAudioCache.removeSong(app, selected))
         val requests = LinkedBlockingQueue<Pair<Long, Boolean>>()
-        launchQueue(listOf(active)).use {
+        launchQueue(if (testOldTrackEnding) listOf(active, successor) else listOf(active)).use {
             awaitPlaying(active.id)
+            if (gapless) {
+                await("The phone playback queue has preloaded its own successor") {
+                    PlaybackService.instance?.player?.mediaItemCount == 2
+                }
+            }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             if (followup == OfflineSelectionFollowup.OLD_RESTART) {
                 await("The original track is eligible for an automatic restart") {
@@ -1451,6 +1467,16 @@ class BackgroundQueueTest {
                     assertEquals("An offline cache miss must never call the source", null, requests.poll(2, TimeUnit.SECONDS))
                     main { assertEquals(active.id, PlaybackService.instance?.playingTrackKey()?.id) }
                     when (followup) {
+                        OfflineSelectionFollowup.OLD_PHONE_END, OfflineSelectionFollowup.OLD_PHONE_END_WITH_PRELOAD -> {
+                            finishCurrentTrack()
+                            await("The old track ends while the controller selection is still waiting", 4_000L) {
+                                val service = PlaybackService.instance
+                                service?.playingTrackKey()?.id == active.id && service.player.playbackState == Player.STATE_ENDED
+                            }
+                            assertEquals("The selected track still has no network", null, requests.poll(700, TimeUnit.MILLISECONDS))
+                            main { assertEquals(active.id, PlaybackService.instance?.playingTrackKey()?.id) }
+                            setFixtureWifi(true)
+                        }
                         OfflineSelectionFollowup.OLD_RESTART -> {
                             assertEquals("Only the latest selection may restart", null, PlaybackStateManager.serviceResumeState(app))
                             return@withController

@@ -1836,7 +1836,7 @@ class PlaybackService : MediaLibraryService() {
     )
 
     internal fun enqueuePreload(intent: Intent) {
-        if (controllerOwnsQueue) return
+        if (controllerOwnsQueue || activeOfflineBrowseSelection() != null) return
         if (!TogetherSession.memberPlayback.value.allowsPreload(intent.playbackRoom())) return
         val owner = com.takahashirinta.ncrust.source.TrackKey.fromMediaId(intent.getStringExtra("preloadOwner"))
         if (!admitPreload(preloadGeneration.accepts(intent.getLongExtra("preloadRevision", -1L)), owner, playingTrackKey())) return
@@ -2157,6 +2157,7 @@ class PlaybackService : MediaLibraryService() {
         val pending = OfflineBrowseSelection(selection, playback, player.playWhenReady)
         pendingOfflineBrowseSelection = pending
         PlaybackStateManager.revokeServiceResumeIntents(this)
+        if (playlistOwner == PlaylistOwner.APP) discardPreload()
         fun owns() = pendingOfflineBrowseSelection === pending && ownsBrowseRequest(selection, playback)
         // Wait outside the Media3 command queue so the selecting controller can pause or replace this request.
         scope.launch {
@@ -4073,7 +4074,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun ownsCompletion(completion: PendingCompletion): Boolean {
         val current = player.currentMediaItem ?: return false
-        return player.playWhenReady && player.playbackState == Player.STATE_ENDED &&
+        return activeOfflineBrowseSelection() == null && player.playWhenReady && player.playbackState == Player.STATE_ENDED &&
             playRequestGeneration.isCurrent(completion.revision) &&
             current.mediaId == completion.item.mediaId &&
             current.localConfiguration?.uri == completion.item.localConfiguration?.uri
