@@ -1377,7 +1377,15 @@ class BackgroundQueueTest {
     fun anOfflineControllerAppendAfterASingleTrackEndsContinuesPlayback() =
         verifyOfflineControllerAppend(OfflineAppendFollowup.ENDED)
 
-    private enum class OfflineAppendFollowup { NETWORK, CACHE, PAUSE, INDEXED, ENDED }
+    @Test
+    fun anOfflineControllerAppendSurvivesRemovalOfThePreviousTail() =
+        verifyOfflineControllerAppend(OfflineAppendFollowup.REMOVE_TAIL)
+
+    @Test
+    fun clearingTheControllerQueueCancelsAnOfflineAppendBeforeTheNetworkReturns() =
+        verifyOfflineControllerAppend(OfflineAppendFollowup.CLEAR_QUEUE)
+
+    private enum class OfflineAppendFollowup { NETWORK, CACHE, PAUSE, INDEXED, ENDED, REMOVE_TAIL, CLEAR_QUEUE }
 
     private fun verifyOfflineControllerAppend(followup: OfflineAppendFollowup) {
         val (warmup, current, successor) = prepareTracks(gapless = false)
@@ -1420,6 +1428,20 @@ class BackgroundQueueTest {
                         main { assertEquals(originalIds.size, service.player.mediaItemCount) }
                         return@withController
                     }
+                    if (followup == OfflineAppendFollowup.CLEAR_QUEUE) {
+                        main { controller.removeMediaItems(0, originalIds.size) }
+                        await("The controller queue is cleared") { service.player.mediaItemCount == 0 }
+                        setFixtureWifi(true)
+                        assertEquals("The cleared queue cannot request its waiting append", null, requests.poll(3, TimeUnit.SECONDS))
+                        main { assertEquals(0, service.player.mediaItemCount) }
+                        return@withController
+                    }
+                    if (followup == OfflineAppendFollowup.REMOVE_TAIL) {
+                        main { controller.removeMediaItem(1) }
+                        await("The older tail is removed while the current track stays") {
+                            service.player.mediaItemCount == 1 && service.playingTrackKey()?.id == current.id
+                        }
+                    }
                     if (followup == OfflineAppendFollowup.ENDED) {
                         finishCurrentTrack()
                         await("The current item ends while the append waits") { service.player.playbackState == Player.STATE_ENDED }
@@ -1429,7 +1451,11 @@ class BackgroundQueueTest {
                         setFixtureWifi(true)
                         assertTrue("The restored default route requests the appended track", requests.poll(5, TimeUnit.SECONDS) == appended)
                     } else cacheWholeFixtureThroughDataSource(appended, initiallyUsable = true)
-                    val expected = if (followup == OfflineAppendFollowup.INDEXED) listOf(current.id, appended, successor.id) else ids
+                    val expected = when (followup) {
+                        OfflineAppendFollowup.INDEXED -> listOf(current.id, appended, successor.id)
+                        OfflineAppendFollowup.REMOVE_TAIL -> listOf(current.id, appended)
+                        else -> ids
+                    }
                     await("The edit keeps its requested position") {
                         List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == expected.map { "song:$it" }
                     }
