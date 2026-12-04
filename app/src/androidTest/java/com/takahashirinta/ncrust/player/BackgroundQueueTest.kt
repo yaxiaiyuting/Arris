@@ -1357,19 +1357,26 @@ class BackgroundQueueTest {
 
     @Test
     fun aCachedAppendDoesNotStartBeforeTheOriginalOfflineSuccessor() =
-        verifyAppendBehindWaitingSuccessor(originalBecomesPlayable = true)
+        verifyAppendBehindWaitingSuccessor(WaitingSuccessorFollowup.CACHE)
 
     @Test
     fun aCachedAppendCanStartAfterTheOriginalSuccessorWaitExpires() =
-        verifyAppendBehindWaitingSuccessor(originalBecomesPlayable = false)
+        verifyAppendBehindWaitingSuccessor(WaitingSuccessorFollowup.DEADLINE)
 
-    private fun verifyAppendBehindWaitingSuccessor(originalBecomesPlayable: Boolean) {
+    @Test
+    fun aCachedAppendBehindAnOfflineSuccessorSurvivesServiceRecreation() =
+        verifyAppendBehindWaitingSuccessor(WaitingSuccessorFollowup.RESTART)
+
+    private enum class WaitingSuccessorFollowup { CACHE, DEADLINE, RESTART }
+
+    private fun verifyAppendBehindWaitingSuccessor(followup: WaitingSuccessorFollowup) {
         val (warmup, current, appended) = prepareTracks(gapless = false)
-        val successor = if (originalBecomesPlayable) 962_368L else 962_369L
+        val successor = 962_368L + followup.ordinal
+        val expectedQueue = listOf(current.id, successor, appended.id)
         assertTrue(OfflineAudioCache.removeSong(app, successor))
         val requests = LinkedBlockingQueue<Long>()
         val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
-        launchQueue(listOf(warmup)).use {
+        launchQueue(listOf(warmup)).use { scenario ->
             awaitPlaying(warmup.id)
             val service = onMain { requireNotNull(PlaybackService.instance) }
             try {
@@ -1392,16 +1399,35 @@ class BackgroundQueueTest {
                         controller.seekTo(0, 10_000L)
                     }
                     await("A seek after the append reaches the current track promptly", 4_000L) { service.player.currentPosition >= 10_000L }
+                    if (followup == WaitingSuccessorFollowup.RESTART) {
+                        await("The held cached append is part of the saved queue", 4_000L) {
+                            PlaybackStateManager.controllerQueueForResume(app, TrackKey.ofSong(current))
+                                ?.tracks?.map { it.id } == expectedQueue
+                        }
+                        return@withController
+                    }
                     finishCurrentTrack()
                     await("The queue waits on its original successor after the current track ends", 5_000L) {
                         service.player.playbackState == Player.STATE_ENDED && service.playingTrackKey()?.id == current.id
                     }
-                    if (originalBecomesPlayable) cacheWholeFixtureThroughDataSource(successor, initiallyUsable = true)
-                    awaitPlaying(if (originalBecomesPlayable) successor else appended.id, timeoutMs = 18_000L)
-                    val expected = if (originalBecomesPlayable) listOf(current.id, successor, appended.id)
-                        else listOf(current.id, appended.id)
+                    if (followup == WaitingSuccessorFollowup.CACHE) cacheWholeFixtureThroughDataSource(successor, initiallyUsable = true)
+                    awaitPlaying(if (followup == WaitingSuccessorFollowup.CACHE) successor else appended.id, timeoutMs = 18_000L)
+                    val expected = if (followup == WaitingSuccessorFollowup.CACHE) expectedQueue else listOf(current.id, appended.id)
                     await("The visible queue preserves the original order") {
                         List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == expected.map { "song:$it" }
+                    }
+                    assertTrue(requests.isEmpty())
+                }
+                if (followup == WaitingSuccessorFollowup.RESTART) {
+                    removeTask(scenario)
+                    main { service.stopSelf() }
+                    await("The original controller service has stopped") { PlaybackService.instance == null }
+                    val recreated = startServiceForSystemCallback(Service.START_STICKY)
+                    awaitPlaying(current.id)
+                    main { assertTrue(recreated.player.currentPosition >= 10_000L) }
+                    cacheWholeFixtureThroughDataSource(successor, initiallyUsable = true)
+                    await("The restarted service restores the original successor and append in order") {
+                        List(recreated.player.mediaItemCount) { recreated.player.getMediaItemAt(it).mediaId } == expectedQueue.map { "song:$it" }
                     }
                     assertTrue(requests.isEmpty())
                 }
