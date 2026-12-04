@@ -1,5 +1,25 @@
 # Arris 主线源码查验与交接
 
+## 12 月 4 日上午车机离线点播
+
+下一轮先收集 `0ad6180` 的全量后台队列与构建日志，再从已复现的离线追加接续。当前构建日志记录 JVM、Debug Lint 和 Release Kotlin，随后运行 Release Lint 和 R8。[JVM、Lint 与编译](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-jvm-lint-compile.log) [Release Lint 与 R8](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-release-lint-r8.log)
+
+`0ad6180` 修复 Android 16 全量中发现的两处续播问题。迟到的音质失败出现在服务重建前，曾撤销保存的续播资格。旧文件打开失败且时间线已清空时，手机侧取链曾把车机队列的 4 秒断点改为 0。本轮让车机服务处理其默认网络恢复，并保护新服务中的保存状态。最新安装包在两代无声模拟器各通过 4 项定向验证，两套全量后台播放回归已启动。离线追加和实体车机、真实移动弱网是剩余验证项。[全量中断证据](/home/duanjb666/.cache/arris-offline-car-e1R1q6/stale-restart-broad-evidence-api36.log) [断点日志](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-recovery-offset-broad-evidence-api36.log) [Android 14 定向](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-focus-api34.log) [Android 16 定向](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-focus-api36.log) [Android 14 全量](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-background-api34.log) [Android 16 全量](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-background-api36.log)
+
+车机只提供媒体 ID、默认网络不可用且所选曲目没有本地音频时，服务在原有 15 秒查链期限内等待默认网络或可播缓存。选曲仍使用原位置和后续曲目。等待开始后撤销旧曲的系统自动续播资格。当前曲有缓存时，原下一首也可在同一期限内等待，当前曲已到结尾时随下一首就绪接续。相应本地提交为 `b6df617`、`d93a061` 和 `dc9ff7e`。[首次选曲 Android 14](/home/duanjb666/.cache/arris-offline-car-e1R1q6/offline-selection-compat-api34.log) [下一首 Android 16](/home/duanjb666/.cache/arris-offline-car-e1R1q6/offline-successor-green-api36.log)
+
+同一个车机控制器发出暂停或新选曲时，原先会排在离线查找之后。`4ccb987` 让播放服务接管等待，车机继续接收控制指令。Android 14 和 16 的无声模拟器各通过 12 项定向验收，包括同一和不同控制器撤销、旧版接口按媒体 ID 播放、运行中落盘缓存、保存的起播位置与下一首。[修复前 Android 14](/home/duanjb666/.cache/arris-offline-car-e1R1q6/same-controller-red-api34.log) [修复后 Android 14](/home/duanjb666/.cache/arris-offline-car-e1R1q6/same-controller-green-api34.log) [修复后 Android 16](/home/duanjb666/.cache/arris-offline-car-e1R1q6/same-controller-green-api36.log)
+
+旧手机曲目可以播到末尾。等待期间，由最新车机选择保留播放权，旧手机队列的预载和自动下一首不会接管会话。`6c92211` 覆盖有预载、无预载两种情况。`16b3bc8` 另外保护已恢复播放的车机当前曲，避免迟到的音质失败让实际在播的队列进入暂停。Android 14 的两组定向验收分别通过 20 项和 8 项，Android 16 的联合验收通过 16 项。[Android 14 曲终](/home/duanjb666/.cache/arris-offline-car-e1R1q6/offline-completion-green-api34.log) [Android 14 音质重试](/home/duanjb666/.cache/arris-offline-car-e1R1q6/late-quality-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-offline-car-e1R1q6/offline-ownership-green-api36.log)
+
+环回 HTTP 503 复现旧流在等待新选曲时断开，旧流仍进入恢复流程。`6a280ed` 让显式车机选曲接管旧恢复任务，网络恢复后原样播放新选择。Android 14 的复现单项和 26 项交叉回归通过，Android 16 的 6 项交叉回归通过。[修复前](/home/duanjb666/.cache/arris-offline-car-e1R1q6/old-cut-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-offline-car-e1R1q6/old-cut-compat-api34.log) [Android 16](/home/duanjb666/.cache/arris-offline-car-e1R1q6/old-cut-green-api36.log)
+
+离线替换请求完全缺少可播来源时，Media3 曾把空结果应用成删除。`f2e7abc` 保留该次替换涉及的原曲，并通过显式删除和后续有效追加的测试。Android 14 和 16 各通过 8 项定向验证。[修复前 Android 16](/home/duanjb666/.cache/arris-offline-car-e1R1q6/replacement-red-api36.log) [修复后 Android 14](/home/duanjb666/.cache/arris-offline-car-e1R1q6/replacement-green-api34.log) [修复后 Android 16](/home/duanjb666/.cache/arris-offline-car-e1R1q6/replacement-green-api36.log)
+
+离线队列追加另有两个可重跑的失败用例。恢复 Wi-Fi 后，对新增曲目观测到 0 次取链。离线时写入完整缓存后，队列长度为 2。Media3 的追加和替换共用 `onAddMediaItems`，实际插入位置由播放器命令传入。[Android 14](/home/duanjb666/.cache/arris-offline-car-e1R1q6/offline-append-red-api34.log) [Android 16](/home/duanjb666/.cache/arris-offline-car-e1R1q6/offline-append-confirm-api36.log) [复现补丁](/home/duanjb666/.cache/arris-offline-car-e1R1q6/offline-append-regression.patch) [Media3 会话实现](https://github.com/androidx/media/blob/1.9.0/libraries/session/src/main/java/androidx/media3/session/MediaSessionStub.java)
+
+`f2e7abc` 的离线 JVM 共 3800 项，零失败，跳过 6 项。Debug Lint、Release Kotlin 编译、Release Lint 与 R8 通过。Android 14 和 16 的缓存清理各通过 3 项，独立媒体服务换网各通过 3 项，播放归属各通过 2 项。Android 16 的实时通知通过 1 项，系统限制导致 1 项跳过。[JVM、Lint 与编译](/home/duanjb666/.cache/arris-offline-car-e1R1q6/replacement-final-jvm-lint-compile.log) [Release Lint 与 R8](/home/duanjb666/.cache/arris-offline-car-e1R1q6/replacement-final-release-lint-r8.log) [Android 14 换网](/home/duanjb666/.cache/arris-offline-car-e1R1q6/replacement-support-transport-api34.log) [Android 16 换网](/home/duanjb666/.cache/arris-offline-car-e1R1q6/replacement-support-transport-api36.log) [Android 16 实时通知](/home/duanjb666/.cache/arris-offline-car-e1R1q6/replacement-support-realtime-api36.log)
+
 ## 12 月 4 日断流续播与选曲交接
 
 无声模拟器从蜂窝切到 Wi-Fi 后，环回 HTTP 测试服务器主动切断正在读取的 WAV 音频，播放器收到连接中断和后续 503。修复后自动恢复沿用中断时的位置、文件版本、车机队列和原到期时间。替代链接尚未返回时再次重建服务也能续播。手动暂停保留断点，播放键才会接续。Android 14 和 16 均通过定向验证。[Android 14](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/repeat-restart-settled-api34.log) [Android 16](/home/duanjb666/.cache/arris-stream-handover-xnk3fz48/repeat-restart-final-api36.log)
