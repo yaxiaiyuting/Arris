@@ -2403,7 +2403,9 @@ class PlaybackService : MediaLibraryService() {
         cancelPlaybackTransition()
         resetPlaybackRecovery()
         PlaybackStateManager.saveServiceResumeIntent(this, false)
+        val interruptedRevision = playRequestGeneration.current
         onPlaybackInterrupted?.invoke()
+        if (playRequestGeneration.isCurrent(interruptedRevision)) playRequestGeneration.next()
         // Pause revokes automatic playback while retaining the queue for an explicit play.
         val revision = playRequestGeneration.current
         controllerTrialSkip = skip?.copy(revision = revision)
