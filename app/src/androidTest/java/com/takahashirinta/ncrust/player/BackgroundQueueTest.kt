@@ -1344,9 +1344,22 @@ class BackgroundQueueTest {
         verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.CACHE)
 
     @Test
-    fun anAppendAfterAnOfflineSelectionFollowsTheNewSelection() {
+    fun anAppendAfterAnOfflineSelectionFollowsTheNewSelection() =
+        verifyAppendAfterOfflineSelection(SelectionAppendSource.ORIGINAL_CACHE)
+
+    @Test
+    fun anAppendAfterAnOfflineSelectionWaitsAgainWhenItsCacheIsRemoved() =
+        verifyAppendAfterOfflineSelection(SelectionAppendSource.NEW_CACHE)
+
+    @Test
+    fun anAppendWithRemovedAudioGetsAFreshLinkWhenTheNetworkReturns() =
+        verifyAppendAfterOfflineSelection(SelectionAppendSource.NETWORK)
+
+    private enum class SelectionAppendSource { ORIGINAL_CACHE, NEW_CACHE, NETWORK }
+
+    private fun verifyAppendAfterOfflineSelection(source: SelectionAppendSource) {
         val (current, appended) = prepareTracks(gapless = false)
-        val selected = 962_374L
+        val selected = 962_374L + source.ordinal
         assertTrue(OfflineAudioCache.removeSong(app, selected))
         val requests = LinkedBlockingQueue<Long>()
         val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
@@ -1359,7 +1372,9 @@ class BackgroundQueueTest {
                         SourceRouter.register(object : MusicSourceProvider by original {
                             override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
                                 requests.add(song.id)
-                                return null
+                                return if (source == SelectionAppendSource.NETWORK && NetworkAvailability.isOnline(app)) {
+                                    SongUrlResult("asset:///playback-regression-silence.wav?refreshed-append=${song.id}", level)
+                                } else null
                             }
                         })
                         controller.setMediaItem(MediaItem.Builder().setMediaId("song:$selected").build(), 2_000L)
@@ -1371,16 +1386,24 @@ class BackgroundQueueTest {
                     await("The old file keeps playing while the selection waits", 4_000L) {
                         service.playingTrackKey()?.id == current.id && service.player.currentPosition >= 10_000L
                     }
-                    cacheWholeFixtureThroughDataSource(selected, initiallyUsable = true)
+                    if (source != SelectionAppendSource.ORIGINAL_CACHE) assertTrue(OfflineAudioCache.removeSong(app, appended.id))
+                    if (source == SelectionAppendSource.NETWORK) setFixtureWifi(true)
+                    else cacheWholeFixtureThroughDataSource(selected, initiallyUsable = true)
                     awaitPlaying(selected)
+                    if (source == SelectionAppendSource.NEW_CACHE) {
+                        main { assertEquals("The removed file cannot enter the new timeline", 1, service.player.mediaItemCount) }
+                        cacheWholeFixtureThroughDataSource(appended.id, initiallyUsable = true)
+                    }
                     await("The append follows the newly selected track") {
                         service.player.mediaItemCount == 2 && service.player.getMediaItemAt(1).mediaId == "song:${appended.id}"
                     }
                     main { controller.seekToNextMediaItem() }
                     awaitPlaying(appended.id)
-                    assertTrue(requests.isEmpty())
+                    if (source == SelectionAppendSource.NETWORK) assertTrue("The append obtains a fresh link", appended.id in requests)
+                    else assertTrue(requests.isEmpty())
                 }
             } finally {
+                if (source == SelectionAppendSource.NETWORK) setFixtureWifi(false)
                 main {
                     SourceRouter.register(original)
                     app.playback.stopService()
@@ -1414,12 +1437,17 @@ class BackgroundQueueTest {
     fun aCachedAppendBehindAnOfflineSuccessorSurvivesServiceRecreation() =
         verifyAppendBehindWaitingSuccessor(WaitingSuccessorFollowup.RESTART)
 
-    private enum class WaitingSuccessorFollowup { CACHE, DEADLINE, RESTART }
+    @Test
+    fun anAppendBehindAnOfflineSuccessorWaitsAgainWhenItsCacheIsRemoved() =
+        verifyAppendBehindWaitingSuccessor(WaitingSuccessorFollowup.EVICTION)
+
+    private enum class WaitingSuccessorFollowup { CACHE, DEADLINE, RESTART, EVICTION }
 
     private fun verifyAppendBehindWaitingSuccessor(followup: WaitingSuccessorFollowup) {
         val (warmup, current, appended) = prepareTracks(gapless = false)
         val successor = 962_368L + followup.ordinal
         val expectedQueue = listOf(current.id, successor, appended.id)
+        val successorArrives = followup == WaitingSuccessorFollowup.CACHE || followup == WaitingSuccessorFollowup.EVICTION
         assertTrue(OfflineAudioCache.removeSong(app, successor))
         val requests = LinkedBlockingQueue<Long>()
         val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
@@ -1453,13 +1481,19 @@ class BackgroundQueueTest {
                         }
                         return@withController
                     }
+                    if (followup == WaitingSuccessorFollowup.EVICTION) assertTrue(OfflineAudioCache.removeSong(app, appended.id))
                     finishCurrentTrack()
                     await("The queue waits on its original successor after the current track ends", 5_000L) {
                         service.player.playbackState == Player.STATE_ENDED && service.playingTrackKey()?.id == current.id
                     }
-                    if (followup == WaitingSuccessorFollowup.CACHE) cacheWholeFixtureThroughDataSource(successor, initiallyUsable = true)
-                    awaitPlaying(if (followup == WaitingSuccessorFollowup.CACHE) successor else appended.id, timeoutMs = 18_000L)
-                    val expected = if (followup == WaitingSuccessorFollowup.CACHE) expectedQueue else listOf(current.id, appended.id)
+                    if (successorArrives) cacheWholeFixtureThroughDataSource(successor, initiallyUsable = true)
+                    awaitPlaying(if (successorArrives) successor else appended.id, timeoutMs = 18_000L)
+                    if (followup == WaitingSuccessorFollowup.EVICTION) {
+                        assertEquals(null, requests.poll(700, TimeUnit.MILLISECONDS))
+                        main { assertEquals("The removed file cannot follow the successor yet", 2, service.player.mediaItemCount) }
+                        cacheWholeFixtureThroughDataSource(appended.id, initiallyUsable = true)
+                    }
+                    val expected = if (successorArrives) expectedQueue else listOf(current.id, appended.id)
                     await("The visible queue preserves the original order") {
                         List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == expected.map { "song:$it" }
                     }

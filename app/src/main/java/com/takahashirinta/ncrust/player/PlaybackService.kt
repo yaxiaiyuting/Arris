@@ -259,7 +259,7 @@ class PlaybackService : MediaLibraryService() {
     private enum class ControllerCacheWait { NONE, ANY_READY, READY_PREFIX }
     private data class ControllerAppendEdit(
         val requested: List<MediaItem>, val ready: List<IndexedValue<MediaItem>>,
-        val remaining: List<IndexedValue<MediaItem>>, val deadline: Long,
+        val remaining: List<IndexedValue<MediaItem>>, val deadline: Long, val resolvedOffline: Boolean,
     )
     private data class SelectionAppend(val index: Int?, val edit: ControllerAppendEdit)
     private class ControllerQueueFill(
@@ -2155,7 +2155,7 @@ class PlaybackService : MediaLibraryService() {
                 val remaining = if (resolved.online) emptyList() else unresolvedControllerItems(mediaItems, resolved.batch)
                 val originalSuccessorsPending = !resolved.online && pendingControllerFill?.upcoming != null
                 if (remaining.isNotEmpty() || ready.isNotEmpty() && (originalSuccessorsPending || pendingSelection != null)) {
-                    val edit = ControllerAppendEdit(mediaItems, resolved.batch.items, remaining, deadline)
+                    val edit = ControllerAppendEdit(mediaItems, resolved.batch.items, remaining, deadline, resolvedOffline = !resolved.online)
                     val addition = QueueSessionPlayer.DeferredAddition(ready, ::extendControllerOwnership) { index ->
                         if (pendingSelection != null && activeOfflineBrowseSelection() === pendingSelection) {
                             pendingSelection.appends += SelectionAppend(index.takeIf { it < player.mediaItemCount }, edit)
@@ -2336,9 +2336,10 @@ class PlaybackService : MediaLibraryService() {
                     if (previousFill != null) {
                         previousFill.join()
                         val previews = TrialPlaybackSetting.read(settings)
+                        val needsCache = edit.resolvedOffline || !NetworkAvailability.isOnline(this@PlaybackService)
                         val available = appends.mapIndexedNotNull { index, append ->
                             val link = append.ready ?: return@mapIndexedNotNull null
-                            if (link.localConfiguration?.canReuseBrowseLink(this@PlaybackService, previews) == true) {
+                            if (link.canInstallDeferredAppend(append.item, previews, needsCache)) {
                                 IndexedValue(index, link)
                             } else null
                         }
@@ -2468,10 +2469,20 @@ class PlaybackService : MediaLibraryService() {
 
     private fun ControllerAppendEdit.recheckPreparedAppends(): ControllerAppendEdit {
         val previews = TrialPlaybackSetting.read(settings)
-        val playable = ready.filter { it.value.localConfiguration?.canReuseBrowseLink(this@PlaybackService, previews) == true }
+        val needsCache = resolvedOffline || !NetworkAvailability.isOnline(this@PlaybackService)
+        val playable = ready.filter { it.value.canInstallDeferredAppend(requested[it.index], previews, needsCache) }
         if (playable.size == ready.size) return this
         val lost = ready.filterNot(playable::contains).map { IndexedValue(it.index, requested[it.index]) }
         return copy(ready = playable, remaining = (remaining + lost).sortedBy { it.index })
+    }
+
+    private fun MediaItem.canInstallDeferredAppend(original: MediaItem, previews: Boolean, needsCache: Boolean): Boolean {
+        val link = localConfiguration ?: return false
+        if (!link.canReuseBrowseLink(this@PlaybackService, previews)) return false
+        if (!needsCache || original.localConfiguration != null) return true
+        val uri = link.uri
+        if (uri.scheme != "http" && uri.scheme != "https") return true
+        return OfflineAudioCache.coversStart(this@PlaybackService, OfflineAudioCache.cacheKeyFor(uri.toString(), uri.host))
     }
 
     private fun acceptBrowseSelection(owner: PlaylistOwner, claimIntent: Boolean = true) {
