@@ -1269,6 +1269,85 @@ class BackgroundQueueTest {
         verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.CACHE)
 
     @Test
+    fun aCachedControllerTrackKeepsItsUncachedSuccessorUntilTheNetworkReturns() =
+        verifyOfflineControllerSuccessor(OfflineSuccessorFollowup.NETWORK)
+
+    @Test
+    fun anEndedControllerQueueAdvancesAfterItsUncachedSuccessorGetsTheNetwork() =
+        verifyOfflineControllerSuccessor(OfflineSuccessorFollowup.ENDED_NETWORK)
+
+    @Test
+    fun anEndedControllerQueueAdvancesAfterItsUncachedSuccessorGetsAudioWhileOffline() =
+        verifyOfflineControllerSuccessor(OfflineSuccessorFollowup.ENDED_CACHE)
+
+    private enum class OfflineSuccessorFollowup { NETWORK, ENDED_NETWORK, ENDED_CACHE }
+
+    private fun verifyOfflineControllerSuccessor(followup: OfflineSuccessorFollowup) {
+        val (warmup, current) = prepareTracks(gapless = false)
+        val successor = 962_266L + followup.ordinal
+        assertTrue(OfflineAudioCache.removeSong(app, successor))
+        val requests = LinkedBlockingQueue<Long>()
+        launchQueue(listOf(warmup)).use {
+            awaitPlaying(warmup.id)
+            val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                requests.add(song.id)
+                                return SongUrlResult("asset:///playback-regression-silence.wav?offline-successor", level)
+                            }
+                        })
+                        controller.setMediaItems(listOf(current.id, successor).map {
+                            MediaItem.Builder().setMediaId("song:$it").build()
+                        })
+                        controller.prepare()
+                        controller.play()
+                    }
+                    awaitPlaying(current.id)
+                    assertEquals("The successor must stay local during the outage", null, requests.poll(1, TimeUnit.SECONDS))
+                    main { assertEquals(1, service.player.mediaItemCount) }
+                    if (followup != OfflineSuccessorFollowup.NETWORK) {
+                        finishCurrentTrack()
+                        await("The first track ends while its successor is still unavailable") {
+                            service.player.playbackState == Player.STATE_ENDED
+                        }
+                    }
+                    if (followup == OfflineSuccessorFollowup.ENDED_CACHE) {
+                        cacheWholeFixtureThroughDataSource(successor, initiallyUsable = true)
+                    } else {
+                        setFixtureWifi(true)
+                        assertEquals(successor, requests.poll(5, TimeUnit.SECONDS))
+                    }
+                    await("The missing successor joins the original controller queue") { service.player.mediaItemCount == 2 }
+                    if (followup == OfflineSuccessorFollowup.NETWORK) {
+                        main {
+                            assertEquals(current.id, service.playingTrackKey()?.id)
+                            controller.seekToNextMediaItem()
+                        }
+                    }
+                    awaitPlaying(successor)
+                    main {
+                        assertEquals(
+                            listOf("song:${current.id}", "song:$successor"),
+                            List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId },
+                        )
+                    }
+                }
+            } finally {
+                setFixtureWifi(false)
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+                OfflineAudioCache.removeSong(app, successor)
+            }
+        }
+    }
+
+    @Test
     fun pausingAnOfflineControllerSelectionCancelsItBeforeTheNetworkReturns() =
         verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.PAUSE)
 

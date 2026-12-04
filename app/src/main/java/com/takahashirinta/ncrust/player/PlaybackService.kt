@@ -1555,15 +1555,23 @@ class PlaybackService : MediaLibraryService() {
                 deadline <= SystemClock.elapsedRealtime()
             ) return ready
         }
-        return lookupDeferredControllerItems(segment, ownsRequest, deadline).items.map { it.value }
+        return lookupDeferredControllerItems(segment, ownsRequest, deadline, waitForMissingSource = true)
+            .items.map { it.value }
     }
 
     private suspend fun lookupDeferredControllerItems(
         segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long,
         preferredIndex: Int = C.INDEX_UNSET, parallelism: Int = BoundedParallel.DEFAULT_MAX_CONCURRENCY,
+        waitForMissingSource: Boolean = false,
     ): BrowseBatch {
         if (segment.items.isEmpty()) return BrowseBatch(emptyList(), emptySet())
-        return lookupOnDefaultRoute(deadline, ownsRequest) {
+        val hasUnconfiguredTrack = waitForMissingSource && segment.items.any {
+            it.localConfiguration == null && SourceIds.parseMediaId(it.mediaId) != null
+        }
+        val waitsForSource: ((BrowseBatch) -> Boolean)? = if (hasUnconfiguredTrack) {
+            { batch -> batch.items.isEmpty() && batch.blockedPreviews.isEmpty() }
+        } else null
+        return lookupOnDefaultRoute(deadline, ownsRequest, waitsForSource) {
             lookupControllerQueue(segment, ownsRequest, deadline, preferredIndex, parallel = true,
                 parallelism = parallelism)
         } ?: BrowseBatch(emptyList(), emptySet())
@@ -1574,7 +1582,7 @@ class PlaybackService : MediaLibraryService() {
     ): Deferred<BrowseBatch>? = segment.takeIf { it.items.isNotEmpty() }?.let {
         async {
             lookupDeferredControllerItems(it, ownsRequest, deadline,
-                parallelism = BoundedParallel.DEFAULT_MAX_CONCURRENCY - 1)
+                parallelism = BoundedParallel.DEFAULT_MAX_CONCURRENCY - 1, waitForMissingSource = true)
         }
     }
 
@@ -1663,7 +1671,8 @@ class PlaybackService : MediaLibraryService() {
             val head = ControllerQueueSegment(listOf(upcoming.items.first()), upcoming.references?.take(1))
             val rest = ControllerQueueSegment(upcoming.items.drop(1), upcoming.references?.drop(1))
             val first = async(start = CoroutineStart.UNDISPATCHED) {
-                lookupDeferredControllerItems(head, ::ownsFill, fill.deadline).items.map { it.value }
+                lookupDeferredControllerItems(head, ::ownsFill, fill.deadline, waitForMissingSource = true)
+                    .items.map { it.value }
             }
             val remaining = lookupControllerTail(rest, ::ownsFill, fill.deadline)
             if (!attachControllerSuccessors(fill, first.await(), rest)) {
