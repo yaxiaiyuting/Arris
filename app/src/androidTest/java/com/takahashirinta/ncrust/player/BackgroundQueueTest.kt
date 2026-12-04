@@ -5070,6 +5070,7 @@ class BackgroundQueueTest {
         val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
         try {
             awaitPlaying(active.id)
+            if (!fromCache) setFixtureWifi(true)
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val controllerFuture = onMain {
                 val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
@@ -5140,6 +5141,7 @@ class BackgroundQueueTest {
             removeTask(scenario)
             main { service.stopSelf() }
             await("The original service was released") { PlaybackService.instance == null }
+            if (!fromCache) setFixtureWifi(false)
             var fresh = startServiceForSystemCallback(Service.START_STICKY)
             if (!fromCache) {
                 SystemClock.sleep(400L)
