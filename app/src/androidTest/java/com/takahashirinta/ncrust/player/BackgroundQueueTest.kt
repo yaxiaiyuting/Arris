@@ -1262,20 +1262,43 @@ class BackgroundQueueTest {
 
     @Test
     fun anUncachedControllerSelectionWaitsForTheDefaultNetworkWithoutSkippingItsTrack() =
-        verifyUncachedOfflineControllerSelection(cacheArrives = false)
+        verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.NETWORK)
 
     @Test
     fun anUncachedControllerSelectionStartsWhenItsAudioIsCachedWhileStillOffline() =
-        verifyUncachedOfflineControllerSelection(cacheArrives = true)
+        verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.CACHE)
 
-    private fun verifyUncachedOfflineControllerSelection(cacheArrives: Boolean) {
+    @Test
+    fun pausingAnOfflineControllerSelectionCancelsItBeforeTheNetworkReturns() =
+        verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.PAUSE)
+
+    @Test
+    fun pausingAnOfflineControllerSelectionAlsoCancelsAPlayQueuedInALaterInteraction() =
+        verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.PAUSE_AFTER_PLAY)
+
+    @Test
+    fun aNewerControllerSelectionTakesOverTheOfflineWait() =
+        verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.REPLACE)
+
+    @Test
+    fun aWaitingOfflineControllerSelectionRevokesTheOlderTracksAutomaticRestart() =
+        verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.OLD_RESTART)
+
+    private enum class OfflineSelectionFollowup { NETWORK, CACHE, PAUSE, REPLACE, OLD_RESTART, PAUSE_AFTER_PLAY }
+
+    private fun verifyUncachedOfflineControllerSelection(followup: OfflineSelectionFollowup) {
         val (active, successor) = prepareTracks(gapless = false)
-        val selected = if (cacheArrives) 962_261L else 962_260L
+        val selected = 962_260L + followup.ordinal
         assertTrue(OfflineAudioCache.removeSong(app, selected))
         val requests = LinkedBlockingQueue<Pair<Long, Boolean>>()
         launchQueue(listOf(active)).use {
             awaitPlaying(active.id)
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+            if (followup == OfflineSelectionFollowup.OLD_RESTART) {
+                await("The original track is eligible for an automatic restart") {
+                    PlaybackStateManager.serviceResumeState(app)?.songId == active.id
+                }
+            }
             try {
                 withController { controller ->
                     main {
@@ -1292,23 +1315,59 @@ class BackgroundQueueTest {
                             MediaItem.Builder().setMediaId("song:$it").build()
                         }, 0, 7_000L)
                         controller.prepare()
-                        controller.play()
+                        if (followup != OfflineSelectionFollowup.PAUSE_AFTER_PLAY) controller.play()
                     }
                     assertEquals("An offline cache miss must never call the source", null, requests.poll(2, TimeUnit.SECONDS))
                     main { assertEquals(active.id, PlaybackService.instance?.playingTrackKey()?.id) }
-                    if (cacheArrives) cacheWholeFixtureThroughDataSource(selected, initiallyUsable = true)
-                    else setFixtureWifi(true)
+                    when (followup) {
+                        OfflineSelectionFollowup.OLD_RESTART -> {
+                            assertEquals("Only the latest selection may restart", null, PlaybackStateManager.serviceResumeState(app))
+                            return@withController
+                        }
+                        OfflineSelectionFollowup.PAUSE, OfflineSelectionFollowup.PAUSE_AFTER_PLAY -> {
+                            if (followup == OfflineSelectionFollowup.PAUSE_AFTER_PLAY) {
+                                main { controller.play() }
+                                SystemClock.sleep(300L)
+                            }
+                            withController { other -> main { other.pause() } }
+                            await("The older track stays paused while the missing selection is cancelled") {
+                                PlaybackService.instance?.player?.playWhenReady == false
+                            }
+                            setFixtureWifi(true)
+                            assertEquals("The paused selection must never ask for a link", null, requests.poll(2, TimeUnit.SECONDS))
+                            main { assertFalse(requireNotNull(PlaybackService.instance).player.playWhenReady) }
+                            main { controller.play() }
+                            awaitPlaying(active.id)
+                            return@withController
+                        }
+                        OfflineSelectionFollowup.REPLACE -> {
+                            withController { other ->
+                                main {
+                                    other.setMediaItem(MediaItem.Builder().setMediaId("song:${successor.id}").build())
+                                    other.prepare()
+                                    other.play()
+                                }
+                                awaitPlaying(successor.id)
+                                setFixtureWifi(true)
+                                assertEquals("The superseded selection must never ask for a link", null, requests.poll(2, TimeUnit.SECONDS))
+                                main { assertEquals(successor.id, PlaybackService.instance?.playingTrackKey()?.id) }
+                            }
+                            return@withController
+                        }
+                        OfflineSelectionFollowup.CACHE -> cacheWholeFixtureThroughDataSource(selected, initiallyUsable = true)
+                        OfflineSelectionFollowup.NETWORK -> setFixtureWifi(true)
+                    }
                     awaitPlaying(selected)
                     await("The controller preserves the original following track") {
                         val player = PlaybackService.instance?.player
                         player?.mediaItemCount == 2 && player.getMediaItemAt(1).mediaId == "song:${successor.id}"
                     }
                     main { assertTrue(requireNotNull(PlaybackService.instance).player.currentPosition >= 7_000L) }
-                    if (cacheArrives) assertTrue(requests.isEmpty())
+                    if (followup == OfflineSelectionFollowup.CACHE) assertTrue(requests.isEmpty())
                     else assertEquals(selected to true, requests.poll(3, TimeUnit.SECONDS))
                 }
             } finally {
-                if (!cacheArrives) setFixtureWifi(false)
+                if (followup != OfflineSelectionFollowup.CACHE) setFixtureWifi(false)
                 main {
                     SourceRouter.register(original)
                     app.playback.stopService()

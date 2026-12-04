@@ -238,12 +238,15 @@ class PlaybackService : MediaLibraryService() {
     private var controllerTrialSkip: ControllerTrialSkip? = null
     private var canRestoreCurrentItem = true
     private var awaitingAppSelection = false
-    private val canPersistServiceResume: Boolean get() = canRestoreCurrentItem && !awaitingAppSelection
+    private val canPersistServiceResume: Boolean get() =
+        canRestoreCurrentItem && !awaitingAppSelection && waitingOfflineBrowseSelection != browseSelectionRevision.value
     private var controllerAdvanceSaved = false
     private data class PendingSelection(val revision: Int, val roomGeneration: Long?)
     private data class PendingCompletion(val revision: Int, val item: MediaItem)
     private var pendingSelection: PendingSelection? = null
     private val browseSelectionRevision = MutableStateFlow(0L)
+    private var waitingOfflineBrowseSelection: Long? = null
+    private var rejectedBrowseController: M3MediaSession.ControllerInfo? = null
     private data class ControllerQueueSegment(val items: List<MediaItem>, val references: List<SongItem>? = null)
     private class ControllerQueueFill(
         val earlier: ControllerQueueSegment,
@@ -757,7 +760,7 @@ class PlaybackService : MediaLibraryService() {
         // | 声明「本应用是媒体应用」 | 清单里的 `androidx.media3.session.MediaButtonReceiver` |
         mediaSession = MediaLibrarySession.Builder(this,
             QueueSessionPlayer(player, { onPlaybackNext?.invoke() }, { onPlaybackPrevious?.invoke() },
-                ::interruptPlayback, { resumePlayback(); true }, usesControllerQueue = { controllerOwnsQueue }),
+                ::interruptPlayback, ::resumeFromController, usesControllerQueue = { controllerOwnsQueue }),
             libraryCallback()).build()
 
         player.addListener(object : Player.Listener {
@@ -2082,9 +2085,14 @@ class PlaybackService : MediaLibraryService() {
                 claimBrowsePlaybackIntent()
             }
             val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
-            return resolveBrowseRequest(selection, playRequestGeneration.current, lookup = { owns ->
+            return resolveBrowseRequest(selection, playRequestGeneration.current, selectionController = controller, lookup = { owns ->
                 lookupOnDefaultRoute(deadline, owns, ControllerBrowseSelection::waitsForSource) { route ->
-                    resolveBrowseSelection(mediaItems, startIndex, startPositionMs, deadline, owns, route.online)
+                    val resolved = resolveBrowseSelection(mediaItems, startIndex, startPositionMs, deadline, owns, route.online)
+                    if (resolved.waitsForSource && owns() && waitingOfflineBrowseSelection != selection) {
+                        waitingOfflineBrowseSelection = selection
+                        PlaybackStateManager.revokeServiceResumeIntents(this@PlaybackService)
+                    }
+                    resolved
                 } ?: ControllerBrowseSelection(emptyList(), startIndex, startPositionMs)
             }) { resolved ->
                 if (mediaItems.isNotEmpty() && resolved.items.isEmpty()) return@resolveBrowseRequest null
@@ -2172,6 +2180,7 @@ class PlaybackService : MediaLibraryService() {
     private fun <Resolved : Any, T : Any> resolveBrowseRequest(
         selection: Long,
         playback: Int,
+        selectionController: M3MediaSession.ControllerInfo? = null,
         lookup: suspend (() -> Boolean) -> Resolved,
         reply: (Resolved) -> T?,
     ): ListenableFuture<T> {
@@ -2179,14 +2188,30 @@ class PlaybackService : MediaLibraryService() {
         fun isCurrent() = !future.isCancelled && selection == browseSelectionRevision.value &&
             playRequestGeneration.isCurrent(playback)
         val request = scope.launch {
-            val resolved = resolveUntilInvalidated({
-                browseSelectionRevision.combine(playRequestGeneration.changes) { newSelection, newPlayback ->
-                    newSelection != selection || newPlayback != playback
-                }.first { it }
-            }) { lookup(::isCurrent) }
-            val result = if (resolved != null && isCurrent()) reply(resolved) else null
-            if (result == null) future.setException(UnsupportedOperationException("No playable media at the requested index"))
-            else future.set(result)
+            val result = try {
+                val resolved = resolveUntilInvalidated({
+                    browseSelectionRevision.combine(playRequestGeneration.changes) { newSelection, newPlayback ->
+                        newSelection != selection || newPlayback != playback
+                    }.first { it }
+                }) { lookup(::isCurrent) }
+                if (resolved != null && isCurrent()) reply(resolved) else null
+            } finally {
+                if (selectionController != null && waitingOfflineBrowseSelection == selection) {
+                    waitingOfflineBrowseSelection = null
+                }
+            }
+            if (result != null) {
+                future.set(result)
+            } else {
+                // Media3 drains commands from the same controller while the failed reply is delivered.
+                val previous = rejectedBrowseController
+                rejectedBrowseController = selectionController ?: previous
+                try {
+                    future.setException(UnsupportedOperationException("No playable media at the requested index"))
+                } finally {
+                    rejectedBrowseController = previous
+                }
+            }
         }
         future.addListener({ if (future.isCancelled) request.cancel() }, MoreExecutors.directExecutor())
         request.invokeOnCompletion { failure -> if (failure != null) future.setException(failure) }
@@ -3338,6 +3363,12 @@ class PlaybackService : MediaLibraryService() {
     private fun PlaybackStateManager.SavedState.forExplicitResume(): PlaybackStateManager.SavedState =
         if (resumeNetworkDeadlineMs == null) this
         else copy(resumeNetworkDeadlineMs = System.currentTimeMillis() + PlaybackRecovery.RETRY_WINDOW_MS)
+
+    private fun resumeFromController(): Boolean {
+        val rejected = rejectedBrowseController
+        if (rejected == null || mediaSession?.controllerForCurrentRequest != rejected) resumePlayback()
+        return true
+    }
 
     private fun resumePlayback(startId: Int = 0) {
         if (playbackTransitionJob?.isActive == true || resumePendingServicePlayback(startId)) return
