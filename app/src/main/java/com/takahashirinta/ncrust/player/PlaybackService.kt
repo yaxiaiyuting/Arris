@@ -1168,6 +1168,13 @@ class PlaybackService : MediaLibraryService() {
             }
             "pause_failed" -> {
                 if (!playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1))) return playbackStartMode()
+                if (activePhoneServiceRestart() != null) {
+                    if (intent.getBooleanExtra("waitingForNetwork", false)) {
+                        player.pause()
+                        return START_STICKY
+                    }
+                    cancelPlaybackTransition()
+                }
                 pendingSelection = null
                 if (recoveryTrack() != null) playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
                 player.pause()
@@ -1697,7 +1704,7 @@ class PlaybackService : MediaLibraryService() {
         fill.upcomingLookup?.cancel()
     }
 
-    private fun cancelPlaybackTransition() {
+    private fun cancelPlaybackTransition(keepServiceResumeIntent: Boolean = false) {
         controllerTrialSkip = null
         pausedControllerSourceFailure = null
         pendingServiceRestart = null
@@ -1706,7 +1713,7 @@ class PlaybackService : MediaLibraryService() {
         playbackTransitionJob = null
         if (pending?.isActive == true) {
             pending.cancel()
-            PlaybackStateManager.saveServiceResumeIntent(this, false)
+            if (!keepServiceResumeIntent) PlaybackStateManager.saveServiceResumeIntent(this, false)
         }
     }
 
@@ -1732,18 +1739,47 @@ class PlaybackService : MediaLibraryService() {
         awaitingAppSelection = true
     }
 
-    internal fun waitForPlaybackSelection(revision: Int, room: Long? = null, startPlaying: Boolean = true) {
+    internal fun waitForPlaybackSelection(
+        revision: Int, room: Long? = null, startPlaying: Boolean = true, serviceRecoveryDeadlineMs: Long? = null,
+    ) {
         if (!playRequestGeneration.isCurrent(revision) ||
             room != null && !TogetherSession.isCurrentFollow(room)
         ) return
-        cancelPlaybackTransition()
+        val restart = pendingServiceRestart?.takeIf {
+            startPlaying && serviceRecoveryDeadlineMs != null &&
+                it.saved.resumeNetworkDeadlineMs == serviceRecoveryDeadlineMs
+        }
+        cancelPlaybackTransition(keepServiceResumeIntent = restart != null)
         cancelControllerFill()
         playlistOwner = PlaylistOwner.APP
         resetPlaybackRecovery()
         clearPendingNext()
+        pendingSelection = if (startPlaying) PendingSelection(revision, room) else null
+        if (restart != null && serviceRecoveryDeadlineMs != null) {
+            val handoff = restart.copy(revision = revision)
+            pendingServiceRestart = handoff
+            playbackTransitionJob = scope.launch {
+                delay((serviceRecoveryDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L))
+                expirePhoneServiceRestart(handoff)
+            }
+        }
         player.stop()
         player.clearMediaItems()
-        pendingSelection = if (startPlaying) PendingSelection(revision, room) else null
+    }
+
+    private fun activePhoneServiceRestart(): ServiceRestart? =
+        pendingServiceRestart?.takeIf {
+            it.saved.resumeNetworkDeadlineMs != null && pendingSelection?.revision == it.revision &&
+                ownsServiceRestart(it.revision)
+        }
+
+    private fun expirePhoneServiceRestart(restart: ServiceRestart) {
+        if (activePhoneServiceRestart() !== restart) return
+        pendingSelection = null
+        cancelPlaybackTransition()
+        PlaybackStateManager.saveServiceResumeIntent(this, false)
+        onPlaybackInterrupted?.invoke()
+        stopSelfResult(restart.startId)
     }
 
     internal fun stagePausedSelection(track: TrackKey, title: String, artist: String, artwork: String) {
@@ -1839,6 +1875,12 @@ class PlaybackService : MediaLibraryService() {
         if ((room != null && !TogetherSession.isCurrentFollow(room)) || (intent.hasExtra("playRevision") &&
                 !playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1)))
         ) return false
+        val restart = activePhoneServiceRestart()
+        val deadline = restart?.saved?.resumeNetworkDeadlineMs
+        if (restart != null && deadline != null && deadline <= System.currentTimeMillis()) {
+            expirePhoneServiceRestart(restart)
+            return false
+        }
         val songId = intent.getLongExtra("songId", -1L)
         val identity = playbackRequestIdentity(
             null, true, songId,
@@ -3861,6 +3903,7 @@ class PlaybackService : MediaLibraryService() {
         com.takahashirinta.ncrust.audio.EqualizerController.release()
         Log.d("PlaybackService", "onDestroy")
         LiveUpdateNotifier.cancel(this, LiveUpdateKind.PLAYBACK)
+        if (activePhoneServiceRestart() != null) onPlaybackInterrupted?.invoke()
         instance = null
         isServiceStarted = false
         progressJob?.cancel()

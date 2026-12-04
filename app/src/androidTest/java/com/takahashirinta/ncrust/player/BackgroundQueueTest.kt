@@ -2426,6 +2426,128 @@ class BackgroundQueueTest {
     fun aNewAppIntentRevokesTheOfflineRestartBeforeTheNewTrackIsKnown() = verifyAppOfflineRestart(newIntent = true)
 
     @Test
+    fun aSecondPhoneServiceRecreationKeepsTheCheckpointDuringOnlineLookup() =
+        verifyPendingPhoneRecovery(PhoneRecoveryFollowUp.RECREATE)
+
+    @Test
+    fun anExpiredPhoneRecoveryCancelsThePendingOnlineLookup() =
+        verifyPendingPhoneRecovery(PhoneRecoveryFollowUp.EXPIRE)
+
+    @Test
+    fun aPhoneNetworkRetryKeepsTheOriginalServiceRecoveryDeadline() =
+        verifyPendingPhoneRecovery(PhoneRecoveryFollowUp.RETRY)
+
+    private enum class PhoneRecoveryFollowUp { RECREATE, EXPIRE, RETRY }
+
+    private fun verifyPendingPhoneRecovery(followUp: PhoneRecoveryFollowUp) {
+        val tracks = prepareTracks(gapless = false)
+        val selected = tracks[1]
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        val requests = LinkedBlockingQueue<Int>()
+        val cancelled = CompletableDeferred<Unit>()
+        val allowResult = CompletableDeferred<Unit>()
+        val inFlight = AtomicInteger()
+        val recovered = "asset:///playback-regression-silence.wav?phone-recovery-restart"
+        val scenario = launchQueue(tracks, startIndex = 1)
+        try {
+            awaitPlaying(selected.id)
+            val first = onMain { requireNotNull(PlaybackService.instance) }
+            main {
+                first.onStartCommand(PlaybackCommands.intent(app).putExtra("action", "seek")
+                    .putExtra("position", 8_000L), 0, 0)
+                SourceRouter.register(object : MusicSourceProvider by original {
+                    private val attempts = AtomicInteger()
+
+                    override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome {
+                        if (song.id != selected.id) return ResolveOutcome.ok(SongUrlResult(recovered, level))
+                        val attempt = attempts.incrementAndGet()
+                        requests.add(attempt)
+                        if (attempt == 1 && followUp == PhoneRecoveryFollowUp.RETRY) {
+                            return ResolveOutcome.failed(ResolveFailureKind.NETWORK, MusicSource.NETEASE)
+                        }
+                        inFlight.incrementAndGet()
+                        try {
+                            allowResult.await()
+                        } finally {
+                            inFlight.decrementAndGet()
+                            if (!allowResult.isCompleted) cancelled.complete(Unit)
+                        }
+                        return ResolveOutcome.ok(SongUrlResult(recovered, level))
+                    }
+                })
+            }
+            await("The phone queue writes the explicit seek") {
+                val saved = PlaybackStateManager.serviceResumeState(app)
+                saved?.songId == selected.id && (saved.resumePositionMs ?: 0L) >= 8_000L
+            }
+            removeTask(scenario)
+            main { first.stopSelf() }
+            await("The original phone service is released") { PlaybackService.instance == null }
+            assertTrue(OfflineAudioCache.removeSong(app, selected.id))
+            setFixtureWifi(true)
+            val windowMs = if (followUp == PhoneRecoveryFollowUp.EXPIRE) 6_000L else 60_000L
+            val deadline = System.currentTimeMillis() + windowMs
+            PlaybackStateManager.saveServiceNetworkRecoveryIntent(app, deadline)
+            val checkpoint = requireNotNull(PlaybackStateManager.serviceResumeState(app))
+            val savedPosition = requireNotNull(checkpoint.resumePositionMs)
+            assertTrue("The original queue saved its seek: $savedPosition", savedPosition in 8_000L..15_999L)
+
+            var restarted = startServiceForSystemCallback(Service.START_STICKY)
+            assertEquals(1, requests.poll(8, TimeUnit.SECONDS))
+            if (followUp == PhoneRecoveryFollowUp.RETRY) assertEquals(2, requests.poll(8, TimeUnit.SECONDS))
+            main {
+                val pending = requireNotNull(PlaybackStateManager.serviceResumeState(app)) {
+                    "The phone takeover needs to retain the network recovery checkpoint while resolving the link"
+                }
+                assertEquals(selected.id, pending.songId)
+                assertEquals(checkpoint.resumePositionMs, pending.resumePositionMs)
+                assertEquals(deadline, pending.resumeNetworkDeadlineMs)
+            }
+            when (followUp) {
+                PhoneRecoveryFollowUp.RECREATE -> {
+                    main { restarted.stopSelf() }
+                    await("The phone lookup is cancelled when its service is released") {
+                        PlaybackService.instance == null && cancelled.isCompleted && inFlight.get() == 0
+                    }
+                    requests.clear()
+                    restarted = startServiceForSystemCallback(Service.START_STICKY)
+                    assertTrue(requireNotNull(requests.poll(8, TimeUnit.SECONDS)) > 1)
+                    allowResult.complete(Unit)
+                }
+                PhoneRecoveryFollowUp.EXPIRE -> {
+                    await("The original deadline stops the phone lookup") {
+                        System.currentTimeMillis() >= deadline && cancelled.isCompleted && inFlight.get() == 0 &&
+                            PlaybackStateManager.serviceResumeState(app) == null && !app.playback.isBuffering.value
+                    }
+                    main {
+                        assertFalse(restarted.hasPlayableItem())
+                        assertFalse(app.playback.isPlaying.value)
+                    }
+                    return
+                }
+                PhoneRecoveryFollowUp.RETRY -> allowResult.complete(Unit)
+            }
+            awaitPlaying(selected.id)
+            main {
+                val position = restarted.player.currentPosition
+                assertTrue("The phone resumes near $savedPosition ms: $position", position in savedPosition..savedPosition + 3_000L)
+                assertEquals(1, app.playback.queue.index)
+            }
+        } finally {
+            allowResult.complete(Unit)
+            setFixtureWifi(false)
+            scenario.close()
+            ActivityScenario.launch(MainActivity::class.java).use {
+                it.onActivity {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                    PlaybackStateManager.clearSongPosition(app, selected.id)
+                }
+            }
+        }
+    }
+
+    @Test
     fun systemRestartKeepsThePhoneQueuesNewTrackAtItsActualStart() {
         val tracks = prepareTracks(gapless = true).take(2)
         val selected = tracks[1]

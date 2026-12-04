@@ -289,6 +289,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         val artwork: String, val positionMs: Long, val privilege: SongPrivilege?,
         val roomGeneration: Long? = null, val startPlaying: Boolean = true,
         val resumeFileVariant: String? = null,
+        val serviceRecoveryDeadlineMs: Long? = null,
     )
     private var latestRetryRequest: RetryRequest? = null
 
@@ -317,7 +318,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             playSong(saved.track.id, saved.title, saved.artist, saved.artwork, level,
                 saved.track.source.key, saved.track.sourceId, saved.track.mediaId,
                 saved.positionMs, PlayOrigin.QUALITY_RETRY, saved.privilege,
-                roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying, resumeFileVariant = saved.resumeFileVariant)
+                roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying, resumeFileVariant = saved.resumeFileVariant,
+                serviceRecoveryDeadlineMs = saved.serviceRecoveryDeadlineMs)
         }
     }
 
@@ -376,13 +378,21 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         playSong(saved.track.id, saved.title, saved.artist, saved.artwork, lastRequestedLevel,
             saved.track.source.key, saved.track.sourceId, saved.track.mediaId,
             position, PlayOrigin.QUALITY_RETRY, saved.privilege,
-            roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying, resumeFileVariant = saved.resumeFileVariant)
+            roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying, resumeFileVariant = saved.resumeFileVariant,
+            serviceRecoveryDeadlineMs = saved.serviceRecoveryDeadlineMs)
     }
 
-    private fun submitResolvedPlayback(intent: Intent) {
+    private fun submitResolvedPlayback(intent: Intent, startPlaying: Boolean) {
         if (PlaybackService.instance?.submitResolvedPlayback(intent) != true) {
             getApplication<Application>().startForegroundService(intent)
         }
+        val revision = intent.getIntExtra("playRevision", -1)
+        if (!playGate.isCurrent(revision)) return
+        val request = latestRetryRequest
+        if (request?.revision == revision && request.serviceRecoveryDeadlineMs != null) {
+            latestRetryRequest = request.copy(serviceRecoveryDeadlineMs = null)
+        }
+        isPlaying.value = startPlaying
     }
 
     private fun invalidatePlaybackIntent() {
@@ -1720,12 +1730,15 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         roomGeneration: Long? = null,
         startPlaying: Boolean = true,
         resumeFileVariant: String? = null,
+        serviceRecoveryDeadlineMs: Long? = null,
     ) {
         fun roomStillOwnsRequest() = roomGeneration == null ||
             com.takahashirinta.ncrust.listen.TogetherSession.isCurrentFollow(roomGeneration)
-        if (!roomStillOwnsRequest()) return
+        fun withinServiceRecoveryWindow() =
+            serviceRecoveryDeadlineMs == null || System.currentTimeMillis() < serviceRecoveryDeadlineMs
+        if (!roomStillOwnsRequest() || !withinServiceRecoveryWindow()) return
         if (origin == PlayOrigin.USER || origin == PlayOrigin.AUTO_NEXT) {
-            revokeServiceResumeForNewSelection()
+            if (serviceRecoveryDeadlineMs == null) revokeServiceResumeForNewSelection()
             listeningClock.restartOnNextBegin(songId)
         }
         playbackRetries.cancel()
@@ -1777,8 +1790,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         recovery.begin(wanted = startPlaying)
         // Tell the UI which song was requested before any IO. Never leave old audio playing
         // beneath a new request, or reuse the old duration/position when that request fails.
-        if (origin != PlayOrigin.QUALITY_SWITCH && origin != PlayOrigin.QUALITY_RETRY) {
-            PlaybackService.instance?.waitForPlaybackSelection(fetchVersion, roomGeneration, startPlaying)
+        val replacesSelection = origin != PlayOrigin.QUALITY_SWITCH && origin != PlayOrigin.QUALITY_RETRY
+        if (replacesSelection || serviceRecoveryDeadlineMs != null) {
+            PlaybackService.instance?.waitForPlaybackSelection(fetchVersion, roomGeneration, startPlaying, serviceRecoveryDeadlineMs)
+        }
+        if (replacesSelection) {
             playingIdentity.clear()
             currentPosition.value = 0L
             duration.value = 0L
@@ -1833,6 +1849,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         val cachedSeek = if (resumeMs > 0L) CachedSeek(resumeFileVariant) else null
         latestRetryRequest = RetryRequest(
             track, fetchVersion, title, artist, artworkUrl, resumeMs, effectivePrivilege, roomGeneration, startPlaying, resumeFileVariant,
+            serviceRecoveryDeadlineMs,
         )
         currentPosition.value = resumeMs
         resumedFromMs.value = resumeMs
@@ -1912,13 +1929,12 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 putExtra("sourceId", sourceId)
                 putExtra("mediaId", mediaId)
             }
-            submitResolvedPlayback(intent)
-            isPlaying.value = startPlaying
+            submitResolvedPlayback(intent, startPlaying)
             return
         }
 
         val account = track.source.playbackAccountRevision()
-        fun ownsSelection() = playGate.isCurrent(fetchVersion) && roomStillOwnsRequest()
+        fun ownsSelection() = playGate.isCurrent(fetchVersion) && roomStillOwnsRequest() && withinServiceRecoveryWindow()
         fun restartWithCurrentAccount(): Boolean {
             if (track.source.playbackAccountRevision() == account) return false
             Log.i(TAG_TRACK, "fetch discarded after login changed: songId=$songId gen=$fetchVersion")
@@ -1927,6 +1943,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 sourceKey = ref.source, sourceId = sourceId, mediaId = mediaId,
                 startPositionMs = resumeMs, origin = origin, privilege = effectivePrivilege,
                 roomGeneration = roomGeneration, startPlaying = startPlaying, resumeFileVariant = resumeFileVariant,
+                serviceRecoveryDeadlineMs = serviceRecoveryDeadlineMs,
             )
             return true
         }
@@ -1983,8 +2000,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                         putExtra("sourceId", sourceId)
                         putExtra("mediaId", mediaId)
                     }
-                    submitResolvedPlayback(intent)
-                    isPlaying.value = startPlaying
+                    submitResolvedPlayback(intent, startPlaying)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // v2.1.5：协程取消**不是**错误，必须原样抛出。
@@ -2104,6 +2120,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                         mediaId = currentSongMediaId,
                         origin = PlayOrigin.QUALITY_RETRY,
                         privilege = lastSongPrivilege,
+                        serviceRecoveryDeadlineMs = latestRetryRequest?.serviceRecoveryDeadlineMs,
                     )
                 } else {
                     stopForQualityFailure(songId, "请求档位 $requested 取不到可播放链接")
@@ -2360,6 +2377,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         val intent = com.takahashirinta.ncrust.player.PlaybackCommands.intent(getApplication()).apply {
             putExtra("action", "pause_failed")
             putExtra("playRevision", playGate.current)
+            putExtra("waitingForNetwork", true)
         }
         runCatching { getApplication<Application>().startService(intent) }
     }
@@ -2967,7 +2985,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         playSong(track.id, currentSongName.value.orEmpty(), currentSongArtist.value.orEmpty(),
             currentSongArtwork.value.orEmpty(), sourceKey = track.source.key,
             sourceId = track.sourceId, mediaId = track.mediaId, startPositionMs = saved.resumePositionMs ?: -1L,
-            privilege = lastSongPrivilege, resumeFileVariant = saved.resumeFileVariant)
+            privilege = lastSongPrivilege, resumeFileVariant = saved.resumeFileVariant,
+            serviceRecoveryDeadlineMs = saved.resumeNetworkDeadlineMs)
         return true
     }
 
