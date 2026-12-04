@@ -1465,6 +1465,76 @@ class BackgroundQueueTest {
     fun anAppendStaysBehindTheOriginalSuccessorWhenTheCurrentSourceChanges() =
         verifyAppendBehindWaitingSuccessor(WaitingSuccessorFollowup.REPLACE_LINK)
 
+    @Test
+    fun restoringEarlierTracksDoesNotHoldAnAppendAfterTheOriginalSuccessor() {
+        val (warmup, current, appended) = prepareTracks(gapless = false)
+        val history = 962_377L
+        val successor = 962_378L
+        assertTrue(OfflineAudioCache.removeSong(app, history))
+        assertTrue(OfflineAudioCache.removeSong(app, successor))
+        val queryingHistory = CompletableDeferred<Unit>()
+        val releaseHistory = CompletableDeferred<Unit>()
+        val finishedHistory = CompletableDeferred<Unit>()
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        launchQueue(listOf(warmup)).use {
+            awaitPlaying(warmup.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            fun timeline() = List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                if (song.id == history) {
+                                    queryingHistory.complete(Unit)
+                                    try {
+                                        releaseHistory.await()
+                                    } finally {
+                                        finishedHistory.complete(Unit)
+                                    }
+                                }
+                                return SongUrlResult("asset:///playback-regression-silence.wav?history=${song.id}", level)
+                            }
+                        })
+                        val items = listOf(history, current.id, successor).map {
+                            MediaItem.Builder().setMediaId("song:$it").build()
+                        }
+                        controller.setMediaItems(items, 1, 0L)
+                        controller.prepare()
+                        controller.play()
+                    }
+                    awaitPlaying(current.id)
+                    main {
+                        controller.addMediaItem(MediaItem.Builder().setMediaId("song:${appended.id}").build())
+                        controller.seekTo(0, 10_000L)
+                    }
+                    await("The cached append has been accepted behind the original successor", 4_000L) {
+                        service.player.currentPosition >= 10_000L && service.player.mediaItemCount == 1
+                    }
+                    finishCurrentTrack()
+                    await("The current track ends while offline") { service.player.playbackState == Player.STATE_ENDED }
+                    setFixtureWifi(true)
+                    awaitPlaying(successor)
+                    await("The earlier track is still being resolved", 4_000L) { queryingHistory.isCompleted }
+                    val ready = listOf(current.id, successor, appended.id).map { "song:$it" }
+                    await("The ready append is visible while the earlier track is still resolving", 4_000L) { timeline() == ready }
+                    assertFalse("The earlier lookup was still active when the append became visible", finishedHistory.isCompleted)
+                    releaseHistory.complete(Unit)
+                    await("The history is restored at the front of the queue") { timeline() == listOf("song:$history") + ready }
+                }
+            } finally {
+                releaseHistory.cancel()
+                setFixtureWifi(false)
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+                OfflineAudioCache.removeSong(app, history)
+                OfflineAudioCache.removeSong(app, successor)
+            }
+        }
+    }
+
     private enum class WaitingSuccessorFollowup { CACHE, DEADLINE, RESTART, EVICTION, NETWORK, REPLACE_LINK }
 
     private fun verifyAppendBehindWaitingSuccessor(followup: WaitingSuccessorFollowup) {

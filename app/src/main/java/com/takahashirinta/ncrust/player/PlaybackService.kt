@@ -272,6 +272,7 @@ class PlaybackService : MediaLibraryService() {
         var waitsAfterOutage: Boolean,
     ) {
         var job: Job? = null
+        val successorsDone = CompletableDeferred<Unit>()
     }
     private var pendingControllerFill: ControllerQueueFill? = null
     private class ControllerAppendRequest(val selection: Long, val playback: Int) {
@@ -1714,7 +1715,9 @@ class PlaybackService : MediaLibraryService() {
     private fun restoreControllerQueue(fill: ControllerQueueFill) {
         fill.job = scope.launch {
             try {
-                if (!restoreControllerSuccessors(fill)) return@launch
+                val restored = restoreControllerSuccessors(fill)
+                fill.successorsDone.complete(Unit)
+                if (!restored) return@launch
                 val earlier = lookupDeferredControllerItems(fill.earlier, { ownsControllerFill(fill) }, fill.deadline,
                     fill.earlier.items.lastIndex).batch.items
                 if (!controllerFillStillInstalled(fill)) return@launch
@@ -1723,6 +1726,7 @@ class PlaybackService : MediaLibraryService() {
                 persistPlaybackState(hasActivePlaybackIntent())
             } finally {
                 if (pendingControllerFill === fill) pendingControllerFill = null
+                fill.successorsDone.complete(Unit)
             }
         }
     }
@@ -1828,6 +1832,7 @@ class PlaybackService : MediaLibraryService() {
         pendingControllerFill = null
         fill.job?.cancel()
         fill.upcomingLookup?.cancel()
+        fill.successorsDone.complete(Unit)
     }
 
     private fun cancelPlaybackTransition(keepServiceResumeIntent: Boolean = false) {
@@ -2410,7 +2415,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun controllerFillBefore(index: Int): Job? =
-        pendingControllerFill?.takeIf { it.upcoming != null && index >= it.upcomingInsertionIndex }?.job
+        pendingControllerFill?.takeIf { it.upcoming != null && index >= it.upcomingInsertionIndex }?.successorsDone
 
     private suspend fun awaitEarlierControllerFill(firstFill: Job, append: PendingControllerAppend, deadline: Long) {
         withTimeoutOrNull(deadline - SystemClock.elapsedRealtime()) {
