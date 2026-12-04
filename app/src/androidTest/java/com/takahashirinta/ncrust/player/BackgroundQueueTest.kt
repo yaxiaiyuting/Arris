@@ -4649,6 +4649,7 @@ class BackgroundQueueTest {
         assertTrue(OfflineAudioCache.removeSong(app, selected))
         try {
             awaitPlaying(previous.id)
+            setFixtureWifi(true)
             val service = onMain { requireNotNull(PlaybackService.instance) }
             withController { controller ->
                 main {
@@ -4677,6 +4678,7 @@ class BackgroundQueueTest {
                 service.stopSelf()
             }
             await("The original service was released") { PlaybackService.instance == null }
+            setFixtureWifi(false)
             val fresh = startServiceForSystemCallback(Service.START_STICKY)
             setFixtureWifi(true)
             await("The recreated service is waiting for the original track's link") { started.isCompleted }
