@@ -1643,8 +1643,8 @@ class PlaybackService : MediaLibraryService() {
     private fun ControllerQueueFill.matches(items: List<MediaItem>): Boolean =
         items.size == installed.size && hasInstalledPrefix(items)
 
-    private fun ControllerQueueFill.hasInstalledPrefix(items: List<MediaItem>): Boolean =
-        items.size >= installed.size && installed.indices.all { sameControllerLink(installed[it], items[it]) }
+    private fun ControllerQueueFill.hasInstalledPrefix(items: List<MediaItem>, count: Int = installed.size): Boolean =
+        items.size >= count && (0 until count).all { sameControllerLink(installed[it], items[it]) }
 
     private fun sameControllerLink(expected: MediaItem, actual: MediaItem): Boolean {
         val details = expected.browseDetails
@@ -1707,6 +1707,11 @@ class PlaybackService : MediaLibraryService() {
         }
         if (fill.hasInstalledPrefix(timeline)) {
             if (timeline.size > fill.installed.size) fill.installed = timeline
+        } else if (fill.upcoming != null && fill.upcomingInsertionIndex > 0 &&
+            fill.hasInstalledPrefix(timeline, fill.upcomingInsertionIndex)
+        ) {
+            // The visible suffix follows the slot reserved for the original successors.
+            fill.installed = timeline
         } else if (!fill.adoptDeletions(timeline) && !fill.adoptAdditionsAndMoves(timeline)) {
             cancelControllerFill()
         }

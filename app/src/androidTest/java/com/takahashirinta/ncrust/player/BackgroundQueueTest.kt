@@ -1124,16 +1124,22 @@ class BackgroundQueueTest {
     fun insertingBeforeTheCurrentControllerItemKeepsTheOriginalPendingTracks() =
         verifyAppendDuringControllerFill(ControllerFillEdit.INSERT)
 
-    private enum class ControllerFillEdit { REPLACE_LINK, REMOVE, MOVE, INSERT }
+    @Test
+    fun replacingAnAppendedControllerItemKeepsTheOriginalPendingTracks() =
+        verifyAppendDuringControllerFill(ControllerFillEdit.REPLACE_APPEND)
+
+    private enum class ControllerFillEdit { REPLACE_LINK, REMOVE, MOVE, INSERT, REPLACE_APPEND }
 
     private fun verifyAppendDuringControllerFill(edit: ControllerFillEdit) {
         val active = prepareTracks(gapless = false).first()
         val tracks = (961_156L..961_159L).toList()
         val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val replacement = 962_379L
         val expected = when (edit) {
             ControllerFillEdit.REPLACE_LINK -> tracks
             ControllerFillEdit.REMOVE -> tracks.dropLast(1)
             ControllerFillEdit.MOVE, ControllerFillEdit.INSERT -> listOf(tracks[0], tracks[3], tracks[1], tracks[2])
+            ControllerFillEdit.REPLACE_APPEND -> tracks.dropLast(1) + replacement
         }
         val waiting = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -1183,6 +1189,13 @@ class BackgroundQueueTest {
                                 service.player.getMediaItemAt(0).mediaId == "song:${tracks.last()}"
                             }
                         }
+                        ControllerFillEdit.REPLACE_APPEND -> {
+                            val item = MediaItem.Builder().setMediaId("song:$replacement").build()
+                            main { controller.replaceMediaItems(1, 2, listOf(item)) }
+                            await("The explicit replacement is visible after the current track") {
+                                service.player.getMediaItemAt(1).mediaId == "song:$replacement"
+                            }
+                        }
                         ControllerFillEdit.REPLACE_LINK -> replaceCurrentControllerLink(service, tracks[1])
                         ControllerFillEdit.INSERT -> Unit
                     }
@@ -1196,9 +1209,9 @@ class BackgroundQueueTest {
                         controller.seekToNextMediaItem()
                     }
                     awaitPlaying(tracks[2])
-                    if (edit == ControllerFillEdit.REPLACE_LINK) {
+                    if (edit == ControllerFillEdit.REPLACE_LINK || edit == ControllerFillEdit.REPLACE_APPEND) {
                         main { controller.seekToNextMediaItem() }
-                        awaitPlaying(tracks.last())
+                        awaitPlaying(expected.last())
                     }
                 }
             } finally {
