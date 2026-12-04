@@ -1344,6 +1344,53 @@ class BackgroundQueueTest {
         verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.CACHE)
 
     @Test
+    fun anAppendAfterAnOfflineSelectionFollowsTheNewSelection() {
+        val (current, appended) = prepareTracks(gapless = false)
+        val selected = 962_374L
+        assertTrue(OfflineAudioCache.removeSong(app, selected))
+        val requests = LinkedBlockingQueue<Long>()
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        launchQueue(listOf(current)).use {
+            awaitPlaying(current.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                                requests.add(song.id)
+                                return null
+                            }
+                        })
+                        controller.setMediaItem(MediaItem.Builder().setMediaId("song:$selected").build(), 2_000L)
+                        controller.prepare()
+                        controller.play()
+                        controller.addMediaItem(MediaItem.Builder().setMediaId("song:${appended.id}").build())
+                        controller.seekTo(0, 10_000L)
+                    }
+                    await("The old file keeps playing while the selection waits", 4_000L) {
+                        service.playingTrackKey()?.id == current.id && service.player.currentPosition >= 10_000L
+                    }
+                    cacheWholeFixtureThroughDataSource(selected, initiallyUsable = true)
+                    awaitPlaying(selected)
+                    await("The append follows the newly selected track") {
+                        service.player.mediaItemCount == 2 && service.player.getMediaItemAt(1).mediaId == "song:${appended.id}"
+                    }
+                    main { controller.seekToNextMediaItem() }
+                    awaitPlaying(appended.id)
+                    assertTrue(requests.isEmpty())
+                }
+            } finally {
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+                OfflineAudioCache.removeSong(app, selected)
+            }
+        }
+    }
+
+    @Test
     fun aCachedControllerTrackKeepsItsUncachedSuccessorUntilTheNetworkReturns() =
         verifyOfflineControllerSuccessor(OfflineSuccessorFollowup.NETWORK)
 

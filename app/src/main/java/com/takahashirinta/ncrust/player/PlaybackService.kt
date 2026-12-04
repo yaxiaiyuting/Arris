@@ -246,14 +246,22 @@ class PlaybackService : MediaLibraryService() {
     private data class PendingCompletion(val revision: Int, val item: MediaItem)
     private var pendingSelection: PendingSelection? = null
     private val browseSelectionRevision = MutableStateFlow(0L)
-    private class OfflineBrowseSelection(val selection: Long, val playback: Int, var playWhenReady: Boolean) {
+    private class OfflineBrowseSelection(
+        val selection: Long, val playback: Int, val controller: M3MediaSession.ControllerInfo, var playWhenReady: Boolean,
+    ) {
         var prepare = false
+        val appends = mutableListOf<SelectionAppend>()
     }
     private var pendingOfflineBrowseSelection: OfflineBrowseSelection? = null
     private var rejectedBrowseController: M3MediaSession.ControllerInfo? = null
     private data class ControllerQueueSegment(val items: List<MediaItem>, val references: List<SongItem>? = null)
     private data class ControllerQueueLookup(val batch: BrowseBatch, val online: Boolean)
     private enum class ControllerCacheWait { NONE, ANY_READY, READY_PREFIX }
+    private data class ControllerAppendEdit(
+        val requested: List<MediaItem>, val ready: List<IndexedValue<MediaItem>>,
+        val remaining: List<IndexedValue<MediaItem>>, val deadline: Long,
+    )
+    private data class SelectionAppend(val index: Int?, val edit: ControllerAppendEdit)
     private class ControllerQueueFill(
         val earlier: ControllerQueueSegment,
         var upcoming: ControllerQueueSegment?,
@@ -2141,12 +2149,16 @@ class PlaybackService : MediaLibraryService() {
                     ?: ControllerQueueLookup(BrowseBatch(emptyList(), emptySet()), online = true)
             }) { resolved ->
                 val ready = resolved.batch.items.map { it.value }
-                if (ready.isNotEmpty()) extendControllerOwnership()
+                val pendingSelection = activeOfflineBrowseSelection()?.takeIf { it.controller == controller }
+                if (pendingSelection == null && ready.isNotEmpty()) extendControllerOwnership()
                 val remaining = if (resolved.online) emptyList() else unresolvedControllerItems(mediaItems, resolved.batch)
                 val originalSuccessorsPending = !resolved.online && pendingControllerFill?.upcoming != null
-                if (remaining.isNotEmpty() || originalSuccessorsPending && ready.isNotEmpty()) {
-                    val addition = QueueSessionPlayer.DeferredAddition(ready) { index ->
-                        waitForControllerAppend(index, mediaItems, resolved.batch.items, remaining, selection, playback, deadline)
+                if (remaining.isNotEmpty() || ready.isNotEmpty() && (originalSuccessorsPending || pendingSelection != null)) {
+                    val edit = ControllerAppendEdit(mediaItems, resolved.batch.items, remaining, deadline)
+                    val addition = QueueSessionPlayer.DeferredAddition(ready, ::extendControllerOwnership) { index ->
+                        if (pendingSelection != null && activeOfflineBrowseSelection() === pendingSelection) {
+                            pendingSelection.appends += SelectionAppend(index.takeIf { it < player.mediaItemCount }, edit)
+                        } else waitForControllerAppend(index, edit, selection, playback)
                     }
                     return@resolveBrowseRequest mutableListOf(addition.asMediaItem())
                 }
@@ -2191,7 +2203,7 @@ class PlaybackService : MediaLibraryService() {
             }
             return resolveBrowseRequest(selection, playback, selectionController = controller, lookup = { lookup(it, wait = false) }) { resolved ->
                 if (resolved.waitsForSource) {
-                    waitForOfflineBrowseSelection(selection, owner, claimIntent = !supersedesPlaybackIntent) {
+                    waitForOfflineBrowseSelection(selection, owner, controller, claimIntent = !supersedesPlaybackIntent) {
                         lookup(it, wait = true)
                     }
                     return@resolveBrowseRequest M3MediaSession.MediaItemsWithStartPosition(
@@ -2292,10 +2304,10 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun waitForControllerAppend(
-        index: Int, requested: List<MediaItem>, ready: List<IndexedValue<MediaItem>>, remaining: List<IndexedValue<MediaItem>>,
-        selection: Long, playback: Int, deadline: Long,
+        index: Int, edit: ControllerAppendEdit, selection: Long, playback: Int,
     ) {
         if (!ownsBrowseRequest(selection, playback)) return
+        val (requested, ready, remaining, deadline) = edit
         extendControllerOwnership()
         val insertion = index.coerceAtMost(player.mediaItemCount)
         // An appended track must wait behind an earlier offline successor at the same gap.
@@ -2409,12 +2421,12 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun waitForOfflineBrowseSelection(
-        selection: Long, owner: PlaylistOwner, claimIntent: Boolean,
+        selection: Long, owner: PlaylistOwner, controller: M3MediaSession.ControllerInfo, claimIntent: Boolean,
         lookup: suspend (() -> Boolean) -> ControllerBrowseSelection,
     ) {
         if (claimIntent) claimBrowsePlaybackIntent()
         val playback = playRequestGeneration.current
-        val pending = OfflineBrowseSelection(selection, playback, player.playWhenReady)
+        val pending = OfflineBrowseSelection(selection, playback, controller, player.playWhenReady)
         pendingOfflineBrowseSelection = pending
         awaitingAppSelection = false
         resetPlaybackRecovery()
@@ -2433,6 +2445,10 @@ class PlaybackService : MediaLibraryService() {
                 else player.setMediaItems(resolved.items, resolved.index, resolved.positionMs)
                 player.playWhenReady = pending.playWhenReady
                 if (pending.prepare || pending.playWhenReady) player.prepare()
+                for (append in pending.appends) {
+                    val index = (append.index ?: player.mediaItemCount).coerceAtMost(player.mediaItemCount)
+                    waitForControllerAppend(index, append.edit.recheckPreparedAppends(), selection, playback)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -2441,6 +2457,14 @@ class PlaybackService : MediaLibraryService() {
                 if (pendingOfflineBrowseSelection === pending) pendingOfflineBrowseSelection = null
             }
         }
+    }
+
+    private fun ControllerAppendEdit.recheckPreparedAppends(): ControllerAppendEdit {
+        val previews = TrialPlaybackSetting.read(settings)
+        val playable = ready.filter { it.value.localConfiguration?.canReuseBrowseLink(this@PlaybackService, previews) == true }
+        if (playable.size == ready.size) return this
+        val lost = ready.filterNot(playable::contains).map { IndexedValue(it.index, requested[it.index]) }
+        return copy(ready = playable, remaining = (remaining + lost).sortedBy { it.index })
     }
 
     private fun acceptBrowseSelection(owner: PlaylistOwner, claimIntent: Boolean = true) {
