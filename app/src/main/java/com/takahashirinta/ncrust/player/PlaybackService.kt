@@ -269,6 +269,7 @@ class PlaybackService : MediaLibraryService() {
         val deadline: Long,
         var upcomingInsertionIndex: Int,
         val upcomingLookup: Deferred<ControllerQueueLookup>?,
+        var waitsAfterOutage: Boolean,
     ) {
         var job: Job? = null
     }
@@ -1603,6 +1604,7 @@ class PlaybackService : MediaLibraryService() {
         segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long,
         preferredIndex: Int = C.INDEX_UNSET, parallelism: Int = BoundedParallel.DEFAULT_MAX_CONCURRENCY,
         wait: ControllerCacheWait = ControllerCacheWait.NONE,
+        onOfflineWait: (() -> Unit)? = null,
     ): ControllerQueueLookup {
         val empty = ControllerQueueLookup(BrowseBatch(emptyList(), emptySet()), online = true)
         if (segment.items.isEmpty()) return empty
@@ -1610,11 +1612,14 @@ class PlaybackService : MediaLibraryService() {
             segment.items.any(::isUnconfiguredControllerTrack)
         ) {
             { result ->
-                if (wait == ControllerCacheWait.ANY_READY) result.batch.items.isEmpty() && result.batch.blockedPreviews.isEmpty()
-                else {
+                val waiting = if (wait == ControllerCacheWait.ANY_READY) {
+                    result.batch.items.isEmpty() && result.batch.blockedPreviews.isEmpty()
+                } else {
                     val missing = unresolvedControllerItems(segment.items, result.batch).firstOrNull()?.index
                     missing != null && result.batch.items.none { it.index < missing }
                 }
+                if (waiting) onOfflineWait?.invoke()
+                waiting
             }
         } else null
         return lookupOnDefaultRoute(deadline, ownsRequest, waitsForSource, keepWaitingResult = wait == ControllerCacheWait.READY_PREFIX) { route ->
@@ -1625,10 +1630,12 @@ class PlaybackService : MediaLibraryService() {
 
     private fun CoroutineScope.lookupControllerTail(
         segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long,
+        onOfflineWait: (() -> Unit)? = null,
     ): Deferred<ControllerQueueLookup>? = segment.takeIf { it.items.isNotEmpty() }?.let {
         async {
             lookupDeferredControllerItems(it, ownsRequest, deadline,
-                parallelism = BoundedParallel.DEFAULT_MAX_CONCURRENCY - 1, wait = ControllerCacheWait.ANY_READY)
+                parallelism = BoundedParallel.DEFAULT_MAX_CONCURRENCY - 1, wait = ControllerCacheWait.ANY_READY,
+                onOfflineWait = onOfflineWait)
         }
     }
 
@@ -1663,11 +1670,13 @@ class PlaybackService : MediaLibraryService() {
         earlier: ControllerQueueSegment, upcoming: ControllerQueueSegment?, installed: List<MediaItem>, deadline: Long,
         upcomingInsertionIndex: Int = installed.size,
         upcomingLookup: Deferred<ControllerQueueLookup>? = null,
+        waitsAfterOutage: Boolean = false,
     ): ControllerQueueFill? {
         if (installed.isEmpty() || (upcomingLookup == null && deadline <= SystemClock.elapsedRealtime())) return null
         val remaining = upcoming?.takeIf { it.items.isNotEmpty() }
         if (earlier.items.isEmpty() && remaining == null) return null
-        return ControllerQueueFill(earlier, remaining, installed, deadline, upcomingInsertionIndex, upcomingLookup)
+        return ControllerQueueFill(earlier, remaining, installed, deadline, upcomingInsertionIndex, upcomingLookup,
+            remaining != null && (waitsAfterOutage || !NetworkAvailability.isOnline(this)))
     }
 
     private fun reconcileControllerQueueFill() {
@@ -1715,11 +1724,13 @@ class PlaybackService : MediaLibraryService() {
         return coroutineScope {
             val head = ControllerQueueSegment(listOf(upcoming.items.first()), upcoming.references?.take(1))
             val rest = ControllerQueueSegment(upcoming.items.drop(1), upcoming.references?.drop(1))
+            val retainOrder = { fill.waitsAfterOutage = true }
             val first = async(start = CoroutineStart.UNDISPATCHED) {
-                lookupDeferredControllerItems(head, ::ownsFill, fill.deadline, wait = ControllerCacheWait.ANY_READY)
+                lookupDeferredControllerItems(head, ::ownsFill, fill.deadline, wait = ControllerCacheWait.ANY_READY,
+                    onOfflineWait = retainOrder)
                     .batch.items.map { it.value }
             }
-            val remaining = lookupControllerTail(rest, ::ownsFill, fill.deadline)
+            val remaining = lookupControllerTail(rest, ::ownsFill, fill.deadline, onOfflineWait = retainOrder)
             if (!attachControllerSuccessors(fill, first.await(), rest)) {
                 remaining?.cancel()
                 return@coroutineScope false
@@ -1737,6 +1748,7 @@ class PlaybackService : MediaLibraryService() {
         while (ownsFill()) {
             val lookup = prepared ?: lookupDeferredControllerItems(
                 remaining, ::ownsFill, fill.deadline, wait = ControllerCacheWait.READY_PREFIX,
+                onOfflineWait = { fill.waitsAfterOutage = true },
             )
             prepared = null
             val batch = lookup.batch
@@ -2153,7 +2165,9 @@ class PlaybackService : MediaLibraryService() {
                 val pendingSelection = activeOfflineBrowseSelection()?.takeIf { it.controller == controller }
                 if (pendingSelection == null && ready.isNotEmpty()) extendControllerOwnership()
                 val remaining = if (resolved.online) emptyList() else unresolvedControllerItems(mediaItems, resolved.batch)
-                val originalSuccessorsPending = !resolved.online && pendingControllerFill?.upcoming != null
+                val originalSuccessorsPending = pendingControllerFill?.let { fill ->
+                    fill.upcoming != null && (!resolved.online || fill.waitsAfterOutage)
+                } == true
                 if (remaining.isNotEmpty() || ready.isNotEmpty() && (originalSuccessorsPending || pendingSelection != null)) {
                     val edit = ControllerAppendEdit(mediaItems, resolved.batch.items, remaining, deadline, resolvedOffline = !resolved.online)
                     val addition = QueueSessionPlayer.DeferredAddition(ready, ::extendControllerOwnership) { index ->
@@ -2538,7 +2552,8 @@ class PlaybackService : MediaLibraryService() {
             .map { it.value }
         val position = if (startIndex == C.INDEX_UNSET || selected.isNotEmpty()) startPositionMs else C.TIME_UNSET
         val earlier = ControllerQueueSegment(mediaItems.subList(0, requested))
-        val fill = buildControllerFill(earlier, following.takeIf { selected.isNotEmpty() }, ready, deadline)
+        val fill = buildControllerFill(earlier, following.takeIf { selected.isNotEmpty() }, ready, deadline,
+            waitsAfterOutage = !online)
         return ControllerBrowseSelection(ready, if (startIndex == C.INDEX_UNSET) startIndex else 0, position, fill)
     }
 
@@ -3004,7 +3019,8 @@ class PlaybackService : MediaLibraryService() {
         cancelControllerFill()
         pendingControllerFill = playlist.pendingFill?.let { fill ->
             buildControllerFill(fill.earlier, fill.upcoming, items, deadline,
-                upcomingInsertionIndex = restored.count { it.index < fill.upcomingInsertionIndex })
+                upcomingInsertionIndex = restored.count { it.index < fill.upcomingInsertionIndex },
+                waitsAfterOutage = fill.waitsAfterOutage)
         }
         player.setMediaItems(items, index, positionMs)
     }

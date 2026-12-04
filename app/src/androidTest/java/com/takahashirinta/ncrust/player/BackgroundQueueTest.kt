@@ -1441,15 +1441,22 @@ class BackgroundQueueTest {
     fun anAppendBehindAnOfflineSuccessorWaitsAgainWhenItsCacheIsRemoved() =
         verifyAppendBehindWaitingSuccessor(WaitingSuccessorFollowup.EVICTION)
 
-    private enum class WaitingSuccessorFollowup { CACHE, DEADLINE, RESTART, EVICTION }
+    @Test
+    fun anAppendStillWaitsForTheOriginalSuccessorAfterTheNetworkReturns() =
+        verifyAppendBehindWaitingSuccessor(WaitingSuccessorFollowup.NETWORK)
+
+    private enum class WaitingSuccessorFollowup { CACHE, DEADLINE, RESTART, EVICTION, NETWORK }
 
     private fun verifyAppendBehindWaitingSuccessor(followup: WaitingSuccessorFollowup) {
         val (warmup, current, appended) = prepareTracks(gapless = false)
         val successor = 962_368L + followup.ordinal
         val expectedQueue = listOf(current.id, successor, appended.id)
-        val successorArrives = followup == WaitingSuccessorFollowup.CACHE || followup == WaitingSuccessorFollowup.EVICTION
+        val reconnects = followup == WaitingSuccessorFollowup.NETWORK
+        val successorArrives = followup != WaitingSuccessorFollowup.DEADLINE
         assertTrue(OfflineAudioCache.removeSong(app, successor))
         val requests = LinkedBlockingQueue<Long>()
+        val requestedSuccessor = CompletableDeferred<Unit>()
+        val releaseSuccessor = CompletableDeferred<Unit>()
         val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
         launchQueue(listOf(warmup)).use { scenario ->
             awaitPlaying(warmup.id)
@@ -1460,7 +1467,12 @@ class BackgroundQueueTest {
                         SourceRouter.register(object : MusicSourceProvider by original {
                             override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
                                 requests.add(song.id)
-                                return null
+                                if (!reconnects) return null
+                                if (song.id == successor) {
+                                    requestedSuccessor.complete(Unit)
+                                    releaseSuccessor.await()
+                                }
+                                return SongUrlResult("asset:///playback-regression-silence.wav?reconnected=${song.id}", level)
                             }
                         })
                         val selected = listOf(current.id, successor).map { MediaItem.Builder().setMediaId("song:$it").build() }
@@ -1469,6 +1481,10 @@ class BackgroundQueueTest {
                         controller.play()
                     }
                     awaitPlaying(current.id)
+                    if (reconnects) {
+                        setFixtureWifi(true)
+                        await("The original successor starts its lookup after reconnecting", 4_000L) { requestedSuccessor.isCompleted }
+                    }
                     main {
                         controller.addMediaItem(MediaItem.Builder().setMediaId("song:${appended.id}").build())
                         controller.seekTo(0, 10_000L)
@@ -1486,7 +1502,8 @@ class BackgroundQueueTest {
                     await("The queue waits on its original successor after the current track ends", 5_000L) {
                         service.player.playbackState == Player.STATE_ENDED && service.playingTrackKey()?.id == current.id
                     }
-                    if (successorArrives) cacheWholeFixtureThroughDataSource(successor, initiallyUsable = true)
+                    if (reconnects) releaseSuccessor.complete(Unit)
+                    else if (successorArrives) cacheWholeFixtureThroughDataSource(successor, initiallyUsable = true)
                     awaitPlaying(if (successorArrives) successor else appended.id, timeoutMs = 18_000L)
                     if (followup == WaitingSuccessorFollowup.EVICTION) {
                         assertEquals(null, requests.poll(700, TimeUnit.MILLISECONDS))
@@ -1497,7 +1514,8 @@ class BackgroundQueueTest {
                     await("The visible queue preserves the original order") {
                         List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == expected.map { "song:$it" }
                     }
-                    assertTrue(requests.isEmpty())
+                    if (reconnects) assertTrue(successor in requests)
+                    else assertTrue(requests.isEmpty())
                 }
                 if (followup == WaitingSuccessorFollowup.RESTART) {
                     removeTask(scenario)
@@ -1513,6 +1531,8 @@ class BackgroundQueueTest {
                     assertTrue(requests.isEmpty())
                 }
             } finally {
+                if (reconnects) setFixtureWifi(false)
+                releaseSuccessor.cancel()
                 main {
                     SourceRouter.register(original)
                     app.playback.stopService()
