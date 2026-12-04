@@ -265,6 +265,7 @@ class PlaybackService : MediaLibraryService() {
     private enum class PlaylistOwner { APP, CONTROLLER_SELECTION, CONTROLLER_QUEUE }
     private var playlistOwner = PlaylistOwner.APP
     internal val controllerOwnsQueue: Boolean get() = playlistOwner == PlaylistOwner.CONTROLLER_QUEUE
+    internal val isPlayingControllerSelection: Boolean get() = playlistOwner != PlaylistOwner.APP && player.isPlaying
     private var pendingCompletion: PendingCompletion? = null
     private var currentArtworkUrl: String? = null
     /** v2.1.0 · C：当前媒体项的音源身份（车机/通知路径按它路由取链）。 */
@@ -1174,7 +1175,9 @@ class PlaybackService : MediaLibraryService() {
                 return playbackStartMode()
             }
             "pause_failed" -> {
-                if (!playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1))) return playbackStartMode()
+                if (!playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1)) || isPlayingControllerSelection) {
+                    return playbackStartMode()
+                }
                 if (activePhoneServiceRestart() != null) {
                     if (intent.getBooleanExtra("waitingForNetwork", false)) {
                         player.pause()

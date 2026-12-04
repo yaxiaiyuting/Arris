@@ -1263,6 +1263,43 @@ class BackgroundQueueTest {
     fun aControllerCanSelectAnOfflineTrackWithoutLookingUpItsProvider() = verifyControllerCachedSelection(online = false)
 
     @Test
+    fun aLateQualityFailureKeepsThePlayingControllerQueueActive() {
+        val (active, selected, successor) = prepareTracks(gapless = false)
+        launchQueue(listOf(active)).use {
+            awaitPlaying(active.id)
+            try {
+                withController { controller ->
+                    main {
+                        controller.setMediaItems(listOf(selected, successor).map {
+                            MediaItem.Builder().setMediaId("song:${it.id}").build()
+                        })
+                        controller.prepare()
+                        controller.play()
+                    }
+                    awaitPlaying(selected.id)
+                    await("The controller queue is installed and eligible for restart") {
+                        PlaybackService.instance?.player?.mediaItemCount == 2 &&
+                            PlaybackStateManager.serviceResumeState(app)?.songId == selected.id
+                    }
+                    main {
+                        val service = requireNotNull(PlaybackService.instance)
+                        val failed = PlaybackCommands.intent(app)
+                            .putExtra("action", "pause_failed")
+                            .putExtra("playRevision", playRequestGeneration.current)
+                        assertEquals(Service.START_STICKY, service.onStartCommand(failed, 0, 0))
+                        assertTrue(service.player.isPlaying)
+                        assertEquals(selected.id, PlaybackStateManager.serviceResumeState(app)?.songId)
+                        controller.seekToNextMediaItem()
+                    }
+                    awaitPlaying(successor.id)
+                }
+            } finally {
+                main { app.playback.stopService() }
+            }
+        }
+    }
+
+    @Test
     fun anUncachedControllerSelectionWaitsForTheDefaultNetworkWithoutSkippingItsTrack() =
         verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.NETWORK)
 

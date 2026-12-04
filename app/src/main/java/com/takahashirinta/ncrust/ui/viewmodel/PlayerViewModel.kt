@@ -2290,6 +2290,13 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
      */
     private fun stopForQualityFailure(songId: Long, reason: String) {
         playbackRetries.cancel()
+        if (PlaybackService.instance?.isPlayingControllerSelection == true) {
+            recovery.resolved(wanted = true)
+            networkWait.reset()
+            isBuffering.value = false
+            isPlaying.value = true
+            return
+        }
         Log.w(
             "PlayerViewModel",
             "quality pipeline gave up for songId=$songId: $reason — pausing for user action",
