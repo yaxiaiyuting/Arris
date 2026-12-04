@@ -2437,16 +2437,23 @@ class BackgroundQueueTest {
     fun aPhoneNetworkRetryKeepsTheOriginalServiceRecoveryDeadline() =
         verifyPendingPhoneRecovery(PhoneRecoveryFollowUp.RETRY)
 
-    private enum class PhoneRecoveryFollowUp { RECREATE, EXPIRE, RETRY }
+    @Test
+    fun aNewControllerSelectionCancelsThePhonesPendingServiceRecovery() =
+        verifyPendingPhoneRecovery(PhoneRecoveryFollowUp.CONTROLLER_SELECTION)
+
+    private enum class PhoneRecoveryFollowUp { RECREATE, EXPIRE, RETRY, CONTROLLER_SELECTION }
 
     private fun verifyPendingPhoneRecovery(followUp: PhoneRecoveryFollowUp) {
         val tracks = prepareTracks(gapless = false)
         val selected = tracks[1]
+        val controllerChoice = selected.copy(id = 962_233L, name = "服务重建后的车机选曲夹具")
         val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
         val requests = LinkedBlockingQueue<Int>()
         val cancelled = CompletableDeferred<Unit>()
         val allowResult = CompletableDeferred<Unit>()
         val inFlight = AtomicInteger()
+        val newSelectionStarted = CompletableDeferred<Unit>()
+        val allowNewSelection = CompletableDeferred<Unit>()
         val recovered = "asset:///playback-regression-silence.wav?phone-recovery-restart"
         val scenario = launchQueue(tracks, startIndex = 1)
         try {
@@ -2457,6 +2464,14 @@ class BackgroundQueueTest {
                     .putExtra("position", 8_000L), 0, 0)
                 SourceRouter.register(object : MusicSourceProvider by original {
                     private val attempts = AtomicInteger()
+
+                    override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                        if (song.id == controllerChoice.id) {
+                            newSelectionStarted.complete(Unit)
+                            allowNewSelection.await()
+                        }
+                        return SongUrlResult(recovered, level)
+                    }
 
                     override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome {
                         if (song.id != selected.id) return ResolveOutcome.ok(SongUrlResult(recovered, level))
@@ -2526,6 +2541,25 @@ class BackgroundQueueTest {
                     return
                 }
                 PhoneRecoveryFollowUp.RETRY -> allowResult.complete(Unit)
+                PhoneRecoveryFollowUp.CONTROLLER_SELECTION -> {
+                    withController { controller ->
+                        main {
+                            controller.setMediaItems(listOf(controllerChoice, tracks.last()).map {
+                                MediaItem.Builder().setMediaId("song:${it.id}").build()
+                            })
+                            controller.prepare()
+                            controller.play()
+                        }
+                        await("The new controller selection is waiting for its link") { newSelectionStarted.isCompleted }
+                        assertEquals(null, PlaybackStateManager.serviceResumeState(app))
+                        await("The phone recovery is cancelled before the controller link arrives") {
+                            cancelled.isCompleted && inFlight.get() == 0
+                        }
+                        allowNewSelection.complete(Unit)
+                        awaitPlaying(controllerChoice.id)
+                    }
+                    return
+                }
             }
             awaitPlaying(selected.id)
             main {
@@ -2535,6 +2569,7 @@ class BackgroundQueueTest {
             }
         } finally {
             allowResult.complete(Unit)
+            allowNewSelection.complete(Unit)
             setFixtureWifi(false)
             scenario.close()
             ActivityScenario.launch(MainActivity::class.java).use {
@@ -3658,11 +3693,16 @@ class BackgroundQueueTest {
     fun aSecondServiceRecreationKeepsTheCutStreamsCheckpointDuringOnlineLookup() =
         verifyCutAudioCheckpoint(CutAudioFollowUp.RESTART_DURING_LOOKUP)
 
-    private enum class CutAudioFollowUp { RESTART, PAUSE, RESTART_DURING_LOOKUP }
+    @Test
+    fun aNewControllerSelectionDisplacesTheCutStreamsRecoveryWhileLookingUp() =
+        verifyCutAudioCheckpoint(CutAudioFollowUp.NEW_SELECTION)
+
+    private enum class CutAudioFollowUp { RESTART, PAUSE, RESTART_DURING_LOOKUP, NEW_SELECTION }
 
     private fun verifyCutAudioCheckpoint(followUp: CutAudioFollowUp) {
         val successor = prepareTracks(gapless = false).first()
         val selected = successor.copy(id = 962_231L, name = "换网断流夹具")
+        val newChoice = selected.copy(id = 962_234L, name = "断流后重新选曲夹具")
         val track = TrackKey.ofSong(selected)
         val audio = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
         val routes = DefaultNetworkObserver(app)
@@ -3673,6 +3713,10 @@ class BackgroundQueueTest {
         val holdRestartLookup = CompletableDeferred<Unit>()
         val restartLookupStarted = CompletableDeferred<Unit>()
         val allowReplacement = CompletableDeferred<Unit>()
+        val recoveryStarted = CompletableDeferred<Unit>()
+        val recoveryCancelled = CompletableDeferred<Unit>()
+        val newSelectionStarted = CompletableDeferred<Unit>()
+        val allowNewSelection = CompletableDeferred<Unit>()
         val recovered = "asset:///playback-regression-silence.wav?after-cut-stream"
         val full = OfflineContent(OfflineContent.FULL)
         val pauseBeforeRestart = followUp == CutAudioFollowUp.PAUSE
@@ -3705,6 +3749,11 @@ class BackgroundQueueTest {
                             private var selectedOnce = false
 
                             override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                                if (song.id == newChoice.id) {
+                                    newSelectionStarted.complete(Unit)
+                                    allowNewSelection.await()
+                                    return SongUrlResult("asset:///playback-regression-silence.wav?new-selection", level)
+                                }
                                 if (song.id != selected.id) {
                                     return SongUrlResult("asset:///playback-regression-silence.wav?stream-next", level)
                                 }
@@ -3715,7 +3764,12 @@ class BackgroundQueueTest {
                                 }
                                 if (!allowReplacement.isCompleted) {
                                     if (holdRestartLookup.isCompleted) restartLookupStarted.complete(Unit)
-                                    awaitCancellation()
+                                    recoveryStarted.complete(Unit)
+                                    try {
+                                        awaitCancellation()
+                                    } finally {
+                                        recoveryCancelled.complete(Unit)
+                                    }
                                 }
                                 return SongUrlResult(recovered, level, cachedContent = full)
                             }
@@ -3765,7 +3819,26 @@ class BackgroundQueueTest {
                                     interruptedPositionMs
                             }
                         }
+                        if (followUp == CutAudioFollowUp.NEW_SELECTION) {
+                            await("Recovery is requesting a replacement for the cut stream", timeoutMs = 21_000L) {
+                                recoveryStarted.isCompleted
+                            }
+                            main {
+                                controller.setMediaItems(listOf(newChoice, successor).map {
+                                    MediaItem.Builder().setMediaId("song:${it.id}").build()
+                                })
+                                controller.prepare()
+                                controller.play()
+                            }
+                            await("The new controller selection is waiting for its link") { newSelectionStarted.isCompleted }
+                            assertEquals("The old stream must lose restart eligibility", null,
+                                PlaybackStateManager.serviceResumeState(app))
+                            await("The old stream lookup is cancelled") { recoveryCancelled.isCompleted }
+                            allowNewSelection.complete(Unit)
+                            awaitPlaying(newChoice.id)
+                        }
                     }
+                    if (followUp == CutAudioFollowUp.NEW_SELECTION) return@withFailingAudioServer
                     removeTask(scenario)
                     main { service.stopSelf() }
                     await("The service with the interrupted stream was released") { PlaybackService.instance == null }
@@ -3815,6 +3888,7 @@ class BackgroundQueueTest {
             } finally {
                 handover.countDown()
                 cut.countDown()
+                allowNewSelection.complete(Unit)
                 scenario.close()
                 setFixtureRadio("data", enabled = false)
                 setFixtureWifi(false)

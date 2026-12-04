@@ -2058,11 +2058,20 @@ class PlaybackService : MediaLibraryService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<M3MediaSession.MediaItemsWithStartPosition> {
+            val recoveringDetachedItem = !hasPlayableItem() && (
+                failedPlayback != null || pendingServiceRestart != null ||
+                    pausedControllerSourceFailure != null || controllerTrialSkip != null
+                )
+            val supersedesPlaybackIntent = mediaItems.isNotEmpty() && (awaitingAppSelection || recoveringDetachedItem)
             cancelPlaybackTransition()
             cancelControllerFill()
             val selection = browseSelectionRevision.updateAndGet { it + 1 }
-            val supersedesAppSelection = awaitingAppSelection && mediaItems.isNotEmpty()
-            if (supersedesAppSelection) claimBrowsePlaybackIntent()
+            if (supersedesPlaybackIntent) {
+                pendingSelection = null
+                resetPlaybackRecovery()
+                PlaybackStateManager.revokeServiceResumeIntents(this@PlaybackService)
+                claimBrowsePlaybackIntent()
+            }
             val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
             return resolveBrowseRequest(selection, playRequestGeneration.current, lookup = { owns ->
                 lookupOnDefaultRoute(deadline, owns) {
@@ -2074,7 +2083,7 @@ class PlaybackService : MediaLibraryService() {
                     0 -> PlaylistOwner.APP
                     1 -> PlaylistOwner.CONTROLLER_SELECTION
                     else -> PlaylistOwner.CONTROLLER_QUEUE
-                }, claimIntent = !supersedesAppSelection)
+                }, claimIntent = !supersedesPlaybackIntent)
                 pendingControllerFill = resolved.fill
                 M3MediaSession.MediaItemsWithStartPosition(resolved.items, resolved.index, resolved.positionMs)
             }
