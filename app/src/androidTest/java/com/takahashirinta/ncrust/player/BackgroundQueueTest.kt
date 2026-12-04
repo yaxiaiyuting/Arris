@@ -1112,15 +1112,29 @@ class BackgroundQueueTest {
     }
 
     @Test
-    fun anAppendDuringControllerFillKeepsTheOriginalPendingOrder() = verifyAppendDuringControllerFill(removeAppend = false)
+    fun anAppendDuringControllerFillKeepsTheOriginalPendingOrder() = verifyAppendDuringControllerFill(ControllerFillEdit.REPLACE_LINK)
 
     @Test
-    fun removingAnAppendedControllerItemKeepsTheOriginalPendingTracks() = verifyAppendDuringControllerFill(removeAppend = true)
+    fun removingAnAppendedControllerItemKeepsTheOriginalPendingTracks() = verifyAppendDuringControllerFill(ControllerFillEdit.REMOVE)
 
-    private fun verifyAppendDuringControllerFill(removeAppend: Boolean) {
+    @Test
+    fun movingAnAppendedControllerItemKeepsTheOriginalPendingTracks() = verifyAppendDuringControllerFill(ControllerFillEdit.MOVE)
+
+    @Test
+    fun insertingBeforeTheCurrentControllerItemKeepsTheOriginalPendingTracks() =
+        verifyAppendDuringControllerFill(ControllerFillEdit.INSERT)
+
+    private enum class ControllerFillEdit { REPLACE_LINK, REMOVE, MOVE, INSERT }
+
+    private fun verifyAppendDuringControllerFill(edit: ControllerFillEdit) {
         val active = prepareTracks(gapless = false).first()
         val tracks = (961_156L..961_159L).toList()
         val items = tracks.map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val expected = when (edit) {
+            ControllerFillEdit.REPLACE_LINK -> tracks
+            ControllerFillEdit.REMOVE -> tracks.dropLast(1)
+            ControllerFillEdit.MOVE, ControllerFillEdit.INSERT -> listOf(tracks[0], tracks[3], tracks[1], tracks[2])
+        }
         val waiting = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         withOnlineFixtureQueue(listOf(active)) {
@@ -1143,34 +1157,36 @@ class BackgroundQueueTest {
                     }
                     awaitPlaying(tracks[1])
                     await("The original successor is still pending") { waiting.isCompleted }
-                    main { controller.addMediaItem(items.last()) }
+                    val insert = edit == ControllerFillEdit.INSERT
+                    main {
+                        if (insert) controller.addMediaItem(0, items.last())
+                        else controller.addMediaItem(items.last())
+                    }
                     await("The appended item reaches the visible playlist") {
-                        service.player.mediaItemCount == 2 && service.player.getMediaItemAt(1).mediaId == "song:${tracks.last()}"
+                        service.player.mediaItemCount == 2 &&
+                            service.player.getMediaItemAt(if (insert) 0 else 1).mediaId == "song:${tracks.last()}"
                     }
-                    await("The durable queue keeps the original pending entries before the append", timeoutMs = 4_000L) {
+                    fun savedOrder(ids: List<Long>): Boolean =
                         PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, tracks[1]))
-                            ?.let { it.index == 1 && it.tracks.map { song -> song.id } == tracks } == true
+                            ?.let { it.index == ids.indexOf(tracks[1]) && it.tracks.map { song -> song.id } == ids } == true
+                    if (!insert) {
+                        await("The durable queue keeps the original pending entries before the append", 4_000L) { savedOrder(tracks) }
                     }
-                    val expected = if (removeAppend) tracks.dropLast(1) else tracks
-                    if (removeAppend) {
-                        main { controller.removeMediaItem(1) }
-                        await("The explicit removal retains the other saved tracks") {
-                            service.player.mediaItemCount == 1 &&
-                                PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, tracks[1]))
-                                    ?.let { it.index == 1 && it.tracks.map { song -> song.id } == expected } == true
+                    when (edit) {
+                        ControllerFillEdit.REMOVE -> {
+                            main { controller.removeMediaItem(1) }
+                            await("The appended track is removed") { service.player.mediaItemCount == 1 }
                         }
-                    } else {
-                        val replacement = "asset:///playback-regression-silence.wav?append=retry"
-                        main {
-                            assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app)
-                                .putExtra("songId", tracks[1]).putExtra("startPositionMs", 5_000L).putExtra("url", replacement)))
+                        ControllerFillEdit.MOVE -> {
+                            main { controller.moveMediaItem(1, 0) }
+                            await("The moved track is visible before the current track") {
+                                service.player.getMediaItemAt(0).mediaId == "song:${tracks.last()}"
+                            }
                         }
-                        await("The same track and pending order survive replacing the current link") {
-                            service.player.currentMediaItem?.localConfiguration?.uri?.toString() == replacement &&
-                                PlaybackStateManager.controllerQueueForResume(app, TrackKey.of(MusicSource.NETEASE.key, tracks[1]))
-                                    ?.let { it.index == 1 && it.tracks.map { song -> song.id } == expected } == true
-                        }
+                        ControllerFillEdit.REPLACE_LINK -> replaceCurrentControllerLink(service, tracks[1])
+                        ControllerFillEdit.INSERT -> Unit
                     }
+                    await("The edit retains the other saved tracks", 4_000L) { savedOrder(expected) }
                     release.complete(Unit)
                     await("The other tracks retain the original order") {
                         List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == expected.map { "song:$it" }
@@ -1180,7 +1196,7 @@ class BackgroundQueueTest {
                         controller.seekToNextMediaItem()
                     }
                     awaitPlaying(tracks[2])
-                    if (!removeAppend) {
+                    if (edit == ControllerFillEdit.REPLACE_LINK) {
                         main { controller.seekToNextMediaItem() }
                         awaitPlaying(tracks.last())
                     }

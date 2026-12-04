@@ -1666,6 +1666,23 @@ class PlaybackService : MediaLibraryService() {
         return true
     }
 
+    private fun ControllerQueueFill.adoptAdditionsAndMoves(items: List<MediaItem>): Boolean {
+        if (items.size < installed.size) return false
+        val slots = controllerAppendSlots(items)
+        if (slots.size != items.size) return false
+        val retained = HashSet<Int>(installed.size)
+        var insertion = 0
+        // Keep the gap after the surviving items that originally preceded it.
+        for ((index, item) in installed.withIndex()) {
+            val slot = slots[controllerAppendAnchor(item)] ?: return false
+            if (!retained.add(slot)) return false
+            if (index < upcomingInsertionIndex) insertion = maxOf(insertion, slot + 1)
+        }
+        installed = items
+        upcomingInsertionIndex = insertion
+        return true
+    }
+
     private fun buildControllerFill(
         earlier: ControllerQueueSegment, upcoming: ControllerQueueSegment?, installed: List<MediaItem>, deadline: Long,
         upcomingInsertionIndex: Int = installed.size,
@@ -1689,7 +1706,9 @@ class PlaybackService : MediaLibraryService() {
         }
         if (fill.hasInstalledPrefix(timeline)) {
             if (timeline.size > fill.installed.size) fill.installed = timeline
-        } else if (!fill.adoptDeletions(timeline)) cancelControllerFill()
+        } else if (!fill.adoptDeletions(timeline) && !fill.adoptAdditionsAndMoves(timeline)) {
+            cancelControllerFill()
+        }
     }
 
     private fun restoreControllerQueue(fill: ControllerQueueFill) {
