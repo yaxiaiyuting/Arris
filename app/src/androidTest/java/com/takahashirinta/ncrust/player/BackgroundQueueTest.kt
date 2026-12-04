@@ -1453,6 +1453,115 @@ class BackgroundQueueTest {
         }
     }
 
+    @Test
+    fun anOfflineIndexedBatchKeepsAnUncachedItemBeforeItsCachedNeighbor() =
+        verifyOfflineAppendOrder(OfflineAppendOrder.INDEXED_WITH_CACHE)
+
+    @Test
+    fun anOfflineAppendBatchKeepsAnEarlierItemWhenALaterFileArrivesFirst() =
+        verifyOfflineAppendOrder(OfflineAppendOrder.BATCH_LATER_READY)
+
+    @Test
+    fun consecutiveOfflineAppendsKeepOrderWhenTheEarlierFileArrivesFirst() =
+        verifyOfflineAppendOrder(OfflineAppendOrder.SEPARATE_EARLIER_READY)
+
+    @Test
+    fun consecutiveOfflineAppendsKeepOrderWhenTheLaterFileArrivesFirst() =
+        verifyOfflineAppendOrder(OfflineAppendOrder.SEPARATE_LATER_READY)
+
+    @Test
+    fun anOfflineReplacementDoesNotTurnItsMissingItemIntoAnAppend() =
+        verifyOfflineAppendOrder(OfflineAppendOrder.REPLACE_WITH_CACHE)
+
+    private enum class OfflineAppendOrder {
+        INDEXED_WITH_CACHE, BATCH_LATER_READY, SEPARATE_EARLIER_READY, SEPARATE_LATER_READY, REPLACE_WITH_CACHE,
+    }
+
+    private fun verifyOfflineAppendOrder(order: OfflineAppendOrder) {
+        val (warmup, current, successor) = prepareTracks(gapless = false)
+        val first = 962_340L + 2 * order.ordinal
+        val second = first + 1
+        assertTrue(OfflineAudioCache.removeSong(app, first))
+        assertTrue(OfflineAudioCache.removeSong(app, second))
+        val indexed = order == OfflineAppendOrder.INDEXED_WITH_CACHE
+        val replacing = order == OfflineAppendOrder.REPLACE_WITH_CACHE
+        val secondStartsCached = indexed || replacing
+        if (secondStartsCached) cacheWholeFixtureThroughDataSource(second, initiallyUsable = true)
+        val requests = LinkedBlockingQueue<Long>()
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        val originals = listOf(current.id, successor.id)
+        val edit = listOf(first, second).map { MediaItem.Builder().setMediaId("song:$it").build() }
+        val barrier = MediaItem.Builder().setMediaId("song:${warmup.id}").build()
+        launchQueue(listOf(warmup)).use {
+            awaitPlaying(warmup.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            fun playlistMatches(ids: List<Long>): Boolean =
+                List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == ids.map { "song:$it" }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                                requests.add(song.id)
+                                return null
+                            }
+                        })
+                        controller.setMediaItems(originals.map { MediaItem.Builder().setMediaId("song:$it").build() })
+                        controller.prepare()
+                        controller.play()
+                    }
+                    awaitPlaying(current.id)
+                    await("The original queue is complete") { playlistMatches(originals) }
+                    main {
+                        when (order) {
+                            OfflineAppendOrder.INDEXED_WITH_CACHE -> controller.addMediaItems(1, edit)
+                            OfflineAppendOrder.REPLACE_WITH_CACHE -> controller.replaceMediaItems(1, 2, edit)
+                            OfflineAppendOrder.BATCH_LATER_READY -> controller.addMediaItems(edit)
+                            else -> edit.forEach(controller::addMediaItem)
+                        }
+                        if (!secondStartsCached) controller.addMediaItem(barrier)
+                    }
+                    if (replacing) {
+                        await("The cached replacement is used immediately") { playlistMatches(listOf(current.id, second)) }
+                        cacheWholeFixtureThroughDataSource(first, initiallyUsable = true)
+                        main { controller.addMediaItem(barrier) }
+                        await("The rest of the replacement stays out of the queue") {
+                            playlistMatches(listOf(current.id, second, warmup.id))
+                        }
+                        return@withController
+                    }
+                    if (indexed) {
+                        await("The already cached item is inserted immediately at the requested index", 4_000L) {
+                            playlistMatches(listOf(current.id, second, successor.id))
+                        }
+                    } else {
+                        await("The cached marker is appended while the earlier commands wait", 4_000L) {
+                            playlistMatches(originals + warmup.id)
+                        }
+                        val firstAvailable = if (order == OfflineAppendOrder.SEPARATE_EARLIER_READY) first else second
+                        cacheWholeFixtureThroughDataSource(firstAvailable, initiallyUsable = true)
+                        await("The first available file appears before the marker", 4_000L) {
+                            playlistMatches(originals + listOf(firstAvailable, warmup.id))
+                        }
+                    }
+                    val lastAvailable = if (order == OfflineAppendOrder.SEPARATE_EARLIER_READY) second else first
+                    cacheWholeFixtureThroughDataSource(lastAvailable, initiallyUsable = true)
+                    val expected = if (indexed) listOf(current.id, first, second, successor.id)
+                        else originals + listOf(first, second, warmup.id)
+                    await("All requested appends keep their original order") { playlistMatches(expected) }
+                    assertTrue(requests.isEmpty())
+                }
+            } finally {
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+                OfflineAudioCache.removeSong(app, first)
+                OfflineAudioCache.removeSong(app, second)
+            }
+        }
+    }
+
     private fun verifyOfflineControllerSuccessor(followup: OfflineSuccessorFollowup) {
         val (warmup, current) = prepareTracks(gapless = false)
         val successor = 962_266L + followup.ordinal

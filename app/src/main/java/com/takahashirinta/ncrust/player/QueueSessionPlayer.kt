@@ -32,7 +32,7 @@ internal class QueueSessionPlayer(
         val deferredSelection = listOf(deferredItem)
     }
 
-    class DeferredAddition(val addAt: (Int) -> Unit) {
+    class DeferredAddition(val readyForReplacement: List<MediaItem>, val addAt: (Int) -> Unit) {
         fun asMediaItem(): MediaItem = MediaItem.Builder().setUri(Uri.EMPTY).setTag(this).build()
     }
 
@@ -46,9 +46,10 @@ internal class QueueSessionPlayer(
     }
 
     override fun handleReplaceMediaItems(fromIndex: Int, toIndex: Int, mediaItems: List<MediaItem>): ListenableFuture<*> {
-        // Media3 also resolves replacements through onAddMediaItems. An unresolved replacement leaves its range in place.
-        if (mediaItems.deferredAddition != null) return Futures.immediateVoidFuture()
-        return super.handleReplaceMediaItems(fromIndex, toIndex, mediaItems)
+        // Media3 also resolves replacements through onAddMediaItems.
+        val addition = mediaItems.deferredAddition ?: return super.handleReplaceMediaItems(fromIndex, toIndex, mediaItems)
+        if (addition.readyForReplacement.isEmpty()) return Futures.immediateVoidFuture()
+        return super.handleReplaceMediaItems(fromIndex, toIndex, addition.readyForReplacement)
     }
 
     override fun handleSetMediaItems(
