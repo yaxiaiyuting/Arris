@@ -2068,6 +2068,7 @@ class PlaybackService : MediaLibraryService() {
                     controllerMediaResolver.resolve(mediaItems, owns, lookupBudgetMs = budget).items
                 }.orEmpty()
             }) { resolved ->
+                if (mediaItems.isNotEmpty() && resolved.isEmpty()) return@resolveBrowseRequest null
                 if (resolved.isNotEmpty() && playlistOwner == PlaylistOwner.CONTROLLER_SELECTION && player.currentMediaItem != null) {
                     discardPreload()
                     playlistOwner = PlaylistOwner.CONTROLLER_QUEUE

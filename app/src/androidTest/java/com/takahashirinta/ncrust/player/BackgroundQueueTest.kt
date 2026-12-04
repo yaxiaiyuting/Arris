@@ -1261,6 +1261,44 @@ class BackgroundQueueTest {
     fun aControllerCanSelectAnOfflineTrackWithoutLookingUpItsProvider() = verifyControllerCachedSelection(online = false)
 
     @Test
+    fun anUnavailableControllerReplacementKeepsTheExistingQueueItems() {
+        val tracks = prepareTracks(gapless = false)
+        val missing = 962_272L
+        assertTrue(OfflineAudioCache.removeSong(app, missing))
+        val items = tracks.map { MediaItem.Builder().setMediaId("song:${it.id}").build() }
+        val replacement = MediaItem.Builder().setMediaId("song:$missing").build()
+        launchQueue(listOf(tracks.first())).use {
+            awaitPlaying(tracks.first().id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            fun playlistIds() = List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId }
+            try {
+                withController { controller ->
+                    main {
+                        controller.setMediaItems(items.take(2))
+                        controller.prepare()
+                        controller.play()
+                    }
+                    await("The original cached controller queue is installed") { playlistIds() == items.take(2).map { it.mediaId } }
+                    main {
+                        controller.replaceMediaItems(1, 2, listOf(replacement))
+                        controller.addMediaItem(items.last())
+                    }
+                    await("The controller can still append a cached track") { playlistIds().lastOrNull() == items.last().mediaId }
+                    main {
+                        assertEquals(items.map { it.mediaId }, playlistIds())
+                        controller.replaceMediaItems(1, 2, emptyList())
+                    }
+                    await("An explicit empty replacement still removes the requested track") {
+                        playlistIds() == listOf(items.first().mediaId, items.last().mediaId)
+                    }
+                }
+            } finally {
+                main { app.playback.stopService() }
+            }
+        }
+    }
+
+    @Test
     fun aLateQualityFailureKeepsThePlayingControllerQueueActive() {
         val (active, selected, successor) = prepareTracks(gapless = false)
         launchQueue(listOf(active)).use {
