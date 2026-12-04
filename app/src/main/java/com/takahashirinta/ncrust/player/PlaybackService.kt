@@ -788,7 +788,8 @@ class PlaybackService : MediaLibraryService() {
         mediaSession = MediaLibrarySession.Builder(this,
             QueueSessionPlayer(player, { onPlaybackNext?.invoke() }, { onPlaybackPrevious?.invoke() },
                 ::interruptPlayback, ::resumeFromController, usesControllerQueue = { controllerOwnsQueue },
-                prepareDeferredSelection = ::prepareOfflineBrowseSelection),
+                prepareDeferredSelection = ::prepareOfflineBrowseSelection,
+                cancelDeferredSelection = ::cancelOfflineBrowseSelection),
             libraryCallback()).build()
 
         player.addListener(object : Player.Listener {
@@ -2418,6 +2419,12 @@ class PlaybackService : MediaLibraryService() {
         val pending = activeOfflineBrowseSelection() ?: return false
         pending.prepare = true
         return true
+    }
+
+    private fun cancelOfflineBrowseSelection() {
+        if (activeOfflineBrowseSelection() == null) return
+        pendingOfflineBrowseSelection = null
+        browseSelectionRevision.updateAndGet { it + 1 }
     }
 
     private fun waitForOfflineBrowseSelection(

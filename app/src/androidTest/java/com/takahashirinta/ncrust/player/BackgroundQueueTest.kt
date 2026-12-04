@@ -1869,6 +1869,14 @@ class BackgroundQueueTest {
         verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.SAME_CONTROLLER_REPLACE)
 
     @Test
+    fun clearingTheTimelineCancelsAnOfflineSelectionBeforeTheNetworkReturns() =
+        verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.CLEAR_QUEUE)
+
+    @Test
+    fun removingTheLastItemByReplacementCancelsAnOfflineSelection() =
+        verifyUncachedOfflineControllerSelection(OfflineSelectionFollowup.EMPTY_REPLACEMENT)
+
+    @Test
     fun legacyPlayFromMediaIdStartsTheWaitingSelectionWhenItReceivesAudio() {
         val active = prepareTracks(gapless = false).first()
         val selected = 962_297L
@@ -1922,7 +1930,7 @@ class BackgroundQueueTest {
 
     private enum class OfflineSelectionFollowup {
         NETWORK, CACHE, PAUSE, REPLACE, OLD_RESTART, PAUSE_AFTER_PLAY, SAME_CONTROLLER_PAUSE, SAME_CONTROLLER_REPLACE,
-        OLD_PHONE_END, OLD_PHONE_END_WITH_PRELOAD,
+        OLD_PHONE_END, OLD_PHONE_END_WITH_PRELOAD, CLEAR_QUEUE, EMPTY_REPLACEMENT,
     }
 
     private fun verifyUncachedOfflineControllerSelection(followup: OfflineSelectionFollowup) {
@@ -2012,6 +2020,22 @@ class BackgroundQueueTest {
                             setFixtureWifi(true)
                             assertEquals("The superseded selection must never ask for a link", null, requests.poll(2, TimeUnit.SECONDS))
                             main { assertEquals(successor.id, PlaybackService.instance?.playingTrackKey()?.id) }
+                            return@withController
+                        }
+                        OfflineSelectionFollowup.CLEAR_QUEUE, OfflineSelectionFollowup.EMPTY_REPLACEMENT -> {
+                            await("The new selection is waiting on the previous timeline") {
+                                PlaybackService.instance?.waitingForControllerSelection == true
+                            }
+                            main {
+                                if (followup == OfflineSelectionFollowup.CLEAR_QUEUE) controller.removeMediaItems(0, 1)
+                                else controller.replaceMediaItems(0, 1, emptyList())
+                            }
+                            await("The controller has removed the previous timeline") {
+                                PlaybackService.instance?.player?.mediaItemCount == 0
+                            }
+                            setFixtureWifi(true)
+                            assertEquals("The cleared selection must never ask for a link", null, requests.poll(3, TimeUnit.SECONDS))
+                            main { assertEquals(0, PlaybackService.instance?.player?.mediaItemCount) }
                             return@withController
                         }
                         OfflineSelectionFollowup.CACHE -> cacheWholeFixtureThroughDataSource(selected, initiallyUsable = true)

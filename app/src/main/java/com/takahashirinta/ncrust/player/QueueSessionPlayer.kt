@@ -12,13 +12,14 @@ import com.google.common.util.concurrent.ListenableFuture
 /** Authorisation callbacks do not consume Player commands. Route navigation at execution time. */
 @android.annotation.SuppressLint("UnsafeOptInUsageError")
 internal class QueueSessionPlayer(
-    player: Player,
+    private val player: Player,
     private val nextAction: () -> Unit,
     private val previousAction: () -> Unit,
     private val interruptAction: (paused: Boolean) -> Unit = {},
     private val resumeAction: () -> Boolean = { false },
     private val usesControllerQueue: () -> Boolean = { false },
     private val prepareDeferredSelection: () -> Boolean = { false },
+    private val cancelDeferredSelection: () -> Unit = {},
 ) : ForwardingSimpleBasePlayer(object : ForwardingPlayer(player) {
     // ExoPlayer can transiently report loading while an ended timeline is being extended.
     // The session's immutable State accepts loading only in BUFFERING or READY.
@@ -49,10 +50,20 @@ internal class QueueSessionPlayer(
 
     override fun handleReplaceMediaItems(fromIndex: Int, toIndex: Int, mediaItems: List<MediaItem>): ListenableFuture<*> {
         // Media3 also resolves replacements through onAddMediaItems.
+        if (mediaItems.isEmpty()) cancelSelectionIfClearingQueue(fromIndex, toIndex)
         val addition = mediaItems.deferredAddition ?: return super.handleReplaceMediaItems(fromIndex, toIndex, mediaItems)
         if (addition.readyForReplacement.isEmpty()) return Futures.immediateVoidFuture()
         addition.prepareReplacement()
         return super.handleReplaceMediaItems(fromIndex, toIndex, addition.readyForReplacement)
+    }
+
+    override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
+        cancelSelectionIfClearingQueue(fromIndex, toIndex)
+        return super.handleRemoveMediaItems(fromIndex, toIndex)
+    }
+
+    private fun cancelSelectionIfClearingQueue(fromIndex: Int, toIndex: Int) {
+        if (fromIndex == 0 && toIndex >= player.mediaItemCount) cancelDeferredSelection()
     }
 
     override fun handleSetMediaItems(
