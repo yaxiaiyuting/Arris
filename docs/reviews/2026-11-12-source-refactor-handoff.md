@@ -1,5 +1,23 @@
 # Arris 主线源码查验与交接
 
+## 12 月 4 日晚间车机换源与队列编辑
+
+`0991166` 的全量已结束。Android 16 的后台队列 213 项全过。Android 14 通过 212 项，1 项手机队列的续播期限用例未在 8 秒内观察到第二次取链。两代另各通过缓存清理 3 项、媒体服务传输 3 项和播放归属 2 项。Android 16 的实时通知通过 1 项，系统限制导致 1 项跳过。[Android 14 全量](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-full-background-api34.log) [Android 16 全量](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-full-background-api36.log) [Android 16 通知](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-full-realtime-api36.log)
+
+`76dce8e` 修复同曲换源令等待中的车机追加丢失。换源保留队列条目的定位身份，原后续列表按已有期限补齐。已经缓存的追加继续等待重建后的原下一首。两种场景在 Android 14 修复前均复现，两代无声模拟器各通过 10 项定向回归。此前 Android 14 的手机续播期限用例在本提交单独复测通过。[修复前](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/red-api34.log) [Android 14](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/green-api34.log) [Android 16](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/green-api36.log) [续播期限复测](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/phone-retry-recheck-api34.log)
+
+`0991166` 的原安装包在 Android 14 与前序两项一起复测，3 项全部通过。原全量的单次超时暂未再次出现。`76dce8e` 在仅启用回环的环境完成 3800 项 JVM 测试，零失败，跳过 15 项，Debug Lint、Release Kotlin 编译、Release Lint 和 R8 均通过。[原安装包复测](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/phone-retry-prior-context-api34.log) [隔离 JVM](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/offline-jvm.log) [报告计数](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/offline-jvm-counts.log) [Debug Lint 与编译](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/lint-compile.log) [Release Lint 与 R8](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/release-lint-r8.log)
+
+`5b2c249` 修复移动已加载曲目或从当前位置之前插入新条目时，取消原列表仍在进行的取链。补齐位置跟随原本在它前方且仍保留的曲目，续播队列记录新的可见顺序。Android 14 修复前复现两项，两代无声模拟器各通过 12 项定向回归。[修复前](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/edit-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/edit-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/edit-green-api36.log)
+
+`47182a5` 修复原下一首已补齐时，较早曲目的取链仍会拖住已缓存追加的问题。后续曲目补齐后即可接入追加，前序曲目可以随后回填。两代无声模拟器各通过 15 项定向回归，包含同曲换源、取消、离线曲终和重建服务的交叉场景。对应安装包的全量验收已在两代启动。[修复前](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/history-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/history-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/history-green-api36.log) [Android 14 全量](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/history-full-background-api34.log) [Android 16 全量](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/history-full-background-api36.log)
+
+`47182a5` 在仅启用回环的环境完成 3800 项 JVM 测试，零失败，跳过 15 项。Debug Lint、Release Kotlin 编译、Release Lint 和 R8 均通过。[隔离 JVM](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/history-offline-jvm.log) [报告计数](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/history-offline-jvm-counts.log) [Debug Lint 与编译](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/history-lint-compile.log) [Release Lint 与 R8](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/history-release-lint-r8.log)
+
+`ad9f600` 修复替换可见队尾时原下一首被取消。位于待补齐位置前方的已加载条目仍保留时，续播队列保留原下一首，再接用户刚换入的曲目。Android 16 修复前复现，两代无声模拟器各通过 10 项定向回归。[修复前](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/suffix-red-api36.log) [Android 14](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/suffix-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/suffix-green-api36.log)
+
+下一轮先收回 `47182a5` 的两代全量。该提交的 JVM 和构建流水线已启动，结束后核对结果。实体车机和真实蜂窝弱网仍待验收。[Android 14 全量](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/history-full-background-api34.log) [Android 16 全量](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/history-full-background-api36.log) [最新隔离 JVM](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/suffix-offline-jvm.log) [最新 Debug Lint 与编译](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/suffix-lint-compile.log) [最新 Release Lint 与 R8](/home/duanjb666/.cache/arris-link-replace-NM1SNJ3z/suffix-release-lint-r8.log)
+
 ## 12 月 4 日车机离线队列编辑
 
 `538e402` 修复已建立队列的离线追加。用户用媒体 ID 追加时，可以在原 15 秒查链期限内等默认网络或完整可播缓存。服务接管等待，同一控制器可以立即暂停、切歌或继续编辑。无声模拟器验证了曲终后补齐、指定位置插入和原本可用的替换操作。[修复前](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-green-api36.log)
