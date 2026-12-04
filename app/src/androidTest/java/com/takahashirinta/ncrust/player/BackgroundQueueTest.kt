@@ -4715,6 +4715,10 @@ class BackgroundQueueTest {
         verifyControllerRestart(ControllerRestart.LATE_SUCCESSOR)
 
     @Test
+    fun aLateQualityFailureBeforeSystemRestartKeepsTheControllerResumeCheckpoint() =
+        verifyControllerRestart(ControllerRestart.STALE_QUALITY_FAILURE)
+
+    @Test
     fun mediaControllerPausePreventsStartingTheLateSuccessor() =
         verifyControllerRestart(ControllerRestart.PAUSED_SUCCESSOR)
 
@@ -5295,7 +5299,7 @@ class BackgroundQueueTest {
         FULL_FROM_PREVIEW(961_100L), SAME_PREVIEW(961_104L), DEFERRED_HISTORY(961_114L), REPLACED_HISTORY(961_118L),
         LATE_SUCCESSOR(961_122L), PAUSED_SUCCESSOR(961_126L), BLOCKED_SUCCESSOR(961_141L), REPLACED_FILE(961_145L),
         ENDED_RESTART(961_165L), CACHED_SUCCESSOR(961_169L), SKIP_PREVIEW_BLOCKED(961_181L),
-        ENDED_RESTART_READY_HEAD(961_186L), ENDED_RESTART_BLOCKED_HEAD(961_190L),
+        ENDED_RESTART_READY_HEAD(961_186L), ENDED_RESTART_BLOCKED_HEAD(961_190L), STALE_QUALITY_FAILURE(962_298L),
     }
 
     private fun verifyControllerRestart(mode: ControllerRestart) {
@@ -5405,7 +5409,9 @@ class BackgroundQueueTest {
             main { service.stopSelf() }
             await("The original service was released") { PlaybackService.instance == null }
             if (!fromCache) setFixtureWifi(false)
-            var fresh = startServiceForSystemCallback(Service.START_STICKY)
+            var fresh = startServiceForSystemCallback(
+                Service.START_STICKY, sendLateFailure = mode == ControllerRestart.STALE_QUALITY_FAILURE,
+            )
             if (!fromCache) {
                 SystemClock.sleep(400L)
                 main {
@@ -5723,11 +5729,16 @@ class BackgroundQueueTest {
             .use { it.readBytes() }
     }
 
-    private fun startServiceForSystemCallback(expectedMode: Int): PlaybackService {
+    private fun startServiceForSystemCallback(expectedMode: Int, sendLateFailure: Boolean = false): PlaybackService {
         app.startService(PlaybackCommands.intent(app))
         await("Android has created a fresh service") { PlaybackService.instance != null }
         return onMain {
             val service = requireNotNull(PlaybackService.instance)
+            if (sendLateFailure) {
+                service.onStartCommand(PlaybackCommands.intent(app)
+                    .putExtra("action", "pause_failed")
+                    .putExtra("playRevision", playRequestGeneration.current), 0, 0)
+            }
             assertEquals(expectedMode, service.onStartCommand(null, 0, 0))
             service
         }

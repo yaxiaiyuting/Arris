@@ -343,16 +343,17 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     /** No retry can survive a pause or a newer selection, including a default-route change. */
     private fun recoverCurrentRequest(networkRefreshed: Boolean, stalledPositionMs: Long? = null) {
-        if (PlaybackService.instance?.waitingForControllerSelection == true) return
+        val service = PlaybackService.instance
+        if (service?.waitingForControllerSelection == true || stalledPositionMs == null && service?.ownsControllerPlayback == true) return
         val saved = latestRetryRequest?.takeIf {
             recovery.needsRecovery(isBuffering.value || stalledPositionMs != null) &&
                 it.track == currentTrack && playGate.isCurrent(it.revision) && it.stillOwnsRoom()
         } ?: return
         if (stalledPositionMs == null && !recovery.resolving && !recovery.waiting &&
-            PlaybackService.instance?.isActivelyBuffering() != true
+            service?.isActivelyBuffering() != true
         ) return
         if (stalledPositionMs != null &&
-            PlaybackService.instance?.reprepareStalledItem(saved.track, stalledPositionMs) == true
+            service?.reprepareStalledItem(saved.track, stalledPositionMs) == true
         ) return
         if (!NetworkAvailability.isOnline(getApplication())) return
         if (networkRefreshed) {

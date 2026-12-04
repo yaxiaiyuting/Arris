@@ -265,7 +265,8 @@ class PlaybackService : MediaLibraryService() {
     private enum class PlaylistOwner { APP, CONTROLLER_SELECTION, CONTROLLER_QUEUE }
     private var playlistOwner = PlaylistOwner.APP
     internal val controllerOwnsQueue: Boolean get() = playlistOwner == PlaylistOwner.CONTROLLER_QUEUE
-    internal val isPlayingControllerSelection: Boolean get() = playlistOwner != PlaylistOwner.APP && player.isPlaying
+    internal val ownsControllerPlayback: Boolean get() = playlistOwner != PlaylistOwner.APP
+    internal val isPlayingControllerSelection: Boolean get() = ownsControllerPlayback && player.isPlaying
     internal val waitingForControllerSelection: Boolean get() = activeOfflineBrowseSelection() != null
     private var pendingCompletion: PendingCompletion? = null
     private var currentArtworkUrl: String? = null
@@ -1182,6 +1183,8 @@ class PlaybackService : MediaLibraryService() {
                     }
                     cancelPlaybackTransition()
                 }
+                // A late quality failure may start the service before Android delivers its restart callback.
+                if (hasSavedControllerRestart()) return playbackStartMode()
                 pendingSelection = null
                 if (recoveryTrack() != null) playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
                 player.pause()
@@ -1253,6 +1256,13 @@ class PlaybackService : MediaLibraryService() {
         if (saved != null && beginSavedServiceRestart(saved, startId)) return START_STICKY
         stopSelfResult(startId)
         return START_NOT_STICKY
+    }
+
+    private fun hasSavedControllerRestart(): Boolean {
+        if (playlistOwner != PlaylistOwner.APP || hasPlayableItem() || pendingSelection != null) return false
+        val saved = PlaybackStateManager.serviceResumeState(this) ?: return false
+        val track = TrackKey.of(PlaybackStateManager.getSourceKey(this), saved.songId)
+        return PlaybackStateManager.controllerQueueForResume(this, track) != null
     }
 
     private fun beginSavedServiceRestart(saved: PlaybackStateManager.SavedState, startId: Int): Boolean {
