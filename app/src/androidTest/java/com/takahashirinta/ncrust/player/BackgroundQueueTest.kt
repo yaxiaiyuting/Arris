@@ -1355,6 +1355,68 @@ class BackgroundQueueTest {
     fun anEndedControllerQueueAdvancesAfterItsUncachedSuccessorGetsAudioWhileOffline() =
         verifyOfflineControllerSuccessor(OfflineSuccessorFollowup.ENDED_CACHE)
 
+    @Test
+    fun aPartiallyCachedControllerTailKeepsItsUnresolvedTrackUntilAudioArrives() =
+        verifyPartiallyCachedControllerTail(lateAudioArrives = true)
+
+    @Test
+    fun aPartiallyCachedControllerTailKeepsItsReadyTracksPastTheLookupDeadline() =
+        verifyPartiallyCachedControllerTail(lateAudioArrives = false)
+
+    private fun verifyPartiallyCachedControllerTail(lateAudioArrives: Boolean) {
+        val (warmup, current, successor) = prepareTracks(gapless = false)
+        val firstTail = if (lateAudioArrives) 962_360L else 962_363L
+        val missing = firstTail + 1
+        val last = firstTail + 2
+        assertTrue(OfflineAudioCache.removeSong(app, missing))
+        cacheWholeFixtureThroughDataSource(firstTail, initiallyUsable = true)
+        cacheWholeFixtureThroughDataSource(last, initiallyUsable = true)
+        val tracks = listOf(current.id, successor.id, firstTail, missing, last)
+        val requests = LinkedBlockingQueue<Long>()
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        launchQueue(listOf(warmup)).use {
+            awaitPlaying(warmup.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            fun installed() = List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                                requests.add(song.id)
+                                return null
+                            }
+                        })
+                        controller.setMediaItems(tracks.map { MediaItem.Builder().setMediaId("song:$it").build() })
+                        controller.prepare()
+                        controller.play()
+                    }
+                    awaitPlaying(current.id)
+                    await("The ready prefix is attached while the later source waits", 4_000L) {
+                        installed().take(3) == tracks.take(3).map { "song:$it" }
+                    }
+                    main { controller.seekTo(2, 0L) }
+                    awaitPlaying(firstTail)
+                    if (lateAudioArrives) cacheWholeFixtureThroughDataSource(missing, initiallyUsable = true)
+                    val expected = if (lateAudioArrives) tracks else tracks.filterNot { it == missing }
+                    await("The original tail is completed in order", 18_000L) { installed() == expected.map { "song:$it" } }
+                    main {
+                        assertEquals(firstTail, service.playingTrackKey()?.id)
+                        controller.seekToNextMediaItem()
+                    }
+                    awaitPlaying(if (lateAudioArrives) missing else last)
+                    assertTrue(requests.isEmpty())
+                }
+            } finally {
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+                listOf(firstTail, missing, last).forEach { OfflineAudioCache.removeSong(app, it) }
+            }
+        }
+    }
+
     private enum class OfflineSuccessorFollowup { NETWORK, ENDED_NETWORK, ENDED_CACHE }
 
     @Test
