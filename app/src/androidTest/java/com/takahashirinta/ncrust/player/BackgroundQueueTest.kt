@@ -876,7 +876,7 @@ class BackgroundQueueTest {
             val service = onMain { requireNotNull(PlaybackService.instance) }
             val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
             try {
-                if (switchDefaultRoute) enableFixtureCellularDefault(routes)
+                if (switchDefaultRoute) enableFixtureCellularDefault(routes) else setFixtureWifi(true)
                 withController { controller ->
                     main {
                         SourceRouter.register(object : MusicSourceProvider by original {
@@ -929,10 +929,8 @@ class BackgroundQueueTest {
                 }
             } finally {
                 releaseNext.cancel()
-                if (switchDefaultRoute) {
-                    setFixtureRadio("data", enabled = false)
-                    setFixtureWifi(false)
-                }
+                if (switchDefaultRoute) setFixtureRadio("data", enabled = false)
+                setFixtureWifi(false)
                 main {
                     SourceRouter.register(original)
                     app.playback.stopService()
