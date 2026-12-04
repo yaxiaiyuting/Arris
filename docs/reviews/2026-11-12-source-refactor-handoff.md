@@ -1,5 +1,37 @@
 # Arris 主线源码查验与交接
 
+## 12 月 4 日车机离线队列编辑
+
+`538e402` 修复已建立队列的离线追加。用户用媒体 ID 追加时，可以在原 15 秒查链期限内等默认网络或完整可播缓存。服务接管等待，同一控制器可以立即暂停、切歌或继续编辑。无声模拟器验证了曲终后补齐、指定位置插入和原本可用的替换操作。[修复前](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-green-api36.log)
+
+`538e402` 的双版本全量已结束。Android 14 和 16 各通过后台队列 194 项、缓存清理 3 项、媒体服务 3 项与播放归属 2 项。Android 16 实时通知通过 1 项，系统限制导致另 1 项跳过。[Android 14 后台队列](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-base-full-background-api34.log) [Android 16 后台队列](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-base-full-background-api36.log) [Android 16 实时通知](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-base-full-realtime-api36.log)
+
+`820f04e` 让同一批次和连续追加按请求顺序逐步入队。先找到可播文件的条目先可见，后续条目按相邻曲目接回原来的位置。普通替换使用当次可播放的结果。`fd7891a` 覆盖删除原队尾时的重新定位，以及清空整个队列时取消在途等待。Android 14 和 16 各通过 18 项选曲、追加与换网的交叉验证。[部分可用的复现](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-order-red-api34.log) [删除与清空的复现](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-edits-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-edits-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-edits-green-api36.log)
+
+`6cb418b` 修复原车机列表在部分缓存可用时丢失未就绪后续曲目。已可播放的连续曲目及时入队，遇到缺项会按原查链期限等待。到期仍可接续已经解析的后续曲目。Android 14 和 16 各通过 12 项定向验证，覆盖运行中缓存写入、到期回退、切网和暂停后的队列补齐。[修复前](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/controller-tail-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/controller-tail-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/controller-tail-green-api36.log)
+
+`69d4fe4` 修复离线时已缓存的追加曲目在曲终越过原下一首的问题。接续优先从原下一首开始，原等待到期后再接已就绪的追加。Android 14 和 16 各通过 12 项定向回归。[修复前](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-precedence-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-precedence-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-precedence-green-api36.log)
+
+`2cf4f3e` 把排在原下一首之后的已可播追加项写入续播队列。两代无声模拟器各通过 13 项验证，覆盖显式停止旧服务、从约 10 秒接续，以及原下一首和追加曲目依次恢复。[修复前](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-resume-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-resume-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-resume-green-api36.log)
+
+`2cf4f3e` 在仅启用回环接口的网络命名空间运行了 3800 项 JVM 测试，零失败，跳过 15 项。该环境允许本地测试服务器通信。此前 host Gradle 运行中的 3 项失败来自真实 QQ 探针响应。[隔离 JVM](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-resume-offline-jvm.log) [早期含探针的日志](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/controller-tail-jvm-lint-compile.log)
+
+`9462413` 修复同一车机离线选曲后紧接着追加时，追加项随旧时间线消失的问题。新选择就绪后，追加项按原位置和查链期限接入新队列。两代无声模拟器各通过 10 项定向验证，包括新选曲指定断点、追加后的切歌、暂停和普通替换。[修复前](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/selection-append-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/selection-append-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/selection-append-green-api36.log)
+
+`9462413` 的 Debug Lint、Release Kotlin 编译、Release Lint 和 R8 均通过。[Debug Lint 与 Release Kotlin](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/selection-append-lint-compile.log) [Release Lint 与 R8](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/selection-append-release-lint-r8.log)
+
+`85211d2` 修复清空车机队列后恢复网络会重新写入旧选曲的问题。删除最后一段和用空列表替换最后一段都撤销在途的选曲及其追加。两代无声模拟器各通过 14 项定向回归，包含旧流结束、旧流断开和同一车机的暂停及替换。[修复前](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/clear-selection-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/clear-selection-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/clear-selection-green-api36.log)
+
+`5a53331` 修复延后添加的音频已被删除时仍把旧地址写进播放队列的问题。入队前复核起播缓存，文件被删除时在原期限内等待重新落盘或取新地址。两代无声模拟器各通过 19 项定向验证，覆盖新选曲和原下一首两种等待场景，以及恢复网络后重新取链。[修复前](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/eviction-append-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/eviction-append-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/eviction-append-green-api36.log)
+
+`0991166` 修复断网后的原下一首正在恢复取链时，新追加曲目在曲终抢播的问题。原下一首保留接续位置。Android 14 和 16 各通过 23 项定向验证，覆盖复网、默认网络交接、查链到期和普通在线追加的即时入队。[修复前](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-red-api34.log) [Android 14](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-green-api34.log) [Android 16](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-green-api36.log)
+
+`0991166` 在仅启用回环接口的网络命名空间完成 373 组共 3800 项 JVM 测试，零失败，跳过 15 项。Debug Lint、Release Kotlin 编译、Release Lint 和 R8 均通过。[隔离 JVM](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-offline-jvm.log) [报告计数](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-offline-jvm-counts.log) [Debug Lint 与 Release Kotlin](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-lint-compile.log) [Release Lint 与 R8](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-release-lint-r8.log)
+
+`2cf4f3e` 的 Android 14 较早全量在第 108 项停止。该模拟器启用 Wi-Fi 后没有默认网络，14 项在夹具的 Wi-Fi 就绪检查中超时。同为 Android 14 的另一台无声模拟器在 `0991166` 上复测这 14 项，全部通过。最新安装包已在 Android 14 和 16 启动全量验收。[早期失败日志](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-resume-full-background-api34.log) [模拟网络状态](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/append-resume-api34-wifi-evidence.log) [Android 14 复测](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-wifi-recheck-api34.log) [最新 Android 14 全量](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-full-background-api34.log) [最新 Android 16 全量](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-full-background-api36.log)
+
+下一轮从 `0991166` 的当前曲换源接续。Android 14 用无声测试文件复现了只剩当前曲时，替换同一首曲目的播放地址后，正等待缓存的离线追加无法入队。测试已确认新地址开始播放，随后写入追加曲目的缓存仍未恢复队列。检查同一队列条目的身份在地址替换前后的连续性，并覆盖原下一首也在等待的情况。实体车机及真实蜂窝弱网仍待验收。[复现日志](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/link-replacement-red-api34.log) [可应用的复现补丁](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/link-replacement-repro.patch)
+
 ## 12 月 4 日上午车机离线点播
 
 `0ad6180` 的全量回归已结束。Android 14 和 16 各通过后台队列 189 项、缓存清理 3 项、独立媒体服务 3 项和播放归属 2 项。Android 16 的实时通知通过 1 项，系统限制导致 1 项跳过。离线 JVM 共 3800 项，零失败，跳过 6 项。Debug Lint、Release Kotlin 编译、Release Lint 和 R8 均通过。[Android 14 后台队列](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-background-api34.log) [Android 16 后台队列](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-background-api36.log) [JVM、Lint 与编译](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-jvm-lint-compile.log) [Release Lint 与 R8](/home/duanjb666/.cache/arris-offline-car-e1R1q6/controller-resume-final-release-lint-r8.log)
