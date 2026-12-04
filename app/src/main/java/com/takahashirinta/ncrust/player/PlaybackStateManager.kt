@@ -163,7 +163,7 @@ object PlaybackStateManager {
         }
     }
 
-    internal fun saveServiceCacheMissWait(context: Context, deadlineMs: Long) = synchronized(positionLock) {
+    internal fun saveServiceNetworkRecoveryIntent(context: Context, deadlineMs: Long) = synchronized(positionLock) {
         getPrefs(context).edit().putBoolean(KEY_RESUME_SERVICE, true)
             .putLong(KEY_SERVICE_NETWORK_DEADLINE, deadlineMs).apply()
     }

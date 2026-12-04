@@ -1244,12 +1244,15 @@ class PlaybackService : MediaLibraryService() {
     private fun beginSavedServiceRestart(saved: PlaybackStateManager.SavedState, startId: Int): Boolean {
         val revision = playRequestGeneration.current
         if (!ownsServiceRestart(revision)) return false
-        // Consume a lookup attempt. A confirmed offline wait can rearm the same checkpoint.
-        PlaybackStateManager.saveServiceResumeIntent(this, false)
+        // A routine restart gets one lookup. A network recovery can keep its original deadline.
+        if (saved.resumeNetworkDeadlineMs == null) PlaybackStateManager.saveServiceResumeIntent(this, false)
         mediaTitle = saved.songName
         mediaArtist = saved.songArtist
         updateNotify()
-        if (!isServiceStarted) return false
+        if (!isServiceStarted) {
+            PlaybackStateManager.saveServiceResumeIntent(this, false)
+            return false
+        }
         PlaybackStateManager.saveManualServiceResumeIntent(this, false)
         RetrofitClient.init(this)
         NeteaseTokenRefresher.init(this)
@@ -1261,10 +1264,11 @@ class PlaybackService : MediaLibraryService() {
 
     private fun launchServiceRestart(restart: ServiceRestart) {
         val (saved, _, revision, startId) = restart
+        val deadline = saved.resumeNetworkDeadlineMs
+        if (deadline != null) PlaybackStateManager.saveServiceNetworkRecoveryIntent(this, deadline)
         pendingServiceRestart = restart
         playbackTransitionJob = scope.launch {
             try {
-                val deadline = saved.resumeNetworkDeadlineMs
                 val resumed = if (deadline == null) restoreSavedServicePlayback(restart) else {
                     withTimeoutOrNull(deadline - System.currentTimeMillis()) { restoreSavedServicePlayback(restart) } == true
                 }
@@ -1285,7 +1289,7 @@ class PlaybackService : MediaLibraryService() {
         val controller = withContext(Dispatchers.IO) {
             PlaybackStateManager.controllerQueueForResume(this@PlaybackService, savedTrack)
         }
-        if (!ownsServiceRestart(revision) || !awaitSavedCacheMissSource(saved, revision)) return false
+        if (!ownsServiceRestart(revision) || !awaitSavedRecoverySource(saved, revision)) return false
         return if (controller != null) resumeControllerPlaylist(controller, revision, saved.resumePositionMs)
         else awaitAppRestartSource(saved, revision) &&
             (application as NcrustApplication).playback.resumeAfterServiceRestart(savedTrack, revision, saved)
@@ -1453,16 +1457,17 @@ class PlaybackService : MediaLibraryService() {
     ) {
         PlaybackStateManager.saveServiceResumeIntent(this, true)
         val update = restartSourceUpdates(routes, revision).first { it.endWait || it.cache != previousCache }
-        if (update.endWait && playRequestGeneration.isCurrent(revision)) {
+        if (update.endWait && playRequestGeneration.isCurrent(revision) &&
+            pendingServiceRestart?.saved?.resumeNetworkDeadlineMs == null
+        ) {
             PlaybackStateManager.saveServiceResumeIntent(this, false)
         }
     }
 
-    private suspend fun awaitSavedCacheMissSource(saved: PlaybackStateManager.SavedState, revision: Int): Boolean {
-        val deadlineMs = saved.resumeNetworkDeadlineMs ?: return true
+    private suspend fun awaitSavedRecoverySource(saved: PlaybackStateManager.SavedState, revision: Int): Boolean {
+        if (saved.resumeNetworkDeadlineMs == null) return true
         val routes = DefaultNetworkObserver(this)
         if (ownsServiceRestart(revision) && !routes.snapshot().online) {
-            PlaybackStateManager.saveServiceCacheMissWait(this, deadlineMs)
             restartSourceUpdates(routes, revision).first { update ->
                 update.endWait || completeRecoveryCache(
                     saved.songId, currentQualityLevel(), saved.resumeFileVariant,
@@ -1470,7 +1475,6 @@ class PlaybackService : MediaLibraryService() {
                 ) != null && trialPlaybackAllowed.value == update.cache.allowTrial
             }
         }
-        if (playRequestGeneration.isCurrent(revision)) PlaybackStateManager.saveServiceResumeIntent(this, false)
         return ownsServiceRestart(revision)
     }
 
@@ -1709,6 +1713,10 @@ class PlaybackService : MediaLibraryService() {
     private fun persistServiceResumeIntent() {
         // The saved queue owns the checkpoint while skipping an unavailable preview.
         if (controllerTrialSkip != null && !hasPlayableItem()) return
+        val restart = pendingServiceRestart
+        if (restart?.saved?.resumeNetworkDeadlineMs != null &&
+            ownsServiceRestart(restart.revision) && !hasPlayableItem()
+        ) return
         val remaining = remainingSourceRecoveryMs()
         if (remaining > 0L) {
             persistPlaybackState(playing = false, resumeNetworkDeadlineMs = System.currentTimeMillis() + remaining)

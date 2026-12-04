@@ -3526,34 +3526,47 @@ class BackgroundQueueTest {
 
     @Test
     fun aCutAudioConnectionAfterHandoverKeepsTheControllerCheckpointAcrossRestart() =
-        verifyCutAudioCheckpoint(pauseBeforeRestart = false)
+        verifyCutAudioCheckpoint(CutAudioFollowUp.RESTART)
 
     @Test
     fun pausingACutOnlineStreamKeepsItsCheckpointForExplicitControllerPlay() =
-        verifyCutAudioCheckpoint(pauseBeforeRestart = true)
+        verifyCutAudioCheckpoint(CutAudioFollowUp.PAUSE)
 
-    private fun verifyCutAudioCheckpoint(pauseBeforeRestart: Boolean) {
+    @Test
+    fun aSecondServiceRecreationKeepsTheCutStreamsCheckpointDuringOnlineLookup() =
+        verifyCutAudioCheckpoint(CutAudioFollowUp.RESTART_DURING_LOOKUP)
+
+    private enum class CutAudioFollowUp { RESTART, PAUSE, RESTART_DURING_LOOKUP }
+
+    private fun verifyCutAudioCheckpoint(followUp: CutAudioFollowUp) {
         val successor = prepareTracks(gapless = false).first()
         val selected = successor.copy(id = 962_231L, name = "换网断流夹具")
         val track = TrackKey.ofSong(selected)
         val audio = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
         val routes = DefaultNetworkObserver(app)
         val cut = CountDownLatch(1)
+        val handover = CountDownLatch(1)
         val initialResponse = CountDownLatch(1)
         val errors = LinkedBlockingQueue<Pair<PlaybackFailure, Long?>>()
-        val restartLookup = CompletableDeferred<Unit>()
+        val holdRestartLookup = CompletableDeferred<Unit>()
+        val restartLookupStarted = CompletableDeferred<Unit>()
+        val allowReplacement = CompletableDeferred<Unit>()
         val recovered = "asset:///playback-regression-silence.wav?after-cut-stream"
         val full = OfflineContent(OfflineContent.FULL)
+        val pauseBeforeRestart = followUp == CutAudioFollowUp.PAUSE
         assertTrue(OfflineAudioCache.removeSong(app, selected.id))
         withFailingAudioServer(firstResponse = { socket ->
             val header = "HTTP/1.1 200 OK\r\nContent-Length: " + audio.size +
                 "\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n"
             socket.getOutputStream().apply {
                 write(header.toByteArray())
-                write(audio, 0, 192_044)
+                write(audio, 0, 128_044)
+                flush()
+                initialResponse.countDown()
+                check(handover.await(15, TimeUnit.SECONDS))
+                write(audio, 128_044, 64_000)
                 flush()
             }
-            initialResponse.countDown()
             check(cut.await(30, TimeUnit.SECONDS))
             socket.setSoLinger(true, 0)
         }) { port ->
@@ -3578,7 +3591,10 @@ class BackgroundQueueTest {
                                     val url = OfflineKeys.withKey("http://127.0.0.1:$port/cut.wav", song.id, level)
                                     return SongUrlResult(url, level, cachedContent = full)
                                 }
-                                if (!restartLookup.isCompleted) awaitCancellation()
+                                if (!allowReplacement.isCompleted) {
+                                    if (holdRestartLookup.isCompleted) restartLookupStarted.complete(Unit)
+                                    awaitCancellation()
+                                }
                                 return SongUrlResult(recovered, level, cachedContent = full)
                             }
                         })
@@ -3600,7 +3616,7 @@ class BackgroundQueueTest {
                             service.playingTrackKey() == track && service.player.isPlaying &&
                                 service.player.currentPosition >= 5_000L && service.player.mediaItemCount == 2
                         }
-                        switchFixtureToWifiWhileOnline(routes)
+                        switchFixtureToWifiWhileOnline(routes) { handover.countDown() }
                         main { assertEquals(track, service.playingTrackKey()) }
                         cut.countDown()
                         val (failure, position) = requireNotNull(errors.poll(25, TimeUnit.SECONDS)) {
@@ -3631,7 +3647,21 @@ class BackgroundQueueTest {
                     removeTask(scenario)
                     main { service.stopSelf() }
                     await("The service with the interrupted stream was released") { PlaybackService.instance == null }
-                    restartLookup.complete(Unit)
+                    if (followUp == CutAudioFollowUp.RESTART_DURING_LOOKUP) {
+                        val before = requireNotNull(PlaybackStateManager.serviceResumeState(app))
+                        holdRestartLookup.complete(Unit)
+                        val waiting = startServiceForSystemCallback(Service.START_STICKY)
+                        await("The recreated service is looking up a replacement online") { restartLookupStarted.isCompleted }
+                        main {
+                            val pending = requireNotNull(PlaybackStateManager.serviceResumeState(app)) {
+                                "An in-flight replacement must retain its original restart checkpoint"
+                            }
+                            assertEquals(before, pending)
+                            waiting.stopSelf()
+                        }
+                        await("The service with the in-flight replacement was released") { PlaybackService.instance == null }
+                    }
+                    allowReplacement.complete(Unit)
                     if (pauseBeforeRestart) startServiceForSystemCallback(Service.START_NOT_STICKY)
                     else startServiceForSystemCallback(Service.START_STICKY)
                     val checkpoint = requireNotNull(PlaybackStateManager.controllerQueueForResume(app, track))
@@ -3661,6 +3691,7 @@ class BackgroundQueueTest {
                     main { PlaybackService.onPlaybackError = originalError }
                 }
             } finally {
+                handover.countDown()
                 cut.countDown()
                 scenario.close()
                 setFixtureRadio("data", enabled = false)
@@ -4614,19 +4645,26 @@ class BackgroundQueueTest {
         org.junit.Assume.assumeTrue("The test device supplies a default cellular route", cellular != null)
     }
 
-    private fun switchFixtureToWifiWhileOnline(routes: DefaultNetworkObserver) {
+    private fun switchFixtureToWifiWhileOnline(routes: DefaultNetworkObserver, beforeSwitch: () -> Unit = {}) {
         val observed = LinkedBlockingQueue<PlaybackNetworkRoute>()
+        val cellularReady = CompletableDeferred<PlaybackNetworkRoute>()
         val observation = CoroutineScope(Dispatchers.Default).launch {
-            routes.changes().collect { observed.add(it) }
+            routes.changes().collect {
+                observed.add(it)
+                if (it.isFixtureCellular()) cellularReady.complete(it)
+            }
         }
         try {
-            val cellular = observed.poll(4, TimeUnit.SECONDS)
-            assertTrue(cellular?.isFixtureCellular() == true)
+            val cellular = requireNotNull(runBlocking { withTimeoutOrNull(4_000L) { cellularReady.await() } }) {
+                "The default cellular route must be established before the Wi-Fi handover: $observed"
+            }
+            beforeSwitch()
             setFixtureRadio("wifi", enabled = true)
             await("Android reports the replacement Wi-Fi default", timeoutMs = 9_000L) {
-                observed.any { it.online && it.usesWifi && it.id != cellular?.id }
+                observed.any { it.online && it.usesWifi && it.id != cellular.id }
             }
-            assertTrue("The handover reports continuous connectivity: $observed", observed.all { it.online })
+            val handover = observed.dropWhile { it != cellular }
+            assertTrue("The handover reports continuous connectivity: $handover", handover.all { it.online })
         } finally {
             observation.cancel()
         }
