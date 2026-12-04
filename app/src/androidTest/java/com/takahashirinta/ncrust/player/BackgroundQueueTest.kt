@@ -3998,6 +3998,10 @@ class BackgroundQueueTest {
         verifyCutAudioCheckpoint(CutAudioFollowUp.NEW_SELECTION)
 
     @Test
+    fun aCutOlderStreamCannotInterruptTheWaitingOfflineControllerSelection() =
+        verifyCutAudioCheckpoint(CutAudioFollowUp.OFFLINE_NEW_SELECTION)
+
+    @Test
     fun aSocketResetWithoutAnHttpResponseCanResumeTheOriginalStream() =
         verifyCutAudioCheckpoint(CutAudioFollowUp.SOCKET_RESET)
 
@@ -4005,7 +4009,9 @@ class BackgroundQueueTest {
     fun anHttpRejectionDoesNotAutomaticallyRestoreTheCutStream() =
         verifyCutAudioCheckpoint(CutAudioFollowUp.REJECTED)
 
-    private enum class CutAudioFollowUp { RESTART, PAUSE, RESTART_DURING_LOOKUP, NEW_SELECTION, SOCKET_RESET, REJECTED }
+    private enum class CutAudioFollowUp {
+        RESTART, PAUSE, RESTART_DURING_LOOKUP, NEW_SELECTION, OFFLINE_NEW_SELECTION, SOCKET_RESET, REJECTED,
+    }
 
     private fun verifyCutAudioCheckpoint(followUp: CutAudioFollowUp) {
         val successor = prepareTracks(gapless = false).first()
@@ -4028,7 +4034,9 @@ class BackgroundQueueTest {
         val recovered = "asset:///playback-regression-silence.wav?after-cut-stream"
         val full = OfflineContent(OfflineContent.FULL)
         val pauseBeforeRestart = followUp == CutAudioFollowUp.PAUSE
+        val waitingNewSelection = followUp == CutAudioFollowUp.OFFLINE_NEW_SELECTION
         assertTrue(OfflineAudioCache.removeSong(app, selected.id))
+        if (waitingNewSelection) assertTrue(OfflineAudioCache.removeSong(app, newChoice.id))
         withFailingAudioServer(retryResponse = { socket ->
             when (followUp) {
                 CutAudioFollowUp.SOCKET_RESET -> socket.setSoLinger(true, 0)
@@ -4095,6 +4103,13 @@ class BackgroundQueueTest {
                     }
                     var interruptedPositionMs = 0L
                     withController { controller ->
+                        fun selectNewChoice() = main {
+                            controller.setMediaItems(listOf(newChoice, successor).map {
+                                MediaItem.Builder().setMediaId("song:${it.id}").build()
+                            })
+                            controller.prepare()
+                            controller.play()
+                        }
                         val items = listOf(selected, successor).map { MediaItem.Builder().setMediaId("song:" + it.id).build() }
                         main {
                             controller.setMediaItems(items, 0, 0L)
@@ -4105,6 +4120,24 @@ class BackgroundQueueTest {
                         await("The current item is playing real buffered HTTP audio") {
                             service.playingTrackKey() == track && service.player.isPlaying &&
                                 service.player.currentPosition >= 5_000L && service.player.mediaItemCount == 2
+                        }
+                        if (waitingNewSelection) {
+                            setFixtureRadio("data", enabled = false)
+                            await("The emulator loses its only default route") { !routes.snapshot().online }
+                            selectNewChoice()
+                            await("The new selection revokes the older stream's restart") {
+                                PlaybackStateManager.serviceResumeState(app) == null
+                            }
+                            handover.countDown()
+                            cut.countDown()
+                            await("The interrupted older stream leaves the timeline", 10_000L) { !service.hasPlayableItem() }
+                            assertEquals("The older stream's failure must not be delegated", null, errors.poll())
+                            main { assertFalse(service.waitingForUncachedAudio) }
+                            setFixtureWifi(true)
+                            allowNewSelection.complete(Unit)
+                            awaitPlaying(newChoice.id)
+                            assertFalse(recoveryStarted.isCompleted)
+                            return@withController
                         }
                         switchFixtureToWifiWhileOnline(routes) { handover.countDown() }
                         main { assertEquals(track, service.playingTrackKey()) }
@@ -4148,13 +4181,7 @@ class BackgroundQueueTest {
                             await("Recovery is requesting a replacement for the cut stream", timeoutMs = 21_000L) {
                                 recoveryStarted.isCompleted
                             }
-                            main {
-                                controller.setMediaItems(listOf(newChoice, successor).map {
-                                    MediaItem.Builder().setMediaId("song:${it.id}").build()
-                                })
-                                controller.prepare()
-                                controller.play()
-                            }
+                            selectNewChoice()
                             await("The new controller selection is waiting for its link") { newSelectionStarted.isCompleted }
                             assertEquals("The old stream must lose restart eligibility", null,
                                 PlaybackStateManager.serviceResumeState(app))
@@ -4163,7 +4190,7 @@ class BackgroundQueueTest {
                             awaitPlaying(newChoice.id)
                         }
                     }
-                    if (followUp == CutAudioFollowUp.NEW_SELECTION) return@withFailingAudioServer
+                    if (followUp == CutAudioFollowUp.NEW_SELECTION || waitingNewSelection) return@withFailingAudioServer
                     removeTask(scenario)
                     main { service.stopSelf() }
                     await("The service with the interrupted stream was released") { PlaybackService.instance == null }

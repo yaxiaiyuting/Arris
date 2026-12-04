@@ -266,6 +266,7 @@ class PlaybackService : MediaLibraryService() {
     private var playlistOwner = PlaylistOwner.APP
     internal val controllerOwnsQueue: Boolean get() = playlistOwner == PlaylistOwner.CONTROLLER_QUEUE
     internal val isPlayingControllerSelection: Boolean get() = playlistOwner != PlaylistOwner.APP && player.isPlaying
+    internal val waitingForControllerSelection: Boolean get() = activeOfflineBrowseSelection() != null
     private var pendingCompletion: PendingCompletion? = null
     private var currentArtworkUrl: String? = null
     /** v2.1.0 · C：当前媒体项的音源身份（车机/通知路径按它路由取链）。 */
@@ -910,7 +911,6 @@ class PlaybackService : MediaLibraryService() {
                 // 降档重试,最低档仍失败则由 ViewModel 跳歌。
                 val failure = failureOf(error)
                 val failedUri = player.currentMediaItem?.localConfiguration?.uri
-                val failedUrl = failedUri?.toString()
                 Log.e(
                     "PlaybackService",
                     "Playback error for songId=$mediaSongId code=${error.errorCodeName}" +
@@ -926,9 +926,7 @@ class PlaybackService : MediaLibraryService() {
                 //   * reset 让 sink 有机会回到可配置状态；
                 //   * abandon 让**音频焦点立刻释放**，用户正在看的视频不会一直被我们攥着。
                 // 旧实现什么都不做，于是重试必然失败、而且每次重试都重新抢一次焦点。
-                runCatching { clearFailedMedia(sourceRecovery(failure, failedUri)) }
-                    .onFailure { Log.w("PlaybackService", "stop after error failed", it) }
-                onPlaybackError?.invoke(mediaSongId ?: -1L, failure, failedUrl)
+                handleFailedMedia(failure, failedUri) { sourceRecovery(failure, failedUri) }
             }
             override fun onMediaItemTransition(
                 mediaItem: androidx.media3.common.MediaItem?,
@@ -1104,11 +1102,10 @@ class PlaybackService : MediaLibraryService() {
                 eventTime: AnalyticsListener.EventTime,
                 audioSinkError: Exception
             ) {
-                val failedUrl = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                val failedUri = player.currentMediaItem?.localConfiguration?.uri
                 Log.e("PlaybackService", "AudioSink error: ${audioSinkError.message}", audioSinkError)
                 // v2.2.1 · P0：输出链故障同样先 stop（reset sink + 释放音频焦点）再上报。
-                runCatching { clearFailedMedia() }
-                onPlaybackError?.invoke(mediaSongId ?: -1L, failureOf(audioSinkError), failedUrl)
+                handleFailedMedia(failureOf(audioSinkError), failedUri)
             }
         })
         createNotificationChannel()
@@ -2115,7 +2112,7 @@ class PlaybackService : MediaLibraryService() {
             }
             return resolveBrowseRequest(selection, playback, selectionController = controller, lookup = { lookup(it, wait = false) }) { resolved ->
                 if (resolved.waitsForSource) {
-                    waitForOfflineBrowseSelection(selection, playback, owner, claimIntent = !supersedesPlaybackIntent) {
+                    waitForOfflineBrowseSelection(selection, owner, claimIntent = !supersedesPlaybackIntent) {
                         lookup(it, wait = true)
                     }
                     return@resolveBrowseRequest M3MediaSession.MediaItemsWithStartPosition(
@@ -2154,11 +2151,15 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun waitForOfflineBrowseSelection(
-        selection: Long, playback: Int, owner: PlaylistOwner, claimIntent: Boolean,
+        selection: Long, owner: PlaylistOwner, claimIntent: Boolean,
         lookup: suspend (() -> Boolean) -> ControllerBrowseSelection,
     ) {
+        if (claimIntent) claimBrowsePlaybackIntent()
+        val playback = playRequestGeneration.current
         val pending = OfflineBrowseSelection(selection, playback, player.playWhenReady)
         pendingOfflineBrowseSelection = pending
+        awaitingAppSelection = false
+        resetPlaybackRecovery()
         PlaybackStateManager.revokeServiceResumeIntents(this)
         if (playlistOwner == PlaylistOwner.APP) discardPreload()
         fun owns() = pendingOfflineBrowseSelection === pending && ownsBrowseRequest(selection, playback)
@@ -2168,7 +2169,7 @@ class PlaybackService : MediaLibraryService() {
                 val resolved = resolveForBrowseRequest(selection, playback) { lookup(::owns) } ?: return@launch
                 if (!owns() || resolved.items.isEmpty()) return@launch
                 pendingOfflineBrowseSelection = null
-                acceptBrowseSelection(owner, claimIntent)
+                acceptBrowseSelection(owner, claimIntent = false)
                 pendingControllerFill = resolved.fill
                 if (resolved.index == C.INDEX_UNSET) player.setMediaItems(resolved.items, true)
                 else player.setMediaItems(resolved.items, resolved.index, resolved.positionMs)
@@ -2469,24 +2470,28 @@ class PlaybackService : MediaLibraryService() {
         return if (OfflineAudioCache.hasIncompleteFile(this, key)) SourceRecovery.WAIT_FOR_NETWORK else null
     }
 
-    private fun clearFailedMedia(sourceRecovery: SourceRecovery? = null) {
-        if (player.currentMediaItem != null) {
-            val wantsRecovery = player.playWhenReady &&
-                player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
-            failedPlayback = recoveryTrack()?.let {
-                FailedPlayback(
-                    it, recoveryPositionMs(), currentOfflineContent(), controllerPlaylist(),
-                    sourceRecovery.takeIf { wantsRecovery },
-                )
+    private fun handleFailedMedia(
+        failure: PlaybackFailure, failedUri: Uri?, sourceFailure: () -> SourceRecovery? = { null },
+    ) {
+        val ownsPlayback = activeOfflineBrowseSelection() == null
+        runCatching {
+            if (!ownsPlayback) {
+                resetPlaybackRecovery()
+            } else if (player.currentMediaItem != null) {
+                val wantsRecovery = player.playWhenReady &&
+                    player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                failedPlayback = recoveryTrack()?.let {
+                    FailedPlayback(it, recoveryPositionMs(), currentOfflineContent(), controllerPlaylist(),
+                        if (wantsRecovery) sourceFailure() else null)
+                }
+                if (failedPlayback != null && wantsRecovery) playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
             }
-            if (failedPlayback != null && wantsRecovery) {
-                playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
-            }
-        }
-        cancelControllerFill()
-        player.stop()
-        player.clearMediaItems()
-        if (failedPlayback?.sourceRecovery != null) persistServiceResumeIntent()
+            cancelControllerFill()
+            player.stop()
+            player.clearMediaItems()
+            if (failedPlayback?.sourceRecovery != null) persistServiceResumeIntent()
+        }.onFailure { Log.w("PlaybackService", "stop after error failed", it) }
+        if (ownsPlayback) onPlaybackError?.invoke(mediaSongId ?: -1L, failure, failedUri?.toString())
     }
 
     private fun resetPlaybackRecovery() {
@@ -2526,6 +2531,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
     private fun canRecoverPlayback(nowMs: Long): Boolean {
+        if (activeOfflineBrowseSelection() != null) return false
         if (player.isPlaying || player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return false
         // Media3 can prepare an empty timeline while handling a controller Play command.
         val hasSource = if (player.currentMediaItem == null) failedPlayback != null else player.playbackState != Player.STATE_ENDED
@@ -3558,7 +3564,7 @@ class PlaybackService : MediaLibraryService() {
                 actionGeneration = playRequestGeneration.current.toLong(),
             ),
         )
-        if (reading.stalled) handlePlaybackStall(positionMs, bufferedMs, state)
+        if (reading.stalled && activeOfflineBrowseSelection() == null) handlePlaybackStall(positionMs, bufferedMs, state)
         val failedSource = failedPlayback?.takeIf { it.sourceRecovery != null }
         val canRecover = canRecoverPlayback(nowMs)
         if (failedSource != null && !NetworkAvailability.isOnline(this)) {
