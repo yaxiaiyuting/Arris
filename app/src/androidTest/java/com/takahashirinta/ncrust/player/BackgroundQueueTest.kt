@@ -12,6 +12,7 @@ import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheWriter
@@ -3697,7 +3698,15 @@ class BackgroundQueueTest {
     fun aNewControllerSelectionDisplacesTheCutStreamsRecoveryWhileLookingUp() =
         verifyCutAudioCheckpoint(CutAudioFollowUp.NEW_SELECTION)
 
-    private enum class CutAudioFollowUp { RESTART, PAUSE, RESTART_DURING_LOOKUP, NEW_SELECTION }
+    @Test
+    fun aSocketResetWithoutAnHttpResponseCanResumeTheOriginalStream() =
+        verifyCutAudioCheckpoint(CutAudioFollowUp.SOCKET_RESET)
+
+    @Test
+    fun anHttpRejectionDoesNotAutomaticallyRestoreTheCutStream() =
+        verifyCutAudioCheckpoint(CutAudioFollowUp.REJECTED)
+
+    private enum class CutAudioFollowUp { RESTART, PAUSE, RESTART_DURING_LOOKUP, NEW_SELECTION, SOCKET_RESET, REJECTED }
 
     private fun verifyCutAudioCheckpoint(followUp: CutAudioFollowUp) {
         val successor = prepareTracks(gapless = false).first()
@@ -3721,7 +3730,13 @@ class BackgroundQueueTest {
         val full = OfflineContent(OfflineContent.FULL)
         val pauseBeforeRestart = followUp == CutAudioFollowUp.PAUSE
         assertTrue(OfflineAudioCache.removeSong(app, selected.id))
-        withFailingAudioServer(firstResponse = { socket ->
+        withFailingAudioServer(retryResponse = { socket ->
+            when (followUp) {
+                CutAudioFollowUp.SOCKET_RESET -> socket.setSoLinger(true, 0)
+                CutAudioFollowUp.REJECTED -> sendAudioFailure(socket, "403 Forbidden")
+                else -> sendAudioUnavailable(socket)
+            }
+        }, firstResponse = { socket ->
             val header = "HTTP/1.1 200 OK\r\nContent-Length: " + audio.size +
                 "\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n"
             socket.getOutputStream().apply {
@@ -3798,9 +3813,20 @@ class BackgroundQueueTest {
                         val (failure, position) = requireNotNull(errors.poll(25, TimeUnit.SECONDS)) {
                             "The cut HTTP stream must reach the playback error handler"
                         }
-                        assertEquals(503, failure.httpResponseCode)
+                        when (followUp) {
+                            CutAudioFollowUp.SOCKET_RESET -> {
+                                assertEquals(null, failure.httpResponseCode)
+                                assertEquals(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, failure.errorCode)
+                            }
+                            CutAudioFollowUp.REJECTED -> assertEquals(403, failure.httpResponseCode)
+                            else -> assertEquals(503, failure.httpResponseCode)
+                        }
                         interruptedPositionMs = requireNotNull(position)
                         assertTrue(interruptedPositionMs in 5_000L..12_999L)
+                        if (followUp == CutAudioFollowUp.REJECTED) {
+                            main { assertEquals(null, PlaybackStateManager.serviceResumeState(app)) }
+                            return@withController
+                        }
                         main {
                             assertTrue(routes.snapshot().usesWifi)
                             assertFalse(service.hasPlayableItem())
@@ -3857,6 +3883,10 @@ class BackgroundQueueTest {
                         await("The service with the in-flight replacement was released") { PlaybackService.instance == null }
                     }
                     allowReplacement.complete(Unit)
+                    if (followUp == CutAudioFollowUp.REJECTED) {
+                        startServiceForSystemCallback(Service.START_NOT_STICKY)
+                        return@withFailingAudioServer
+                    }
                     if (pauseBeforeRestart) startServiceForSystemCallback(Service.START_NOT_STICKY)
                     else startServiceForSystemCallback(Service.START_STICKY)
                     val checkpoint = requireNotNull(PlaybackStateManager.controllerQueueForResume(app, track))
@@ -3905,6 +3935,7 @@ class BackgroundQueueTest {
 
     private fun withFailingAudioServer(
         firstResponse: (Socket) -> Unit = ::sendAudioUnavailable,
+        retryResponse: (Socket) -> Unit = ::sendAudioUnavailable,
         action: (Int) -> Unit,
     ) {
         ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
@@ -3919,7 +3950,7 @@ class BackgroundQueueTest {
                             if (first) {
                                 first = false
                                 firstResponse(socket)
-                            } else sendAudioUnavailable(socket)
+                            } else retryResponse(socket)
                         }
                     }
                 } catch (e: SocketException) {
@@ -3936,8 +3967,10 @@ class BackgroundQueueTest {
         }
     }
 
-    private fun sendAudioUnavailable(socket: Socket) {
-        val response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    private fun sendAudioUnavailable(socket: Socket) = sendAudioFailure(socket, "503 Service Unavailable")
+
+    private fun sendAudioFailure(socket: Socket, status: String) {
+        val response = "HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         socket.getOutputStream().apply {
             write(response.toByteArray())
             flush()
