@@ -1356,6 +1356,66 @@ class BackgroundQueueTest {
         verifyOfflineControllerSuccessor(OfflineSuccessorFollowup.ENDED_CACHE)
 
     @Test
+    fun aCachedAppendDoesNotStartBeforeTheOriginalOfflineSuccessor() =
+        verifyAppendBehindWaitingSuccessor(originalBecomesPlayable = true)
+
+    @Test
+    fun aCachedAppendCanStartAfterTheOriginalSuccessorWaitExpires() =
+        verifyAppendBehindWaitingSuccessor(originalBecomesPlayable = false)
+
+    private fun verifyAppendBehindWaitingSuccessor(originalBecomesPlayable: Boolean) {
+        val (warmup, current, appended) = prepareTracks(gapless = false)
+        val successor = if (originalBecomesPlayable) 962_368L else 962_369L
+        assertTrue(OfflineAudioCache.removeSong(app, successor))
+        val requests = LinkedBlockingQueue<Long>()
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        launchQueue(listOf(warmup)).use {
+            awaitPlaying(warmup.id)
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            try {
+                withController { controller ->
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult? {
+                                requests.add(song.id)
+                                return null
+                            }
+                        })
+                        val selected = listOf(current.id, successor).map { MediaItem.Builder().setMediaId("song:$it").build() }
+                        controller.setMediaItems(selected)
+                        controller.prepare()
+                        controller.play()
+                    }
+                    awaitPlaying(current.id)
+                    main {
+                        controller.addMediaItem(MediaItem.Builder().setMediaId("song:${appended.id}").build())
+                        controller.seekTo(0, 10_000L)
+                    }
+                    await("A seek after the append reaches the current track promptly", 4_000L) { service.player.currentPosition >= 10_000L }
+                    finishCurrentTrack()
+                    await("The queue waits on its original successor after the current track ends", 5_000L) {
+                        service.player.playbackState == Player.STATE_ENDED && service.playingTrackKey()?.id == current.id
+                    }
+                    if (originalBecomesPlayable) cacheWholeFixtureThroughDataSource(successor, initiallyUsable = true)
+                    awaitPlaying(if (originalBecomesPlayable) successor else appended.id, timeoutMs = 18_000L)
+                    val expected = if (originalBecomesPlayable) listOf(current.id, successor, appended.id)
+                        else listOf(current.id, appended.id)
+                    await("The visible queue preserves the original order") {
+                        List(service.player.mediaItemCount) { service.player.getMediaItemAt(it).mediaId } == expected.map { "song:$it" }
+                    }
+                    assertTrue(requests.isEmpty())
+                }
+            } finally {
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+                OfflineAudioCache.removeSong(app, successor)
+            }
+        }
+    }
+
+    @Test
     fun aPartiallyCachedControllerTailKeepsItsUnresolvedTrackUntilAudioArrives() =
         verifyPartiallyCachedControllerTail(lateAudioArrives = true)
 

@@ -2128,9 +2128,10 @@ class PlaybackService : MediaLibraryService() {
                 val ready = resolved.batch.items.map { it.value }
                 if (ready.isNotEmpty()) extendControllerOwnership()
                 val remaining = if (resolved.online) emptyList() else unresolvedControllerItems(mediaItems, resolved.batch)
-                if (remaining.isNotEmpty()) {
+                val originalSuccessorsPending = !resolved.online && pendingControllerFill?.upcoming != null
+                if (remaining.isNotEmpty() || originalSuccessorsPending && ready.isNotEmpty()) {
                     val addition = QueueSessionPlayer.DeferredAddition(ready) { index ->
-                        waitForControllerAppend(index, resolved.batch.items, remaining, selection, playback, deadline)
+                        waitForControllerAppend(index, mediaItems, resolved.batch.items, remaining, selection, playback, deadline)
                     }
                     return@resolveBrowseRequest mutableListOf(addition.asMediaItem())
                 }
@@ -2265,18 +2266,23 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun waitForControllerAppend(
-        index: Int, ready: List<IndexedValue<MediaItem>>, remaining: List<IndexedValue<MediaItem>>,
+        index: Int, requested: List<MediaItem>, ready: List<IndexedValue<MediaItem>>, remaining: List<IndexedValue<MediaItem>>,
         selection: Long, playback: Int, deadline: Long,
     ) {
         if (!ownsBrowseRequest(selection, playback)) return
         extendControllerOwnership()
         val insertion = index.coerceAtMost(player.mediaItemCount)
-        installControllerAppends(insertion, ready.map { it.value }, pendingControllerAppends.size)
+        // An appended track must wait behind an earlier offline successor at the same gap.
+        val previousFill = pendingControllerFill?.takeIf { it.upcoming != null && insertion >= it.upcomingInsertionIndex }?.job
+        val immediate = if (previousFill == null) ready else emptyList()
+        val deferred = if (previousFill == null) remaining else (remaining + ready).sortedBy { it.index }
+        installControllerAppends(insertion, immediate.map { it.value }, pendingControllerAppends.size)
+        if (deferred.isEmpty()) return
         val timeline = List(player.mediaItemCount, player::getMediaItemAt)
         var readyBefore = 0
-        val appends = remaining.map { pending ->
-            while (readyBefore < ready.size && ready[readyBefore].index < pending.index) readyBefore++
-            PendingControllerAppend(pending.value, timeline, insertion + readyBefore)
+        val appends = deferred.map { pending ->
+            while (readyBefore < immediate.size && immediate[readyBefore].index < pending.index) readyBefore++
+            PendingControllerAppend(requested[pending.index], timeline, insertion + readyBefore)
         }
         pendingControllerAppends += appends
         // Release the controller's command queue while the service waits for these links.
@@ -2284,6 +2290,18 @@ class PlaybackService : MediaLibraryService() {
             fun owns() = ownsBrowseRequest(selection, playback)
             try {
                 resolveForBrowseRequest(selection, playback) {
+                    if (previousFill != null) {
+                        previousFill.join()
+                        val previews = TrialPlaybackSetting.read(settings)
+                        val readyByIndex = ready.associateBy { it.index }
+                        val available = deferred.mapIndexedNotNull { index, item ->
+                            val link = readyByIndex[item.index]?.value ?: return@mapIndexedNotNull null
+                            if (link.localConfiguration?.canReuseBrowseLink(this@PlaybackService, previews) == true) {
+                                IndexedValue(index, link)
+                            } else null
+                        }
+                        attachResolvedControllerAppends(appends, available, ::owns)
+                    }
                     var waiting = appends
                     while (waiting.isNotEmpty() && owns()) {
                         waiting = waiting.filter(pendingControllerAppends::contains)
