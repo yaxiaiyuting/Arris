@@ -105,6 +105,7 @@ data class PlaybackFailure(
     val errorCodeName: String,
     val causeClass: String?,
     val causeMessage: String?,
+    val httpResponseCode: Int? = null,
 ) {
     /** media3 的 `PlaybackException.ERROR_CODE_*` 是 int，这里只做「是不是 IO 类」的粗判。 */
     val looksLikeSource: Boolean

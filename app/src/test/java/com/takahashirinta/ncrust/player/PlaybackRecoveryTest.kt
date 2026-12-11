@@ -4,8 +4,6 @@
  *
  * 本文件属于本 Fork（Arris，https://github.com/yaxiaiyuting/Arris）的修改部分，
  * Copyright (c) 2026 yaxiaiyuting，以 GPLv3 许可分发；本 Fork 整体以 GPLv3 分发。
- *
- * v4.2.0：服务侧复活判据的单测。
  */
 
 package com.takahashirinta.ncrust.player
@@ -16,182 +14,102 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackRecoveryTest {
-
-    // ---------------- 退避表 ----------------
+    private val recovery = PlaybackRecovery()
 
     @Test
-    fun `退避按 15s 起逐级翻倍并在 3 分钟封顶`() {
-        assertEquals(15_000L, PlaybackRecovery.backoffMs(0))
-        assertEquals(30_000L, PlaybackRecovery.backoffMs(1))
-        assertEquals(60_000L, PlaybackRecovery.backoffMs(2))
-        assertEquals(120_000L, PlaybackRecovery.backoffMs(3))
-        assertEquals(180_000L, PlaybackRecovery.backoffMs(4))
-        // 不设次数上限：第 5、6、100 次仍然是 3 分钟一次，而不是「放弃」。
-        assertEquals(180_000L, PlaybackRecovery.backoffMs(5))
-        assertEquals(180_000L, PlaybackRecovery.backoffMs(100))
+    fun `持续静音满十五秒才重新取链`() {
+        assertFalse(isDue(0L))
+        assertFalse(isDue(14_999L))
+        assertTrue(isDue(15_000L))
+        assertEquals(PlaybackRecovery.Attempt(1, 15_000L), recovery.beginAttempt(15_000L))
     }
 
     @Test
-    fun `退避表单调不减（防止有人插一个更短的间隔进来）`() {
-        var previous = 0L
-        for (attempt in 0..12) {
-            val delay = PlaybackRecovery.backoffMs(attempt)
-            assertTrue("第 $attempt 次的间隔 $delay 比上一次 $previous 短", delay >= previous)
-            previous = delay
+    fun `后续尝试按三十秒到三分钟退避`() {
+        var now = 15_000L
+        isDue(0L)
+        assertTrue(isDue(now))
+        recovery.beginAttempt(now)
+
+        for ((index, delay) in listOf(30_000L, 60_000L, 120_000L, 180_000L, 180_000L).withIndex()) {
+            assertFalse(isDue(now + delay - 1L))
+            now += delay
+            assertTrue(isDue(now))
+            assertEquals(index + 2, recovery.beginAttempt(now).number)
         }
     }
 
-    // ---------------- 「死掉了」的判据 ----------------
-
-    private fun dead(nowMs: Long) = PlaybackRecovery.nextDeadSinceMs(
-        nowMs = nowMs,
-        deadSinceMs = 0L,
-        advanced = false,
-        playing = false,
-        hasIntent = true,
-    )
-
     @Test
-    fun `正在出声不算死`() {
-        assertEquals(
-            0L,
-            PlaybackRecovery.nextDeadSinceMs(
-                nowMs = 10_000L, deadSinceMs = 5_000L, advanced = true,
-                playing = true, hasIntent = true,
-            ),
-        )
+    fun `暂时失去恢复条件后重新累计静音时长`() {
+        assertFalse(isDue(0L))
+        assertFalse(recovery.isAttemptDue(14_000L, eligible = false))
+        assertFalse(isDue(20_000L))
+        assertFalse(isDue(34_999L))
+        assertTrue(isDue(35_000L))
     }
 
     @Test
-    fun `用户暂停不算死_这条保证我们绝不擅自重播用户已经停下的事`() {
-        assertEquals(
-            0L,
-            PlaybackRecovery.nextDeadSinceMs(
-                nowMs = 10_000L, deadSinceMs = 5_000L, advanced = false,
-                playing = false, hasIntent = false,
-            ),
-        )
+    fun `暂停后只有失败标记能维持恢复播放的意图`() {
+        assertFalse(isDue(0L, playWhenReady = false))
+        recovery.pauseForFailure(1_000L)
+        assertFalse(isDue(1_000L, playWhenReady = false))
+        assertTrue(isDue(16_000L, playWhenReady = false))
+        recovery.reset()
+        assertFalse(isDue(17_000L, playWhenReady = false))
     }
 
     @Test
-    fun `位置还在前进就不算死（READY 但没声音那种形状要靠位置戳穿）`() {
-        assertEquals(
-            0L,
-            PlaybackRecovery.nextDeadSinceMs(
-                nowMs = 10_000L, deadSinceMs = 5_000L, advanced = true,
-                playing = false, hasIntent = true,
-            ),
-        )
+    fun `同曲重新装入媒体项后保留退避和总窗口`() {
+        recovery.pauseForFailure(0L)
+        isDue(0L, playWhenReady = false)
+        assertTrue(isDue(15_000L, playWhenReady = false))
+        recovery.beginAttempt(15_000L)
+        recovery.mediaPrepared()
+        recovery.resetObservation()
+
+        assertFalse(recovery.wantsRecovery(16_000L, playWhenReady = false))
+        assertFalse(isDue(16_000L))
+        assertFalse(isDue(44_999L))
+        assertTrue(isDue(45_000L))
+        assertTrue(recovery.wantsRecovery(1_800_000L, playWhenReady = true))
+        assertFalse(isDue(1_800_001L))
     }
 
     @Test
-    fun `第一次观察到死时记下时刻_之后保持不变`() {
-        assertEquals(7_000L, dead(nowMs = 7_000L))
-        // 第二次采样：起点不能被刷新，否则 now - deadSince 永远够不到阈值。
-        assertEquals(
-            7_000L,
-            PlaybackRecovery.nextDeadSinceMs(
-                nowMs = 9_000L, deadSinceMs = 7_000L, advanced = false,
-                playing = false, hasIntent = true,
-            ),
-        )
+    fun `还未收到失败暂停的卡播也有三十分钟上限`() {
+        isDue(1_000L)
+        assertTrue(isDue(16_000L))
+        recovery.beginAttempt(16_000L)
+        assertTrue(isDue(1_801_000L))
+        assertFalse(isDue(1_801_001L))
     }
 
     @Test
-    fun `复活窗口 30 分钟_窗口外不再替他续播`() {
-        assertTrue("窗口还没开始", PlaybackRecovery.withinRetryWindow(nowMs = 1_000L, windowStartMs = 0L))
-        assertTrue(
-            "窗口内",
-            PlaybackRecovery.withinRetryWindow(
-                nowMs = 1_000L + PlaybackRecovery.RETRY_WINDOW_MS, windowStartMs = 1_000L,
-            ),
-        )
-        assertFalse(
-            "窗口外（多半已经到地方了，不该再擅自响起）",
-            PlaybackRecovery.withinRetryWindow(
-                nowMs = 1_000L + PlaybackRecovery.RETRY_WINDOW_MS + 1L, windowStartMs = 1_000L,
-            ),
-        )
-    }
-
-    // ---------------- 复活判据 ----------------
-
-    @Test
-    fun `死够 15 秒且本轮没试过就该复活`() {
-        assertTrue(
-            PlaybackRecovery.shouldResurrect(
-                nowMs = 20_000L, deadSinceMs = 5_000L, hasIntent = true, playing = false,
-                attempt = 0, lastAttemptAtMs = 0L, resolvable = true,
-            ),
-        )
+    fun `网络恢复跳过当前退避并保留原来的截止时间`() {
+        isDue(0L)
+        assertTrue(isDue(15_000L))
+        recovery.beginAttempt(15_000L)
+        assertFalse(isDue(18_000L))
+        assertEquals(1, recovery.resetBackoff())
+        assertTrue(isDue(18_000L))
+        assertEquals(1, recovery.beginAttempt(18_000L).number)
+        assertEquals(1, recovery.resetBackoff())
+        assertFalse(isDue(1_800_001L))
     }
 
     @Test
-    fun `没死够 15 秒不复活（否则会和卡顿自愈抢跑）`() {
-        assertFalse(
-            PlaybackRecovery.shouldResurrect(
-                nowMs = 19_999L, deadSinceMs = 5_000L, hasIntent = true, playing = false,
-                attempt = 0, lastAttemptAtMs = 0L, resolvable = true,
-            ),
-        )
+    fun `同一轮再次失败沿用原窗口而新播放重新计时`() {
+        recovery.pauseForFailure(0L)
+        recovery.mediaPrepared()
+        recovery.pauseForFailure(1_799_000L)
+        assertFalse(recovery.wantsRecovery(1_800_001L, playWhenReady = false))
+
+        recovery.reset()
+        assertFalse(isDue(1_800_001L))
+        assertTrue(isDue(1_815_001L))
+        assertEquals(1, recovery.beginAttempt(1_815_001L).number)
     }
 
-    @Test
-    fun `刚试过要等满这一档退避`() {
-        // attempt=0 ⇒ 等 15 秒。
-        assertFalse(
-            PlaybackRecovery.shouldResurrect(
-                nowMs = 100_000L + 14_999L, deadSinceMs = 5_000L, hasIntent = true, playing = false,
-                attempt = 0, lastAttemptAtMs = 100_000L, resolvable = true,
-            ),
-        )
-        assertTrue(
-            PlaybackRecovery.shouldResurrect(
-                nowMs = 100_000L + 15_000L, deadSinceMs = 5_000L, hasIntent = true, playing = false,
-                attempt = 0, lastAttemptAtMs = 100_000L, resolvable = true,
-            ),
-        )
-    }
-
-    @Test
-    fun `第 N 次之后等的是第 N 档退避`() {
-        val last = 500_000L
-        // attempt=3 ⇒ 120 秒。
-        assertFalse(
-            PlaybackRecovery.shouldResurrect(
-                nowMs = last + 119_000L, deadSinceMs = 5_000L, hasIntent = true, playing = false,
-                attempt = 3, lastAttemptAtMs = last, resolvable = true,
-            ),
-        )
-        assertTrue(
-            PlaybackRecovery.shouldResurrect(
-                nowMs = last + 120_000L, deadSinceMs = 5_000L, hasIntent = true, playing = false,
-                attempt = 3, lastAttemptAtMs = last, resolvable = true,
-            ),
-        )
-    }
-
-    @Test
-    fun `没有播放意图或正在出声或取不了链都不复活`() {
-        val base = { hasIntent: Boolean, playing: Boolean, resolvable: Boolean ->
-            PlaybackRecovery.shouldResurrect(
-                nowMs = 60_000L, deadSinceMs = 1_000L, hasIntent = hasIntent, playing = playing,
-                attempt = 0, lastAttemptAtMs = 0L, resolvable = resolvable,
-            )
-        }
-        assertFalse("用户已经暂停", base(false, false, true))
-        assertFalse("已经在出声", base(true, true, true))
-        assertFalse("qm 缺 songmid，取多少次都是空", base(true, false, false))
-        assertTrue("三者都满足", base(true, false, true))
-    }
-
-    @Test
-    fun `没在死的状态里就不复活`() {
-        assertFalse(
-            PlaybackRecovery.shouldResurrect(
-                nowMs = 60_000L, deadSinceMs = 0L, hasIntent = true, playing = false,
-                attempt = 0, lastAttemptAtMs = 0L, resolvable = true,
-            ),
-        )
-    }
+    private fun isDue(nowMs: Long, playWhenReady: Boolean = true): Boolean =
+        recovery.isAttemptDue(nowMs, recovery.wantsRecovery(nowMs, playWhenReady))
 }

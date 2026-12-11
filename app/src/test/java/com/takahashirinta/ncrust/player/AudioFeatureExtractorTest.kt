@@ -415,6 +415,25 @@ class AudioFeatureExtractorTest {
     }
 
     @Test
+    fun `声道数超过上限时降级为不可用而不是静默折叠`() {
+        // filterState 只有 MAX_CHANNELS 组一阶状态：>8 声道会折叠回 0..7，
+        // 三频段变成「有数据但被抹平」。宁可让调用方走 PcmRms 的 RMS-only 回退。
+        val e = AudioFeatureExtractor()
+        e.configure(48_000, AudioFeatureExtractor.MAX_CHANNELS + 1)
+        assertFalse("超过 MAX_CHANNELS 必须判定不可用", e.available)
+        assertFalse(
+            "必须明确返回 false，调用方才不会把折叠后的频段当真数据",
+            e.process(sine(440.0, 48_000, 256, AudioFeatureExtractor.MAX_CHANNELS + 1), C.ENCODING_PCM_16BIT),
+        )
+
+        // 边界：正好 MAX_CHANNELS 仍然可用（7.1 = 8 声道必须照常出频段）。
+        val edge = AudioFeatureExtractor()
+        edge.configure(48_000, AudioFeatureExtractor.MAX_CHANNELS)
+        assertTrue("8 声道是受支持的上限", edge.available)
+        assertTrue(edge.process(sine(440.0, 48_000, 256, AudioFeatureExtractor.MAX_CHANNELS), C.ENCODING_PCM_16BIT))
+    }
+
+    @Test
     fun `声道数为零时不可用`() {
         val e = AudioFeatureExtractor()
         e.configure(44_100, 0)

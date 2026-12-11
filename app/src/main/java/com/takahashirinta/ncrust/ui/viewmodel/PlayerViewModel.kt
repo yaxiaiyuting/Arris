@@ -29,14 +29,18 @@ import com.takahashirinta.ncrust.account.PlaybackNotice
 import com.takahashirinta.ncrust.account.PlaybackNoticeTracker
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
+import com.takahashirinta.ncrust.account.TrialPlaybackSetting
 import com.takahashirinta.ncrust.account.classifyPlayback
+import com.takahashirinta.ncrust.account.trialSeconds
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.auth.NeteaseSessionChangedException
 import com.takahashirinta.ncrust.listen.TogetherSession
-import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineCacheDownload
+import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.cache.OfflineUrlStore
+import com.takahashirinta.ncrust.cache.CachedSeek
+import com.takahashirinta.ncrust.cache.offlineContent
 import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.player.QualityAssessment
 import com.takahashirinta.ncrust.player.QualityAccessEvidence
@@ -63,9 +67,9 @@ import com.takahashirinta.ncrust.lyric.LyricsWordAnimationMode
 import com.takahashirinta.ncrust.lyric.NeteaseLyricReads
 import com.takahashirinta.ncrust.lyric.TtmlDoc
 import com.takahashirinta.ncrust.lyric.TtmlParser
+import com.takahashirinta.ncrust.bili.BiliAuthStore
 import com.takahashirinta.ncrust.bili.BiliSourceProvider
 import com.takahashirinta.ncrust.network.AppForegroundTracker
-import com.takahashirinta.ncrust.network.AppHttp
 import com.takahashirinta.ncrust.network.BoundedParallel
 import com.takahashirinta.ncrust.network.ConnectionWarmup
 import com.takahashirinta.ncrust.network.RetrofitClient
@@ -80,6 +84,7 @@ import com.takahashirinta.ncrust.source.SourceRouter
 import com.takahashirinta.ncrust.source.TrackKey
 import com.takahashirinta.ncrust.warmup.ListPrefetch
 import com.takahashirinta.ncrust.source.isResolvable
+import com.takahashirinta.ncrust.source.playbackAccountRevision
 import com.takahashirinta.ncrust.source.songRefOf
 import com.takahashirinta.ncrust.player.AutoSkipGuard
 import com.takahashirinta.ncrust.player.FailureKind
@@ -91,6 +96,7 @@ import com.takahashirinta.ncrust.player.NetworkWaitBackoff
 import com.takahashirinta.ncrust.player.PlayOrigin
 import com.takahashirinta.ncrust.player.PlaybackFailure
 import com.takahashirinta.ncrust.player.PlaybackService
+import com.takahashirinta.ncrust.player.PlaybackTransportRefresh
 import com.takahashirinta.ncrust.player.QualityCeilingMemory
 import com.takahashirinta.ncrust.player.QualityRetryGuard
 import com.takahashirinta.ncrust.player.SourceFallbackHintGate
@@ -104,6 +110,8 @@ import com.takahashirinta.ncrust.player.maySkipOnUrlFailure
 import com.takahashirinta.ncrust.player.resolveFailureAction
 import com.takahashirinta.ncrust.player.resolveFailureTextFor
 import com.takahashirinta.ncrust.player.PlaybackStateManager
+import com.takahashirinta.ncrust.player.PlaybackCommands
+import com.takahashirinta.ncrust.player.matchesPlaybackFileVariant
 import com.takahashirinta.ncrust.player.PlaybackQueueController
 import com.takahashirinta.ncrust.player.songParams
 import com.takahashirinta.ncrust.stats.StatsRecorder
@@ -123,6 +131,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.updateAndGet
 import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
 
 class PlayerViewModel internal constructor(application: Application) : AndroidViewModel(application) {
@@ -279,6 +288,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         val track: TrackKey, val revision: Int, val title: String, val artist: String,
         val artwork: String, val positionMs: Long, val privilege: SongPrivilege?,
         val roomGeneration: Long? = null, val startPlaying: Boolean = true,
+        val resumeFileVariant: String? = null,
+        val serviceRecoveryDeadlineMs: Long? = null,
     )
     private var latestRetryRequest: RetryRequest? = null
 
@@ -292,21 +303,30 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     private fun schedulePlaybackRetry(songId: Long, level: String, delayMs: Long, qualityRetry: Boolean = false) {
         val owner = currentTrack?.takeIf { it.id == songId } ?: return
         val request = latestRetryRequest?.takeIf { it.track == owner && playGate.isCurrent(it.revision) }
-            ?.let { if (qualityRetry) it.copy(positionMs = currentPosition.value) else it }
             ?: if (currentSongId.value == songId) RetryRequest(owner, playGate.current, currentSongName.value.orEmpty(),
                 currentSongArtist.value.orEmpty(), currentSongArtwork.value.orEmpty(), currentPosition.value, lastSongPrivilege)
             else return
-        playbackRetries.schedule(request, delayMs) { saved ->
+        val checkpoint = PlaybackService.instance?.failedFileCheckpoint(owner)
+        val retry = when {
+            checkpoint != null -> request.copy(positionMs = checkpoint.first, resumeFileVariant = checkpoint.second)
+            qualityRetry -> request.copy(positionMs = currentPosition.value)
+            else -> request
+        }
+        if (checkpoint != null) latestRetryRequest = retry
+        playbackRetries.schedule(retry, delayMs) { saved ->
             if (qualityRetry) qualityRetryGuard.onRetryStarted(System.currentTimeMillis())
             playSong(saved.track.id, saved.title, saved.artist, saved.artwork, level,
                 saved.track.source.key, saved.track.sourceId, saved.track.mediaId,
                 saved.positionMs, PlayOrigin.QUALITY_RETRY, saved.privilege,
-                roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying)
+                roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying, resumeFileVariant = saved.resumeFileVariant,
+                serviceRecoveryDeadlineMs = saved.serviceRecoveryDeadlineMs)
         }
     }
 
     private val networkObserver = com.takahashirinta.ncrust.network.DefaultNetworkObserver(application)
-    private val recovery = com.takahashirinta.ncrust.player.PlaybackRecoveryGate(networkObserver.snapshot())
+    private val recovery = com.takahashirinta.ncrust.player.PlaybackRecoveryGate(
+        networkObserver.snapshot().also(PlaybackTransportRefresh::rememberInitialRoute),
+    )
 
     /**
      * v4.1.7 · P0：网络型失败的等待退避（见 [NetworkWaitBackoff] 的 KDoc 与真机日志）。
@@ -319,24 +339,21 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
      */
     private val networkWait = com.takahashirinta.ncrust.player.NetworkWaitBackoff()
 
-    private suspend fun refreshPlaybackNetwork() = withContext(Dispatchers.IO) {
-        AppHttp.evictIdleConnections()
-        RetrofitClient.evictIdleConnections()
-        com.takahashirinta.ncrust.player.MediaHttp.evictIdleConnections()
-        SongUrlFetcher.onNetworkRouteChanged()
-    }
+    private suspend fun refreshPlaybackNetwork() = PlaybackTransportRefresh.refresh(networkObserver)
 
     /** No retry can survive a pause or a newer selection, including a default-route change. */
     private fun recoverCurrentRequest(networkRefreshed: Boolean, stalledPositionMs: Long? = null) {
+        val service = PlaybackService.instance
+        if (service?.waitingForControllerSelection == true || stalledPositionMs == null && service?.ownsControllerPlayback == true) return
         val saved = latestRetryRequest?.takeIf {
             recovery.needsRecovery(isBuffering.value || stalledPositionMs != null) &&
                 it.track == currentTrack && playGate.isCurrent(it.revision) && it.stillOwnsRoom()
         } ?: return
         if (stalledPositionMs == null && !recovery.resolving && !recovery.waiting &&
-            PlaybackService.instance?.isActivelyBuffering() != true
+            service?.isActivelyBuffering() != true
         ) return
         if (stalledPositionMs != null &&
-            PlaybackService.instance?.reprepareStalledItem(saved.track, stalledPositionMs) == true
+            service?.reprepareStalledItem(saved.track, stalledPositionMs) == true
         ) return
         if (!NetworkAvailability.isOnline(getApplication())) return
         if (networkRefreshed) {
@@ -363,13 +380,21 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         playSong(saved.track.id, saved.title, saved.artist, saved.artwork, lastRequestedLevel,
             saved.track.source.key, saved.track.sourceId, saved.track.mediaId,
             position, PlayOrigin.QUALITY_RETRY, saved.privilege,
-            roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying)
+            roomGeneration = saved.roomGeneration, startPlaying = saved.startPlaying, resumeFileVariant = saved.resumeFileVariant,
+            serviceRecoveryDeadlineMs = saved.serviceRecoveryDeadlineMs)
     }
 
-    private fun submitResolvedPlayback(intent: Intent) {
+    private fun submitResolvedPlayback(intent: Intent, startPlaying: Boolean) {
         if (PlaybackService.instance?.submitResolvedPlayback(intent) != true) {
             getApplication<Application>().startForegroundService(intent)
         }
+        val revision = intent.getIntExtra("playRevision", -1)
+        if (!playGate.isCurrent(revision)) return
+        val request = latestRetryRequest
+        if (request?.revision == revision && request.serviceRecoveryDeadlineMs != null) {
+            latestRetryRequest = request.copy(serviceRecoveryDeadlineMs = null)
+        }
+        isPlaying.value = startPlaying
     }
 
     private fun invalidatePlaybackIntent() {
@@ -383,9 +408,15 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     /** Claim playback intent at the user action, before loading a remote list. */
     fun beginUserPlayIntent(): Int {
+        revokeServiceResumeForNewSelection()
         invalidatePlaybackIntent()
         invalidatePreload()
         return playGate.current
+    }
+
+    private fun revokeServiceResumeForNewSelection() {
+        PlaybackService.instance?.deferServiceResumeForAppSelection()
+        PlaybackStateManager.revokeServiceResumeIntents(getApplication())
     }
 
     companion object {
@@ -597,7 +628,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     private data class PreloadRequest(
         val track: TrackKey,
         val level: String,
-        val account: Long?,
+        val account: Long,
         val room: Long?,
     )
     private data class PreparedPreload(
@@ -690,10 +721,15 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             }
         }
         viewModelScope.launch(Dispatchers.Main) {
-            QqAuthStore.authRevisions.collect { revision ->
+            QqAuthStore.loginGenerations.collect { revision ->
                 revalidateAccountPreload(MusicSource.QQMUSIC, revision)
                 // 同上：QQ 音源也是独立的账号身份，换号同样要作废旧 URL 的失败结论。
                 OfflineUrlStore.clearPlaybackFailures()
+            }
+        }
+        viewModelScope.launch(Dispatchers.Main) {
+            BiliAuthStore.loginGenerations.collect { revision ->
+                revalidateAccountPreload(MusicSource.BILIBILI, revision)
             }
         }
         viewModelScope.launch(Dispatchers.Main) {
@@ -826,31 +862,58 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         PlaybackService.onPlaybackInterrupted = {
             queue.cancelPendingSelection()
             invalidatePlaybackIntent()
+            isPlaying.value = false
         }
         PlaybackService.onPlaybackResumeRequested = { resumeUnpreparedSelection() }
+        PlaybackService.onBrowsePlaybackIntentClaimed = {
+            queue.cancelPendingSelection()
+            beginUserPlayIntent()
+            latestRetryRequest = null
+        }
+        PlaybackService.onPlaybackRecoveryResolved = recoveryResolved@{ (track, revision, level, result, positionMs) ->
+            val request = latestRetryRequest?.takeIf {
+                it.track == track && it.track == currentTrack && it.revision == revision &&
+                    playGate.isCurrent(revision) && it.stillOwnsRoom()
+            } ?: return@recoveryResolved
+            val entitlement = classifyEntitlement(track.source, result, level, request.privilege)
+            if (positionMs == null) {
+                invalidatePlaybackIntent()
+                isPlaying.value = false
+                val reason = (entitlement as? PlaybackEntitlement.Trial)?.reason ?: EntitlementReason.UNKNOWN
+                emitTrialSkip(track.id, request.title, reason)
+                if (PlaybackService.instance?.controllerOwnsQueue != true &&
+                    queue.canSkipUnplayable(request.roomGeneration) && autoSkipGuard.requestAutoSkip()
+                ) {
+                    queue.onUnplayable()
+                }
+                return@recoveryResolved
+            }
+            // Revoke queued failure commands and take over this track's retry state.
+            val acceptedRevision = playGate.next()
+            playbackRetries.cancel()
+            playJob?.cancel()
+            latestRetryRequest = request.copy(
+                revision = acceptedRevision, positionMs = positionMs, startPlaying = true,
+                resumeFileVariant = result.offlineContent().variant,
+            )
+            recovery.resolved(wanted = true)
+            lastRequestedLevel = level
+            applyQualityVerdict(level, result)
+            if (entitlement != null) applyPlayableEntitlement(track.id, entitlement, result.actualLevel)
+            else restoreTrialState(track.id, OfflineUrlStore.contentForUrl(getApplication(), result.url))
+        }
         PlaybackService.onIsPlayingChanged = { playing ->
             listeningClock.setPlaying(playing)
             isPlaying.value = playing
             // v4.1.7：真的出声了 ⇒ 「连续网络故障」这一轮结束（与 PlaybackGuard 里
             // 「播出声才清零」同一个判据），下一次抖动从 2s 重新退避。
             if (playing) networkWait.reset()
-            // 兜底：车机 / 媒体键等不经过 playUrl 的起播路径也补一次 startplay。
-            // 同曲去重由 reportStartplay 负责，playUrl 已经报过时这里是空操作。
+            // 从暂停或缓冲进入实际播放时检查上报。无缝接续也从媒体项切换回调检查。
             if (playing) reportStartplay(currentSongId.value ?: -1L)
         }
         PlaybackService.onTrackStarted = { sid ->
             beginListening(sid)
             reportStartplay(sid)
-        }
-        // 车机 / Android Auto 的取链不经过 playSong 的权益判定，但响应里同样带
-        // freeTrialInfo。这里只记「这是试听」，让 startplay / 80% / 自然结束同一道
-        // 门控生效；reason 用 LOGIN 是因为车机路径没有歌曲 privilege 可判，只影响
-        // 提示文案，不影响是否抑制上报。
-        PlaybackService.onTrialResolved = { sid, seconds ->
-            if (sid > 0L) {
-                currentIsTrial.value = true
-                noticeTracker.recordTrial(sid, seconds, EntitlementReason.LOGIN)
-            }
         }
         PlaybackService.onBufferingChanged = { buffering ->
             isBuffering.value = buffering || recovery.resolving
@@ -900,7 +963,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             // 服务端上报的是**真正起播那一项**的身份/元数据；只有 AUTO 且没有身份时
             // 才退回本地预载槽位（老形状/无 id 项的兼容路径）。
             val prepared = preparedPreload
-            val nextTrack = transitionedTrack ?: if (auto) prepared?.request?.track else null
+            val incomingTrack = transitionedTrack ?: if (auto) prepared?.request?.track else null
+            val previousTrack = currentTrack
+            val nextTrack = if (incomingTrack != null && incomingTrack == previousTrack &&
+                incomingTrack.sourceId == null && incomingTrack.mediaId == null
+            ) previousTrack else incomingTrack
             val nextTitle = transitionedTitle.takeIf { it.isNotBlank() }
                 ?: if (auto) prepared?.title.orEmpty() else ""
             val nextArtist = transitionedArtist.takeIf { it.isNotBlank() }
@@ -917,16 +984,15 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 // 这条常规路径（以及慢网重复点同一首）根本不会刷新实际在播身份，
                 // 统计继续记在上一首头上。现在任何一次真实过渡都落定身份。
                 val changed = settlePlayingIdentity(nextTrack)
+                val payloadChanged = nextTrack.sourceId != previousTrack?.sourceId ||
+                    nextTrack.mediaId != previousTrack?.mediaId
+                if (changed || payloadChanged) currentTrack = nextTrack
                 if (changed) {
                     playbackRetries.cancel()
                     urlRetryGate.onNewSong(nextTrack.tag)
                     lastGoodLevel = ""
                     if (auto) lastPlayOrigin = PlayOrigin.AUTO_NEXT
                     resetLyricsForNewSong()
-                    // ① 身份必须在任何取词动作**之前**落到 currentTrack。
-                    currentTrack = nextTrack
-                    // ② 音频确实切到这一项了：这才是统计该用的身份。
-                    //    这一行现在由 settlePlayingIdentity 无条件写入（J07）。
                     currentSongId.value = nextTrack.id
                     currentSongName.value = nextTitle.ifBlank { currentSongName.value.orEmpty() }
                     currentSongArtist.value = nextArtist.ifBlank { currentSongArtist.value.orEmpty() }
@@ -937,23 +1003,24 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                         lastRequestedLevel = usedPreload.request.level
                         applyQualityVerdict(lastRequestedLevel, usedPreload.result)
                     }
-                    // 每次真正换歌都按 tracker 还原试听标记：手动起播 / 车机 / 预载
-                    // 三条路径共用同一份记录，完整歌曲会把上一首的 true 清掉。
-                    restoreTrialState(nextTrack.id)
-                    // 作废上一首的在途歌词请求。
-                    lyricCoordinator.onTrackChanged(nextTrack)
                     Log.i(
                         TAG_TRACK,
                         "transition(auto=$auto) -> currentTrack=$nextTrack",
                     )
-                    viewModelScope.launch { fetchLyrics(nextTrack) }
                 } else {
-                    // 同一首歌的重播/seek：只刷新元数据，不重取歌词、不清进度。
+                    // 同一首歌的重播或拖动保留进度。
                     if (nextTitle.isNotBlank()) currentSongName.value = nextTitle
                     if (nextArtist.isNotBlank()) currentSongArtist.value = nextArtist
                     if (nextArtwork.isNotBlank()) currentSongArtwork.value = nextArtwork
                 }
-                if (auto || changed) {
+                if (changed || payloadChanged) {
+                    lyricCoordinator.onTrackChanged(nextTrack)
+                    viewModelScope.launch { fetchLyrics(nextTrack) }
+                }
+                // A controller may swap the full and preview files without changing the track ID.
+                val content = PlaybackService.instance?.currentOfflineContent()
+                if (changed || content != null) restoreTrialState(nextTrack.id, content)
+                if (auto || changed || payloadChanged) {
                     val livePlayer = PlaybackService.instance?.player
                     val start = livePlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
                     latestRetryRequest = RetryRequest(
@@ -961,6 +1028,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                         currentSongArtwork.value.orEmpty(), start, lastSongPrivilege,
                         roomGeneration = preloadRoom ?: latestRetryRequest?.takeIf { it.track == nextTrack }?.roomGeneration,
                         startPlaying = livePlayer?.playWhenReady == true,
+                        resumeFileVariant = content?.variant,
                     )
                     recovery.begin(wanted = livePlayer?.playWhenReady == true)
                     recovery.resolved()
@@ -1028,7 +1096,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     if (p.playWhenReady) {
                         currentTrack?.let { track ->
                             latestRetryRequest = RetryRequest(track, playGate.current, savedState.songName,
-                                savedState.songArtist, savedState.songArtwork, livePos, null)
+                                savedState.songArtist, savedState.songArtwork, livePos, null,
+                                resumeFileVariant = svc.currentOfflineContent()?.variant)
                         }
                         recovery.begin()
                         recovery.resolved()
@@ -1275,7 +1344,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     internal fun cacheSong(song: SongItem, onFinished: suspend (Boolean) -> Unit): Boolean {
         val app = getApplication<Application>()
         val track = TrackKey.ofSong(song)
-        val account = qualityAccountRevision(track.source)
+        val account = track.source.playbackAccountRevision()
         val level = effectivePreferredLevel(prefs())
         return OfflineCacheDownload.start(app, song, resolve = {
             val result = SourceRouter.resolveUrlOutcome(song, level).result ?: return@start null
@@ -1283,16 +1352,14 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             val trial = result.playbackItem?.freeTrialInfo != null ||
                 content?.kind == com.takahashirinta.ncrust.cache.OfflineContent.TRIAL
             result.takeUnless { trial }
-        }, resolvedIsCurrent = { qualityAccountRevision(track.source) == account }, onFinished = onFinished)
+        }, resolvedIsCurrent = { track.source.playbackAccountRevision() == account }, onFinished = onFinished)
     }
 
     /**
      * 设置项「非会员遇到 VIP 歌曲」：true = 播放试听片段（默认），false = 直接跳过。
      * 每次播放都现读：设置页改完立刻生效，不需要额外的状态同步。
      */
-    private fun trialPlaybackEnabled(): Boolean =
-        getApplication<Application>().getSharedPreferences("ncrust_settings", 0)
-            .getBoolean("vip_trial_playback", true)
+    private fun trialPlaybackEnabled(): Boolean = TrialPlaybackSetting.read(prefs())
 
     /** 判定输入里的 `sessionValid`：`Unknown`（尚未判定/网络失败）不算 Valid。 */
     private fun sessionValid(): Boolean = SessionMonitor.state.value is SessionState.Valid
@@ -1310,7 +1377,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         privilege: SongPrivilege?,
     ): PlaybackEntitlement? {
         if (source != MusicSource.NETEASE) return null
-        val item = result.playbackItem ?: return null
+        val item = result.playbackItem ?: result.cachedContent?.playbackItem(result.url, result.actualLevel) ?: return null
         return classifyPlayback(
             requestedLevel = result.requestedLevel ?: requestedLevel,
             sessionValid = sessionValid(),
@@ -1336,15 +1403,14 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
      * 无缝衔接到 [songId] 时还原试听状态：徽标显示「试听」，并在该歌**首次真正开始播**时提示一次。
      * 提示刻意放在这里而不是预载阶段——预载可以比实际起播早一分钟。
      */
-    private fun restoreTrialState(songId: Long) {
-        val content = PlaybackService.instance?.currentOfflineContent()
+    private fun restoreTrialState(songId: Long, content: OfflineContent?) {
         // No record at all = an online stream, whose entitlement was classified when it was fetched.
         // A record with UNKNOWN content = a file cached before full/trial was persisted: playable,
         // but unproven, so it must not be reported as a full listen.
         currentContentKnown = content == null || content.known
-        if (content?.kind == com.takahashirinta.ncrust.cache.OfflineContent.TRIAL) {
-            noticeTracker.recordTrial(songId, (((content.trialEnd ?: 0) - (content.trialStart ?: 0))).coerceAtLeast(0), EntitlementReason.UNKNOWN)
-        } else if (content?.kind == com.takahashirinta.ncrust.cache.OfflineContent.FULL) noticeTracker.clearTrial(songId)
+        if (content?.kind == OfflineContent.TRIAL && !noticeTracker.isTrial(songId)) {
+            noticeTracker.recordTrial(songId, trialSeconds(content.trialStart, content.trialEnd), EntitlementReason.UNKNOWN)
+        } else if (content?.kind == OfflineContent.FULL) noticeTracker.clearTrial(songId)
         currentIsTrial.value = noticeTracker.isTrial(songId)
         noticeTracker.trialNoticeOnStart(songId)?.let { _notice.value = it }
     }
@@ -1388,6 +1454,18 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         currentIsTrial.value = false
         noticeTracker.clearTrial(songId)
         _notice.value = noticeTracker.skipNotice(songId, songName, reason)
+    }
+
+    private fun skipTrialForSelection(track: TrackKey, title: String, reason: EntitlementReason, roomGeneration: Long?) {
+        emitTrialSkip(track.id, title, reason)
+        if (roomGeneration == null &&
+            PlaybackService.instance?.skipControllerTrial(track, ::invalidatePlaybackIntent) == true
+        ) return
+        if (queue.canSkipUnplayable(roomGeneration) && autoSkipGuard.requestAutoSkip()) {
+            queue.onUnplayable()
+        } else {
+            stopForQualityFailure(track.id, "试听片段无法自动接续")
+        }
     }
 
     /** 界面提示已展示：清掉当前提示，等待下一条。 */
@@ -1597,9 +1675,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     /**
      * 开始播一首就发 startplay（听歌打卡的第一步，让这首歌进「最近播放」）。
      *
-     * 挂点：手动起播 [PlaybackService.playUrl]（通过 `onTrackStarted`）与无缝接续
-     * [PlaybackService.onSongTransitioned] —— 都是「这一首真的开始播了」的时刻；
-     * 预载 / 取链阶段不发（那可能早一分钟）。
+     * 播放状态和媒体项切换都会触发检查。只有 Media3 正在播放这首曲目时才上报，
+     * 包括已经处于播放态的无缝接续。准备好但仍暂停的曲目等实际起播再上报。
      *
      * 与其他上报同一条抑制规则：试听片段不发 —— 45 秒片段不该进「最近播放」。
      * 试听标记由账号侧接线（`currentIsTrial`），本函数只留出这一个判定位置，
@@ -1607,9 +1684,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
      */
     private fun reportStartplay(songId: Long) {
         // 试听片段不是一次完整播放：与 80% / 自然结束同一条门控，绝不进「最近播放」。
-        // 车机路径的试听标记由 PlaybackService.onTrialResolved 在解析媒体项时回填。
+        // 车机路径的试听标记随实际切换到的媒体项发布。
         if (currentIsTrial.value || !currentContentKnown) return
         if (songId <= 0 || songId == lastStartReportedSongId) return
+        val service = PlaybackService.instance ?: return
+        if (!service.player.isPlaying || service.playingTrackKey()?.id != songId) return
         lastStartReportedSongId = songId
         // startplay 的字段里没有 wifi（参考实现如此），所以这里不传网络状态。
         PlayReporter.reportStart(songId)
@@ -1652,11 +1731,16 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         privilege: SongPrivilege? = null,
         roomGeneration: Long? = null,
         startPlaying: Boolean = true,
+        resumeFileVariant: String? = null,
+        serviceRecoveryDeadlineMs: Long? = null,
     ) {
         fun roomStillOwnsRequest() = roomGeneration == null ||
             com.takahashirinta.ncrust.listen.TogetherSession.isCurrentFollow(roomGeneration)
-        if (!roomStillOwnsRequest()) return
+        fun withinServiceRecoveryWindow() =
+            serviceRecoveryDeadlineMs == null || System.currentTimeMillis() < serviceRecoveryDeadlineMs
+        if (!roomStillOwnsRequest() || !withinServiceRecoveryWindow()) return
         if (origin == PlayOrigin.USER || origin == PlayOrigin.AUTO_NEXT) {
+            if (serviceRecoveryDeadlineMs == null) revokeServiceResumeForNewSelection()
             listeningClock.restartOnNextBegin(songId)
         }
         playbackRetries.cancel()
@@ -1708,8 +1792,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         recovery.begin(wanted = startPlaying)
         // Tell the UI which song was requested before any IO. Never leave old audio playing
         // beneath a new request, or reuse the old duration/position when that request fails.
-        if (origin != PlayOrigin.QUALITY_SWITCH && origin != PlayOrigin.QUALITY_RETRY) {
-            PlaybackService.instance?.waitForPlaybackSelection(fetchVersion, roomGeneration, startPlaying)
+        val replacesSelection = origin != PlayOrigin.QUALITY_SWITCH && origin != PlayOrigin.QUALITY_RETRY
+        if (replacesSelection || serviceRecoveryDeadlineMs != null) {
+            PlaybackService.instance?.waitForPlaybackSelection(fetchVersion, roomGeneration, startPlaying, serviceRecoveryDeadlineMs)
+        }
+        if (replacesSelection) {
             playingIdentity.clear()
             currentPosition.value = 0L
             duration.value = 0L
@@ -1733,7 +1820,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         needsPreload = false
         refreshGaplessSetting()
 
-        val prefs = getApplication<Application>().getSharedPreferences("ncrust_settings", 0)
+        val app = getApplication<Application>()
+        val prefs = app.getSharedPreferences("ncrust_settings", 0)
         val requestedQuality = if (quality.isNotEmpty()) quality else effectivePreferredLevel(prefs)
         // v2.2.1 · P0：**自动路径不得自己升回原档位**。
         // 只有用户在列表/队列里点播（USER）与手动切档（QUALITY_SWITCH）才照请求走；
@@ -1759,18 +1847,30 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         // B4：决定这首歌的起播位置。没有记录（或已播完被清除）就是 0 —— 即
         // 「每首歌自动从 0 分 0 秒播放对齐」；有记录则从上次退出点续播。
         val resumeMs = if (startPositionMs >= 0) startPositionMs
-        else PlaybackStateManager.getSongPosition(getApplication(), songId)
+        else PlaybackStateManager.getSongPosition(app, songId)
+        val cachedSeek = if (resumeMs > 0L) CachedSeek(resumeFileVariant) else null
         latestRetryRequest = RetryRequest(
-            track, fetchVersion, title, artist, artworkUrl, resumeMs, effectivePrivilege, roomGeneration, startPlaying,
+            track, fetchVersion, title, artist, artworkUrl, resumeMs, effectivePrivilege, roomGeneration, startPlaying, resumeFileVariant,
+            serviceRecoveryDeadlineMs,
         )
         currentPosition.value = resumeMs
         resumedFromMs.value = resumeMs
-        if (resumeMs > 0 && roomGeneration == null) {
-            // GUI 提示：明确告诉用户这是「从上次退出的时间点续播」，
-            // 而不是进度条/歌词出了错（B4）。
-            val app = getApplication<Application>()
-            val text = stringsForCode(getSavedLanguageCode(app)).resumeFromFormat(formatDuration(resumeMs))
+        fun announceResume(positionMs: Long) {
+            if (positionMs <= 0L || roomGeneration != null) return
+            val text = stringsForCode(getSavedLanguageCode(app)).resumeFromFormat(formatDuration(positionMs))
             Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
+        }
+        if (resumeFileVariant == null) announceResume(resumeMs)
+        fun startPositionForFile(variant: String): Long {
+            val position = if (matchesPlaybackFileVariant(resumeFileVariant, variant)) resumeMs else {
+                PlaybackStateManager.clearSongPosition(getApplication(), songId)
+                currentPosition.value = 0L
+                resumedFromMs.value = 0L
+                0L
+            }
+            latestRetryRequest = latestRetryRequest?.copy(positionMs = position, resumeFileVariant = variant)
+            if (resumeFileVariant != null) announceResume(position)
+            return position
         }
         // 显式传入 quality 的调用来自「播放失败降档重试」，那不是用户偏好，不能覆盖偏好档位。
         if (quality.isEmpty()) preferredQualityIndex.value = qIdx
@@ -1782,19 +1882,16 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
         // Fast path: URL was preloaded and cached for THIS requested level — skip network round-trip.
         // 缓存条目带档位:播放失败降档重试时,绝不会把上一档(可能已证明播不出声)的 URL 原样喂回。
-        val cachedEntry = freshPreload(track, selectedQuality)
+        val cachedEntry = freshPreload(track, selectedQuality)?.takeUnless {
+            cachedSeek != null && !NetworkAvailability.isOnline(app)
+        }
         if (cachedEntry != null) {
             val cachedResult = cachedEntry.asResult()
             val entitlement = classifyEntitlement(track.source, cachedResult, selectedQuality, effectivePrivilege)
             when (entitlement?.let(::actionFor)) {
                 EntitlementAction.SKIP_TRIAL -> {
                     val reason = (entitlement as PlaybackEntitlement.Trial).reason
-                    emitTrialSkip(songId, title, reason)
-                    if (queue.canSkipUnplayable(roomGeneration) && autoSkipGuard.requestAutoSkip()) {
-                        queue.onUnplayable()
-                    } else {
-                        stopForQualityFailure(songId, "试听片段无法自动接续")
-                    }
+                    skipTrialForSelection(track, title, reason, roomGeneration)
                     return
                 }
                 EntitlementAction.STOP -> {
@@ -1814,6 +1911,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             currentSongName.value = title
             currentSongArtist.value = artist
             currentSongArtwork.value = artworkUrl
+            val content = cachedResult.offlineContent()
+            val position = startPositionForFile(content.variant)
             val intent = com.takahashirinta.ncrust.player.PlaybackCommands.intent(getApplication()).apply {
                 putExtra("playRevision", playGate.current)
                 roomGeneration?.let {
@@ -1825,87 +1924,57 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 putExtra("artist", artist)
                 putExtra("artwork", artworkUrl)
                 putExtra("songId", songId)
-                putExtra("startPositionMs", resumeMs)
+                putExtra("startPositionMs", position)
+                PlaybackCommands.putFileContent(this, content)
                 // v2.1.0 · C：音源身份随 Intent 一起交给 PlaybackService（车机/通知要用）
                 putExtra("sourceKey", ref.source)
                 putExtra("sourceId", sourceId)
                 putExtra("mediaId", mediaId)
             }
-            submitResolvedPlayback(intent)
-            isPlaying.value = startPlaying
+            submitResolvedPlayback(intent, startPlaying)
             return
         }
 
-        playJob?.cancel()
+        val account = track.source.playbackAccountRevision()
+        fun ownsSelection() = playGate.isCurrent(fetchVersion) && roomStillOwnsRequest() && withinServiceRecoveryWindow()
+        fun restartWithCurrentAccount(): Boolean {
+            if (track.source.playbackAccountRevision() == account) return false
+            Log.i(TAG_TRACK, "fetch discarded after login changed: songId=$songId gen=$fetchVersion")
+            playSong(
+                songId, title, artist, artworkUrl, quality,
+                sourceKey = ref.source, sourceId = sourceId, mediaId = mediaId,
+                startPositionMs = resumeMs, origin = origin, privilege = effectivePrivilege,
+                roomGeneration = roomGeneration, startPlaying = startPlaying, resumeFileVariant = resumeFileVariant,
+                serviceRecoveryDeadlineMs = serviceRecoveryDeadlineMs,
+            )
+            return true
+        }
+
         playJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                // v2.0.0 · T3：离线优先取链（见 fetchUrlOfflineFirst）。
-                // 旧顺序是「先把 5~6 档 eapi 全试一遍（每档都要等 connectTimeout）才回落缓存」，
-                // 断网首播要干等数秒；现在明确离线时先离线兜底，命中就一个字节都不发。
-                val outcome = fetchUrlOfflineFirst(ref, selectedQuality)
-                val result = outcome.result
-                if (result == null) {
-                    // ★ 移植 981e9b3：**过期的取链结果不能盖新歌**。
-                    // 旧代码在版本检查之前就调 onUrlUnavailable，于是一次过期取链会替
-                    // 用户刚点的那首弹「已跳过 / 失败」提示，甚至把新歌跳掉。
-                    if (!playGate.isCurrent(fetchVersion) || !roomStillOwnsRequest()) {
+                val outcome = fetchUrlOfflineFirst(ref, selectedQuality, cachedSeek) {
+                    ownsSelection() && track.source.playbackAccountRevision() == account
+                }
+                withContext(Dispatchers.Main) {
+                    if (!ownsSelection()) {
                         Log.i(
                             TAG_TRACK,
-                            "fetch failure DISCARDED (superseded): songId=$songId gen=$fetchVersion " +
-                                "current=${playGate.current}",
+                            "fetch discarded after selection changed: songId=$songId gen=$fetchVersion current=${playGate.current}",
                         )
-                        return@launch
+                        return@withContext
                     }
-                    // 该歌在所有音质档位都取不到可播放的 URL（无版权 / 需会员且当前无订阅）。
-                    // 绝不回退 outer/url 兜底。v2.2.1/3.2.0 的 ResolveFailure 分流原样保留：
-                    // 只有结构性缺失才允许自动跳歌。
-                    //
-                    Log.w(
-                        "PlayerViewModel",
-                        "takeout failed songId=$songId level=$selectedQuality failure=${outcome.failure?.kind}",
-                    )
-                    withContext(Dispatchers.Main) {
-                        if (!playGate.isCurrent(fetchVersion) || !roomStillOwnsRequest()) return@withContext
+                    if (restartWithCurrentAccount()) return@withContext
+                    val result = outcome.result
+                    if (result == null) {
                         onUrlUnavailable(songId, selectedQuality, origin, outcome.failure)
+                        return@withContext
                     }
-                    return@launch
-                }
-                // 取链期间若有更新的 playSong / 预载接管发生(版本号已前进),
-                // 本次结果作废: 再发一次 "url" intent 会让 ExoPlayer setMediaItem
-                // 把同一首歌重播一遍 —— 就是"听起来像拖带"的卡顿。
-                if (!playGate.isCurrent(fetchVersion) || !roomStillOwnsRequest()) {
-                    // v3.3.2 · P0：这条丢弃**以前是静默的**（一行日志都没有）。
-                    // 它正是「点了歌却没切」最容易被误判成「点击没到达」的一处，
-                    // 所以必须留下「谁作废了谁」这个事实。
-                    Log.i(
-                        TAG_TRACK,
-                        "fetch result DISCARDED (superseded): songId=$songId gen=$fetchVersion " +
-                            "current=${playGate.current} — a newer playSong / preload takeover owns playback",
-                    )
-                    return@launch
-                }
-                // 权益判定：ncm 的 45 秒试听 / 音质封顶只在这一条腿上做。
-                val entitlement = classifyEntitlement(
-                    track.source, result, selectedQuality, effectivePrivilege,
-                )
-                if (entitlement != null && actionFor(entitlement) == EntitlementAction.SKIP_TRIAL) {
-                    val reason = (entitlement as PlaybackEntitlement.Trial).reason
-                    withContext(Dispatchers.Main) {
-                        if (!playGate.isCurrent(fetchVersion) || !roomStillOwnsRequest()) return@withContext
-                        emitTrialSkip(songId, title, reason)
-                        if (queue.canSkipUnplayable(roomGeneration) && autoSkipGuard.requestAutoSkip()) {
-                            queue.onUnplayable()
-                        } else {
-                            stopForQualityFailure(songId, "试听片段无法自动接续")
-                        }
+                    val entitlement = classifyEntitlement(track.source, result, selectedQuality, effectivePrivilege)
+                    if (entitlement != null && actionFor(entitlement) == EntitlementAction.SKIP_TRIAL) {
+                        val reason = (entitlement as PlaybackEntitlement.Trial).reason
+                        skipTrialForSelection(track, title, reason, roomGeneration)
+                        return@withContext
                     }
-                    return@launch
-                }
-                // v3.1.0 · P0-A：取词与封面已在本函数开头并行发起（startAuxiliaryLoad），
-                // 这里**只**替换播放列表。原先那两行（reset + launch）留在这里的含义是
-                // 「等取链回来再开始取词」—— 那正是本版要拆掉的串行。
-                withContext(Dispatchers.Main) {
-                    if (!playGate.isCurrent(fetchVersion) || !roomStillOwnsRequest()) return@withContext
                     recovery.resolved()
                     applyQualityVerdict(selectedQuality, result)
                     entitlement?.let { applyPlayableEntitlement(songId, it, result.actualLevel) }
@@ -1914,6 +1983,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     currentSongArtist.value = artist
                     currentSongArtwork.value = artworkUrl
 
+                    val content = result.offlineContent()
+                    val position = startPositionForFile(content.variant)
                     val intent = com.takahashirinta.ncrust.player.PlaybackCommands.intent(getApplication()).apply {
                         putExtra("playRevision", playGate.current)
                         roomGeneration?.let {
@@ -1925,13 +1996,13 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                         putExtra("artist", artist)
                         putExtra("artwork", artworkUrl)
                         putExtra("songId", songId)
-                        putExtra("startPositionMs", resumeMs)
+                        putExtra("startPositionMs", position)
+                        PlaybackCommands.putFileContent(this, content)
                         putExtra("sourceKey", ref.source)
                         putExtra("sourceId", sourceId)
                         putExtra("mediaId", mediaId)
                     }
-                    submitResolvedPlayback(intent)
-                    isPlaying.value = startPlaying
+                    submitResolvedPlayback(intent, startPlaying)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // v2.1.5：协程取消**不是**错误，必须原样抛出。
@@ -1943,8 +2014,9 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             } catch (e: Exception) {
                 Log.e("PlayerViewModel", "fetchUrl failed", e)
                 withContext(Dispatchers.Main) {
-                    if (playGate.isCurrent(fetchVersion) && roomStillOwnsRequest()) onUrlUnavailable(songId, selectedQuality, origin,
-                        ResolveFailure(ResolveFailureKind.NETWORK, track.source))
+                    if (ownsSelection() && !restartWithCurrentAccount()) {
+                        onUrlUnavailable(songId, selectedQuality, origin, ResolveFailure(ResolveFailureKind.NETWORK, track.source))
+                    }
                 }
             } finally {
                 if (!roomStillOwnsRequest()) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
@@ -1954,61 +2026,30 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         }
     }
 
-    /**
-     * v1.6.0 · D1：离线兜底取链。
-     *
-     * 只有「离线 URL 清单里有这首歌」**且**「本地音频缓存里确实有对应片段」时才返回结果 ——
-     * 两个条件缺一不可：只满足前者会拿一个指向空缓存的过期 URL 去起播，退化成网络
-     * 403/404 的无限缓冲（正是 v1.3.0 明确禁止的那类坏链接）。
-     *
-     * [OfflineUrlStore.recallRecord] 会退化成同一首歌的其他可用档位。
-     */
-    private fun recallOfflineCache(songId: Long, level: String): SongUrlResult? {
-        val app = getApplication<Application>()
-        val hit = OfflineUrlStore.recallRecord(app, songId, level) { key ->
-            OfflineAudioCache.coversStart(app, key)
-        } ?: return null
-        val storedLevel = OfflineKeys.levelOf(hit.first)
-        val actualLevel = storedLevel ?: level
-        Log.i("PlayerViewModel", "offline cache hit songId=$songId key=" + hit.first)
-        // v2.2.1 · P0：离线兜底拿到的档位**不一定等于请求档位**（recall 会退化成任意档位）。
-        // 把这个事实如实带出去：levelFromFile=true 表示这个档位是从离线 key 反推的、
-        // 不是服务端标签，QualityAssessment 据此可以给出诚实的「已降级」而不是沉默。
-        return SongUrlResult(
-            url = hit.second.url,
-            actualLevel = actualLevel,
-            br = 0L,
-            type = "",
-            songMaxLevel = null,
-            levelFromFile = true,
-            fallbackFromLevel = level.takeIf { storedLevel != level },
-            cachedContent = hit.second.content,
-            playbackItem = hit.second.content.playbackItem(hit.second.url, actualLevel),
-        )
-    }
-
-    /**
-     * v2.0.0 · T3：离线优先取链。**在线路径与 v1.9.3 逐字一致**，只在「明确离线」时换个顺序：
-     *
-     * | 网络 | 顺序 | 结果 |
-     * |---|---|---|
-     * | 明确离线（[NetworkAvailability.isOnline] == false） | 先 [recallOfflineCache] | 命中 ⇒ 一个字节都不发，立刻起播 |
-     * | 明确离线但缓存没命中 | 照旧走 [SongUrlFetcher.fetch] | 与旧版完全一样（慢，但不会因为一次网络判断把歌静默跳过） |
-     * | 在线 / 判断失败（保守按在线） | 照旧 [SongUrlFetcher.fetch] → 失败再回落缓存 | 与 v1.9.3 逐字一致 |
-     *
-     * 只读一次系统网络状态、不开线程也不注册监听器；[NetworkAvailability] 的异常一律返回
-     * true（按在线处理），与本仓库其它调用方（HomeScreen / AppWarmup）同一个判据。
-     */
-    private suspend fun fetchUrlOfflineFirst(ref: SongItem, level: String): ResolveOutcome {
+    /** 在线先取链，离线只查缓存。已保存的断点优先使用同版本的完整缓存。 */
+    private suspend fun fetchUrlOfflineFirst(
+        ref: SongItem,
+        level: String,
+        seek: CachedSeek? = null,
+        ownsResult: () -> Boolean,
+    ): ResolveOutcome {
         val app = getApplication<Application>()
         val songId = ref.id
         return com.takahashirinta.ncrust.player.resolveOfflineFirst(
             online = NetworkAvailability.isOnline(app),
             source = TrackKey.of(ref.source, ref.id).source,
-            offline = { recallOfflineCache(songId, level) },
+            offline = {
+                OfflineUrlStore.recallPlaybackResult(
+                    app, songId, level, preferNonPreview = !trialPlaybackEnabled(), seek = seek,
+                )
+            },
+            preferredFile = { trialPlaybackEnabled() || it.offlineContent().kind != OfflineContent.TRIAL },
             network = {
                 val outcome = SourceRouter.resolveUrlOutcome(ref, level)
-                outcome.result?.let { ResolveOutcome.ok(OfflineUrlStore.rememberResult(app, it)) } ?: outcome
+                currentCoroutineContext().ensureActive()
+                val result = outcome.result
+                if (result != null && ownsResult()) ResolveOutcome.ok(OfflineUrlStore.rememberResult(app, result))
+                else outcome
             },
         )
     }
@@ -2081,6 +2122,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                         mediaId = currentSongMediaId,
                         origin = PlayOrigin.QUALITY_RETRY,
                         privilege = lastSongPrivilege,
+                        serviceRecoveryDeadlineMs = latestRetryRequest?.serviceRecoveryDeadlineMs,
                     )
                 } else {
                     stopForQualityFailure(songId, "请求档位 $requested 取不到可播放链接")
@@ -2164,6 +2206,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             )
         }
         if (failure.looksLikeSource) {
+            val service = PlaybackService.instance
+            if (service?.controllerOwnsQueue == true || service?.waitingForUncachedAudio == true) {
+                isPlaying.value = false
+                return
+            }
             currentTrack?.let(preloadCache::remove)
             latestRetryRequest = latestRetryRequest?.copy(positionMs = currentPosition.value)
             onUrlUnavailable(songId, lastRequestedLevel, lastPlayOrigin,
@@ -2245,6 +2292,13 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
      */
     private fun stopForQualityFailure(songId: Long, reason: String) {
         playbackRetries.cancel()
+        if (PlaybackService.instance?.isPlayingControllerSelection == true) {
+            recovery.resolved(wanted = true)
+            networkWait.reset()
+            isBuffering.value = false
+            isPlaying.value = true
+            return
+        }
         Log.w(
             "PlayerViewModel",
             "quality pipeline gave up for songId=$songId: $reason — pausing for user action",
@@ -2332,6 +2386,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         val intent = com.takahashirinta.ncrust.player.PlaybackCommands.intent(getApplication()).apply {
             putExtra("action", "pause_failed")
             putExtra("playRevision", playGate.current)
+            putExtra("waitingForNetwork", true)
         }
         runCatching { getApplication<Application>().startService(intent) }
     }
@@ -2379,6 +2434,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     }
 
     private fun revalidateAccountPreload(source: MusicSource, revision: Long) {
+        PlaybackService.instance?.discardControllerLinksForOldAccount(source, revision)
         val request = pendingPreloadRequest() ?: return
         if (request.track.source != source || request.account == revision) return
         invalidatePreload()
@@ -2397,7 +2453,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     private fun freshPreload(track: TrackKey, quality: String, throughMs: Long = 0L): PreloadCacheEntry? =
         preloadCache[track]?.takeIf {
-            it.accountRevision == qualityAccountRevision(track.source) &&
+            it.accountRevision == track.source.playbackAccountRevision() &&
                 PreloadCachePolicy.isFresh(it, quality, System.currentTimeMillis() + throughMs, CACHE_TTL_MS)
         }
 
@@ -2415,24 +2471,24 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         privilege: SongPrivilege? = null,
         roomGeneration: Long? = null,
     ) {
-        if (!gaplessEnabled || songId <= 0L) return
+        if (!gaplessEnabled || songId <= 0L || PlaybackService.instance?.controllerOwnsQueue == true) return
         if (!TogetherSession.memberPlayback.value.allowsPreload(roomGeneration)) return
         val owner = currentTrack ?: return
         val nextTrack = TrackKey.of(sourceKey, songId, sourceId, mediaId)
         if (!allowCurrent && nextTrack == owner) return
         val quality = requestedPreloadLevel(nextTrack)
         val neteaseSession = if (nextTrack.source == MusicSource.NETEASE) CookieManager.snapshot() else null
-        val account = neteaseSession?.loginGeneration ?: qualityAccountRevision(nextTrack.source)
+        val account = neteaseSession?.loginGeneration ?: nextTrack.source.playbackAccountRevision()
         val request = PreloadRequest(nextTrack, quality, account, roomGeneration)
         if (preloading == request) return
 
         val untilTransition = (duration.value - currentPosition.value).coerceIn(0L, PRELOAD_THRESHOLD_MS)
         val cached = freshPreload(nextTrack, quality, throughMs = untilTransition)
         val attached = preparedPreload
-        if (attached?.request == request && cached != null) return
+        val service = PlaybackService.instance
+        if (attached?.request == request && cached != null && service?.hasPreload(nextTrack, cached.url) == true) return
         if (attached != null) invalidatePreload()
 
-        val service = PlaybackService.instance
         if (service?.playingTrackKey() == owner && artworkUrl.isNotBlank()) service.prepareNextArtwork(artworkUrl)
 
         val effectivePrivilege = privilege ?: privilegeBySongId[songId]
@@ -2445,6 +2501,9 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         val version = playGate.current
         val queueVersion = com.takahashirinta.ncrust.player.preloadGeneration
         val queueRevision = queueVersion.current()
+        fun ownsPreload() = playGate.isCurrent(version) && queueVersion.accepts(queueRevision) &&
+            account == nextTrack.source.playbackAccountRevision() &&
+            TogetherSession.memberPlayback.value.allowsPreload(roomGeneration)
         preloadJob?.cancel()
         preloadNetworkMiss = null
         preloading = request
@@ -2462,14 +2521,10 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     BoundedParallel.runAll(aux)
                 }
                 val outcome = if (cached == null) withContext(Dispatchers.IO) {
-                    fetchUrlOfflineFirst(songRefOf(nextTrack.source, songId, sourceId, mediaId), quality)
+                    fetchUrlOfflineFirst(songRefOf(nextTrack.source, songId, sourceId, mediaId), quality, ownsResult = ::ownsPreload)
                 } else null
+                if (!ownsPreload() || quality != requestedPreloadLevel(nextTrack)) return@launch
                 val result = cached?.asResult() ?: outcome?.result
-                if (!playGate.isCurrent(version) || !queueVersion.accepts(queueRevision) ||
-                    account != qualityAccountRevision(nextTrack.source) ||
-                    !TogetherSession.memberPlayback.value.allowsPreload(roomGeneration) ||
-                    quality != requestedPreloadLevel(nextTrack)
-                ) return@launch
                 if (result == null) {
                     if (outcome?.failure?.kind == ResolveFailureKind.NETWORK) preloadNetworkMiss = request
                     return@launch
@@ -2501,6 +2556,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                     putExtra("action", "preload_next")
                     putExtra("preloadRevision", queueRevision)
                     putExtra("preloadOwner", com.takahashirinta.ncrust.source.SourceIds.mediaId(owner.source, owner.id))
+                    putExtra("preloadPreview", entitlement is PlaybackEntitlement.Trial)
+                    PlaybackCommands.putFileContent(this, result.offlineContent())
                     putExtra("url", result.url)
                     putExtra("title", title)
                     putExtra("artist", artist)
@@ -2608,7 +2665,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     /** 加载当前曲目的歌词，每个挂起步骤后由请求代次校验发布归属。 */
     private suspend fun fetchLyrics(track: TrackKey) {
         // 迟到的旧辅助任务不得重新领号，把协调器的当前曲目切回旧歌。
-        if (track != currentTrack) return
+        val current = currentTrack ?: return
+        if (track != current || track.sourceId != current.sourceId || track.mediaId != current.mediaId) return
         // 先确认同曲请求仍有效，再决定是否领取新代次。
         activeLoad?.let { if (it.track == track && lyricCoordinator.isCurrent(it)) return }
         val load = lyricCoordinator.begin(track)
@@ -2915,7 +2973,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             currentTrack?.let { track ->
                 latestRetryRequest = RetryRequest(track, playGate.current, currentSongName.value.orEmpty(),
                     currentSongArtist.value.orEmpty(), currentSongArtwork.value.orEmpty(),
-                    currentPosition.value, lastSongPrivilege)
+                    currentPosition.value, lastSongPrivilege, resumeFileVariant = svc?.currentOfflineContent()?.variant)
             }
             recovery.begin()
             recovery.resolved()
@@ -2924,23 +2982,35 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         playSong(songId, currentSongName.value.orEmpty(), currentSongArtist.value.orEmpty(),
             currentSongArtwork.value.orEmpty(), sourceKey = currentSongSourceKey,
             sourceId = currentSongSourceId, mediaId = currentSongMediaId,
-            startPositionMs = saved?.positionMs ?: currentPosition.value, privilege = lastSongPrivilege)
+            startPositionMs = saved?.positionMs ?: currentPosition.value, privilege = lastSongPrivilege,
+            resumeFileVariant = saved?.resumeFileVariant)
         return true
     }
 
-    internal suspend fun resumeAfterServiceRestart(songId: Long, revision: Int): Boolean {
+    internal suspend fun resumeAfterServiceRestart(savedTrack: TrackKey, revision: Int, saved: PlaybackStateManager.SavedState): Boolean {
         queue.awaitRestored()
-        val track = currentTrack?.takeIf { it.id == songId && playGate.isCurrent(revision) } ?: return false
+        val track = currentTrack?.takeIf { it == savedTrack && playGate.isCurrent(revision) } ?: return false
         if (TogetherSession.memberPlayback.value.generation != null) return false
         playSong(track.id, currentSongName.value.orEmpty(), currentSongArtist.value.orEmpty(),
             currentSongArtwork.value.orEmpty(), sourceKey = track.source.key,
-            sourceId = track.sourceId, mediaId = track.mediaId, privilege = lastSongPrivilege)
+            sourceId = track.sourceId, mediaId = track.mediaId, startPositionMs = saved.resumePositionMs ?: -1L,
+            privilege = lastSongPrivilege, resumeFileVariant = saved.resumeFileVariant,
+            serviceRecoveryDeadlineMs = saved.resumeNetworkDeadlineMs)
         return true
     }
 
     fun togglePlayPause() {
         queue.cancelPendingSelection()
-        if (!isPlaying.value && resumeUnpreparedSelection()) return
+        if (!isPlaying.value) {
+            val service = PlaybackService.instance
+            if (service?.resumePendingServicePlayback() == true) return
+            val app = getApplication<Application>()
+            if (service == null && PlaybackStateManager.serviceResumeState(app, manual = true) != null) {
+                app.startService(PlaybackCommands.intent(app).putExtra("action", "resume"))
+                return
+            }
+            if (resumeUnpreparedSelection()) return
+        }
         isPlaying.value = !isPlaying.value
         if (!isPlaying.value) invalidatePlaybackIntent()
         val intent = com.takahashirinta.ncrust.player.PlaybackCommands.intent(getApplication()).apply {
@@ -2952,7 +3022,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     internal fun replayCurrent() {
         val track = PlaybackService.instance?.replayEndedItem() ?: return
         beginListening(track.id, restart = true)
-        if (isPlaying.value) reportStartplay(track.id)
+        reportStartplay(track.id)
     }
 
     fun seekTo(position: Long) {
@@ -3017,11 +3087,12 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         PlaybackService.onPlaybackPrevious = null
         PlaybackService.onPlaybackNext = null
         PlaybackService.onPlaybackInterrupted = null
+        PlaybackService.onBrowsePlaybackIntentClaimed = null
         PlaybackService.onPlaybackResumeRequested = null
+        PlaybackService.onPlaybackRecoveryResolved = null
         PlaybackService.onIsPlayingChanged = null
         PlaybackService.onSongTransitioned = null
         PlaybackService.onTrackStarted = null
-        PlaybackService.onTrialResolved = null
         PlaybackService.onBufferingChanged = null
         PlaybackService.onPlaybackStalled = null
         PlaybackService.onBitrateChanged = null
@@ -3055,16 +3126,21 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
  * | 音频输出链故障 | `AUDIO_SINK_ERROR`（见 `PlaybackService.failureOf(Exception)`） | 不摘 | 同上：坏的是 sink，暂停/换档之后文件本身还能播 |
  * | 读位置越界 / 其它 | `IO_READ_POSITION_OUT_OF_RANGE` 等 | 不摘 | 也可能是「服务端提前掐了连接」，不构成对 URL 的判决 |
  *
- * media3 有时把真实的 HTTP 状态码只留在 root cause 里（`errorCode` 仍是 IO_UNSPECIFIED），
- * 所以额外看一眼 cause 文本；**只认 4xx**：5xx 是服务端临时故障，不该变成一个文件的判决。
+ * 优先使用具体的 HTTP 状态。保留 5xx、请求超时、限流和范围错误对应的缓存记录。
  */
 internal fun poisonsOfflineUrl(failure: PlaybackFailure): Boolean {
     val code = failure.errorCodeName.uppercase()
     if (code.startsWith("ERROR_CODE_PARSING")) return true
+    val responseCode = failure.httpResponseCode
+        ?: httpFailureStatus.find(failure.causeMessage.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+    if (responseCode != null) return responseCode in 400..499 && responseCode !in recoverableHttpStatuses
     if (code in serverRejectedUrlCodes) return true
     val cause = ((failure.causeClass ?: "") + " " + (failure.causeMessage ?: "")).lowercase()
-    return cause.contains("response code: 4") || cause.contains("filenotfoundexception")
+    return cause.contains("filenotfoundexception")
 }
+
+private val httpFailureStatus = Regex("""\bresponse code:\s*(\d{3})\b""", RegexOption.IGNORE_CASE)
+private val recoverableHttpStatuses = setOf(408, 416, 429)
 
 /** 服务端对这条 URL 说了「不」的四类 media3 错误码（详见 [poisonsOfflineUrl] 的表）。 */
 private val serverRejectedUrlCodes = setOf(
@@ -3106,18 +3182,17 @@ private val serverRejectedUrlCodes = setOf(
  */
 class PlayRequestGate {
 
-    private val generation = java.util.concurrent.atomic.AtomicInteger()
+    private val generation = MutableStateFlow(0)
+    internal val changes = generation.asStateFlow()
 
     /** 当前代际。用于预载路径记下「我开始取链时的代际」。 */
-    val current: Int get() = generation.get()
+    val current: Int get() = generation.value
 
     /** 一次新的开播动作：推进代际并返回它。 */
-    fun next(): Int {
-        return generation.incrementAndGet()
-    }
+    fun next(): Int = generation.updateAndGet { it + 1 }
 
     /** 这次取链/预载的结果是否仍然有效。`false` = 期间已有更新的开播动作，结果必须丢弃。 */
-    fun isCurrent(gen: Int): Boolean = gen == generation.get()
+    fun isCurrent(gen: Int): Boolean = gen == current
 }
 
 /**

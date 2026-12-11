@@ -3,6 +3,10 @@ package com.takahashirinta.ncrust.cache
 import com.google.gson.annotations.SerializedName
 import com.takahashirinta.ncrust.account.FreeTrialInfo
 import com.takahashirinta.ncrust.account.PlaybackItem
+import com.takahashirinta.ncrust.player.SongUrlResult
+
+internal fun SongUrlResult.offlineContent(): OfflineContent =
+    cachedContent ?: OfflineContent.from(playbackItem)
 
 /** Belongs to a cached FILE, not a song's current account entitlement. Old records stay UNKNOWN. */
 data class OfflineContent(

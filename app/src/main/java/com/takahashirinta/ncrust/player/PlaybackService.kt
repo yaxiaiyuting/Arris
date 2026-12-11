@@ -49,6 +49,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -57,15 +58,21 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.takahashirinta.ncrust.BuildConfig
 import com.takahashirinta.ncrust.NcrustApplication
+import com.takahashirinta.ncrust.account.TrialPlaybackSetting
 import com.takahashirinta.ncrust.auth.NeteaseTokenRefresher
 import com.takahashirinta.ncrust.qq.QqMusicSourceProvider
 import java.lang.ref.WeakReference
+import java.util.IdentityHashMap
 import com.takahashirinta.ncrust.bili.BiliAuthStore
 import com.takahashirinta.ncrust.bili.BiliPrefs
+import com.takahashirinta.ncrust.network.BoundedParallel
+import com.takahashirinta.ncrust.cache.CachedSeek
 import com.takahashirinta.ncrust.cache.OfflineAudioCache
+import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.cache.OfflineLibrary
 import com.takahashirinta.ncrust.cache.OfflineUrlStore
+import com.takahashirinta.ncrust.cache.offlineContent
 import com.takahashirinta.ncrust.listen.TogetherSession
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.flac.FlacExtractor
@@ -83,19 +90,27 @@ import coil.request.SuccessResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
 import com.google.common.util.concurrent.SettableFuture
 import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
+import com.takahashirinta.ncrust.network.DefaultNetworkObserver
+import com.takahashirinta.ncrust.network.NetworkAvailability
+import com.takahashirinta.ncrust.network.PlaybackNetworkRoute
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.network.model.AlbumItem
+import com.takahashirinta.ncrust.network.model.ArtistItem
 import com.takahashirinta.ncrust.source.MusicSource
 import com.takahashirinta.ncrust.source.SourceIds
 import com.takahashirinta.ncrust.source.SourceRouter
 import com.takahashirinta.ncrust.source.TrackKey
+import com.takahashirinta.ncrust.source.isResolvable
 import com.takahashirinta.ncrust.source.musicSource
-import com.takahashirinta.ncrust.source.recoverPayload
+import com.takahashirinta.ncrust.source.playbackAccountRevision
+import com.takahashirinta.ncrust.source.playbackAccountRevisions
 import com.takahashirinta.ncrust.source.songRefOf
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
 import com.takahashirinta.ncrust.ui.i18n.stringsForCode
@@ -103,8 +118,12 @@ import com.takahashirinta.ncrust.ui.player.VisualizerSetting
 import com.takahashirinta.ncrust.ui.player.WaveformStore
 import com.takahashirinta.ncrust.ui.player.motion.MotionPrefs
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.updateAndGet
 import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
 import com.takahashirinta.ncrust.ui.theme.CoverThemeExtractor
 // v3.3.0 · 桌面播放卡片：只用到它的两个推送入口（push / pushFromPersistedState），
@@ -137,11 +156,29 @@ class PlaybackService : MediaLibraryService() {
     private var mediaSession: MediaLibrarySession? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val settings by lazy { getSharedPreferences("ncrust_settings", MODE_PRIVATE) }
+    private val trialPlaybackAllowed by lazy { MutableStateFlow(TrialPlaybackSetting.read(settings)) }
+    private val controllerMediaResolver by lazy {
+        ControllerMediaResolver(applicationContext, ::currentQualityLevel) { TrialPlaybackSetting.read(settings) }
+    }
     private var sessionMetadataFollowsLyrics = true
     private val sessionSettingsListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         if (key == SESSION_LYRIC_PREF || key == null) {
             sessionMetadataFollowsLyrics = prefs.getBoolean(SESSION_LYRIC_PREF, true)
             updatePlaybackState()
+        }
+        if (key == TrialPlaybackSetting.KEY || key == null) {
+            val allowed = TrialPlaybackSetting.read(prefs)
+            trialPlaybackAllowed.value = allowed
+            if (!allowed) {
+                if (controllerOwnsQueue) {
+                    removeControllerItems { it.localConfiguration?.offlineContent(this)?.kind == OfflineContent.TRIAL }
+                } else if (removeQueuedItems {
+                    val config = it.localConfiguration
+                    config?.tag === PreviewPreload || config?.offlineContent(this)?.kind == OfflineContent.TRIAL
+                }) {
+                    clearPendingNext()
+                }
+            }
         }
     }
     private val visualizationVolume by lazy { PlaybackVisualVolume(this) }
@@ -159,29 +196,30 @@ class PlaybackService : MediaLibraryService() {
     /** 诊断日志的节流（15 s 一条，别刷屏）与「本窗口内重建了几次通知」计数。 */
     private var lastStallTickAtMs = 0L
     private var notifyPostsSinceTick = 0
-    /**
-     * v4.2.0：服务侧「复活」状态。
-     *
-     * 与 UI 侧的重试预算是**两套独立的东西**（那边用尽就 `stopForQualityFailure`，
-     * 这里只按时间退避、不设次数上限）：熄屏后台时用户没有 UI 可点，
-     * 一条 URL 过期就让播放永久停住是不可接受的。判据全在 [PlaybackRecovery] 里，有单测。
-     */
-    private var lastKnownPositionMs = 0L
-    /**
-     * 「是**失败**把播放停下来的」而不是用户按的暂停。
-     *
-     * 为什么必须分开：`pause_failed` 也会调 `player.pause()`（`playWhenReady` 变 false），
-     * 于是任何一个以 `playWhenReady` 为准的判据都会认为「用户不想听了」——
-     * 而这恰恰是最该复活的那种死法。用户的**显式**暂停/停止/播放都会把它清掉，
-     * 所以它等价于「用户没表态，是系统把播放掐了」。
-     */
-    private var failurePaused = false
-    /** 复活窗口起点（第一次因失败停下）；0 = 还没开始。 */
-    private var resurrectWindowStartMs = 0L
-    private var deadSinceMs = 0L
-    private var resurrectAttempt = 0
-    private var lastResurrectAtMs = 0L
-    private var resurrectJob: Job? = null
+    private val playbackRecovery = PlaybackRecovery()
+    private data class ControllerPlaylist(
+        val track: TrackKey,
+        val items: List<MediaItem>,
+        val index: Int,
+        val pendingFill: ControllerQueueFill?,
+    )
+    private data class ControllerTrialSkip(val playlist: ControllerPlaylist, val revision: Int)
+    private data class RecoveryCacheCheck(val cacheRevision: Long, val allowTrial: Boolean)
+    private enum class SourceRecovery { RETRY, WAIT_FOR_NETWORK }
+    private data class FailedPlayback(
+        val track: TrackKey,
+        val positionMs: Long,
+        val content: OfflineContent?,
+        val controllerPlaylist: ControllerPlaylist?,
+        val sourceRecovery: SourceRecovery?,
+    ) {
+        var lastCacheCheck: RecoveryCacheCheck? = null
+    }
+    private data class PausedControllerSourceFailure(val playback: FailedPlayback, val revision: Int)
+    private var failedPlayback: FailedPlayback? = null
+    private var pausedControllerSourceFailure: PausedControllerSourceFailure? = null
+    internal val waitingForUncachedAudio: Boolean get() = failedPlayback?.sourceRecovery == SourceRecovery.WAIT_FOR_NETWORK
+    private var playbackRecoveryJob: Job? = null
 
     private val checkpoint = PlaybackCheckpoint()
     private val queuePreload = ExoPlayer.PreloadConfiguration(12_000_000L)
@@ -190,11 +228,69 @@ class PlaybackService : MediaLibraryService() {
     /** R2：运行中 PCM 需求监听；随 Service 销毁取消，不做轮询。 */
     private var pcmDemandJob: Job? = null
     private var isServiceStarted = false
-    private var restartJob: Job? = null
+    private var playbackTransitionJob: Job? = null
+    private data class ServiceRestart(
+        val saved: PlaybackStateManager.SavedState,
+        val track: TrackKey,
+        val revision: Int,
+        val startId: Int,
+    )
+    private var pendingServiceRestart: ServiceRestart? = null
+    private var controllerTrialSkip: ControllerTrialSkip? = null
     private var canRestoreCurrentItem = true
+    private var awaitingAppSelection = false
+    private val canPersistServiceResume: Boolean get() =
+        canRestoreCurrentItem && !awaitingAppSelection && activeOfflineBrowseSelection() == null
+    private var controllerAdvanceSaved = false
     private data class PendingSelection(val revision: Int, val roomGeneration: Long?)
     private data class PendingCompletion(val revision: Int, val item: MediaItem)
     private var pendingSelection: PendingSelection? = null
+    private val browseSelectionRevision = MutableStateFlow(0L)
+    private class OfflineBrowseSelection(
+        val selection: Long, val playback: Int, val controller: M3MediaSession.ControllerInfo, var playWhenReady: Boolean,
+    ) {
+        var prepare = false
+        val appends = mutableListOf<SelectionAppend>()
+    }
+    private var pendingOfflineBrowseSelection: OfflineBrowseSelection? = null
+    private var rejectedBrowseController: M3MediaSession.ControllerInfo? = null
+    private data class ControllerQueueSegment(val items: List<MediaItem>, val references: List<SongItem>? = null)
+    private data class ControllerQueueLookup(val batch: BrowseBatch, val online: Boolean)
+    private enum class ControllerCacheWait { NONE, ANY_READY, READY_PREFIX }
+    private data class ControllerAppendEdit(
+        val requested: List<MediaItem>, val ready: List<IndexedValue<MediaItem>>,
+        val remaining: List<IndexedValue<MediaItem>>, val deadline: Long, val resolvedOffline: Boolean,
+    )
+    private data class SelectionAppend(val index: Int?, val edit: ControllerAppendEdit)
+    private class ControllerQueueFill(
+        val earlier: ControllerQueueSegment,
+        var upcoming: ControllerQueueSegment?,
+        var installed: List<MediaItem>,
+        val deadline: Long,
+        var upcomingInsertionIndex: Int,
+        val upcomingLookup: Deferred<ControllerQueueLookup>?,
+        var waitsAfterOutage: Boolean,
+    ) {
+        var job: Job? = null
+        val successorsDone = CompletableDeferred<Unit>()
+    }
+    private var pendingControllerFill: ControllerQueueFill? = null
+    private class ControllerAppendRequest(val selection: Long, val playback: Int) {
+        var lookup: Job? = null
+    }
+    private class PendingControllerAppend(
+        val item: MediaItem, val ready: MediaItem?, val timeline: List<MediaItem>, val index: Int,
+        val request: ControllerAppendRequest,
+    ) {
+        var previous = timeline.getOrNull(index - 1)
+    }
+    private val pendingControllerAppends = mutableListOf<PendingControllerAppend>()
+    private enum class PlaylistOwner { APP, CONTROLLER_SELECTION, CONTROLLER_QUEUE }
+    private var playlistOwner = PlaylistOwner.APP
+    internal val controllerOwnsQueue: Boolean get() = playlistOwner == PlaylistOwner.CONTROLLER_QUEUE
+    internal val ownsControllerPlayback: Boolean get() = playlistOwner != PlaylistOwner.APP
+    internal val isPlayingControllerSelection: Boolean get() = ownsControllerPlayback && player.isPlaying
+    internal val waitingForControllerSelection: Boolean get() = activeOfflineBrowseSelection() != null
     private var pendingCompletion: PendingCompletion? = null
     private var currentArtworkUrl: String? = null
     /** v2.1.0 · C：当前媒体项的音源身份（车机/通知路径按它路由取链）。 */
@@ -259,6 +355,8 @@ class PlaybackService : MediaLibraryService() {
         var onPlaybackNext: (() -> Unit)? = null
         var onPlaybackInterrupted: (() -> Unit)? = null
         var onPlaybackResumeRequested: (() -> Boolean)? = null
+        internal var onBrowsePlaybackIntentClaimed: (() -> Unit)? = null
+        internal var onPlaybackRecoveryResolved: ((PlaybackRecoveryResult) -> Unit)? = null
         var onIsPlayingChanged: ((Boolean) -> Unit)? = null
         // Fired on the main thread when ExoPlayer reports a playback error (decode/source
         // failure). Carries the song id ExoPlayer was on; the ViewModel downgrades quality
@@ -284,14 +382,6 @@ class PlaybackService : MediaLibraryService() {
          * 在同一帧补发）。播放上报的 startplay 只认这个回调 —— 预载 / 取链阶段都还没起播。
          */
         var onTrackStarted: ((Long) -> Unit)? = null
-        /**
-         * 车机 / Android Auto 路径解析出**试听片段**时回调 `(songId, seconds)`。
-         *
-         * 媒体库路径不经过 `PlayerViewModel.playSong` 的权益判定，但 `SongUrlResult`
-         * 里同样带 `playbackItem.freeTrialInfo`。把这一事实交给 ViewModel，才能让
-         * startplay / 80% / 自然结束的「试听不算完整播放」门控在车机路径同样成立。
-         */
-        var onTrialResolved: ((Long, Int) -> Unit)? = null
         /**
          * v2.1.5：把**真正起播那一项的身份**交给 ViewModel。现在所有过渡都上报，
          * 不再只限 AUTO —— 系统媒体控件 / 车机切歌同样要让 UI 的 currentSongId 跟上音频。
@@ -699,10 +789,16 @@ class PlaybackService : MediaLibraryService() {
         // | 声明「本应用是媒体应用」 | 清单里的 `androidx.media3.session.MediaButtonReceiver` |
         mediaSession = MediaLibrarySession.Builder(this,
             QueueSessionPlayer(player, { onPlaybackNext?.invoke() }, { onPlaybackPrevious?.invoke() },
-                { onPlaybackInterrupted?.invoke() }, { resumePlayback(); true }),
+                ::interruptPlayback, ::resumeFromController, usesControllerQueue = { controllerOwnsQueue },
+                prepareDeferredSelection = ::prepareOfflineBrowseSelection,
+                cancelDeferredSelection = ::cancelOfflineBrowseSelection),
             libraryCallback()).build()
 
         player.addListener(object : Player.Listener {
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) reconcileControllerQueueFill()
+            }
+
             /**
              * 4.0.0：音频 session 变化（首次出声、切歌换音轨、切换输出设备）时挂均衡器。
              * 关着的时候这里什么都不做 —— [EqualizerController.attach] 只在 enabled 时创建 effect。
@@ -758,6 +854,11 @@ class PlaybackService : MediaLibraryService() {
                 if (playWhenReady) {
                     cancelArtworkIdleRelease()
                 } else {
+                    if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                    ) {
+                        resetPlaybackRecovery()
+                    }
                     savePlaybackCheckpoint(player.currentPosition, player.duration, explicit = true)
                     scheduleArtworkIdleRelease()
                 }
@@ -795,6 +896,7 @@ class PlaybackService : MediaLibraryService() {
                 // 不在这里解除的话，一次 403、一次换号前的会员判定、甚至一次误判，都会把
                 // 这个档位从离线回放里摘掉，直到进程结束或清单被清空。
                 if (isPlaying) {
+                    resetPlaybackRecovery()
                     player.currentMediaItem?.localConfiguration?.uri?.toString()
                         ?.let { OfflineUrlStore.setPlaybackUsable(it, true) }
                 }
@@ -833,7 +935,7 @@ class PlaybackService : MediaLibraryService() {
                 // UI 还显示"在播",实际既没声音也不跳歌。现在上报给 ViewModel
                 // 降档重试,最低档仍失败则由 ViewModel 跳歌。
                 val failure = failureOf(error)
-                val failedUrl = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                val failedUri = player.currentMediaItem?.localConfiguration?.uri
                 Log.e(
                     "PlaybackService",
                     "Playback error for songId=$mediaSongId code=${error.errorCodeName}" +
@@ -849,11 +951,7 @@ class PlaybackService : MediaLibraryService() {
                 //   * reset 让 sink 有机会回到可配置状态；
                 //   * abandon 让**音频焦点立刻释放**，用户正在看的视频不会一直被我们攥着。
                 // 旧实现什么都不做，于是重试必然失败、而且每次重试都重新抢一次焦点。
-                runCatching {
-                    player.stop()
-                    player.clearMediaItems()
-                }.onFailure { Log.w("PlaybackService", "stop after error failed", it) }
-                onPlaybackError?.invoke(mediaSongId ?: -1L, failure, failedUrl)
+                handleFailedMedia(failure, failedUri) { sourceRecovery(failure, failedUri) }
             }
             override fun onMediaItemTransition(
                 mediaItem: androidx.media3.common.MediaItem?,
@@ -877,15 +975,18 @@ class PlaybackService : MediaLibraryService() {
                 val itemIdentity = trackForMediaId(mediaItem.mediaId)
                 val itemSource = itemIdentity?.source
                 val itemSongId = itemIdentity?.id
+                if (itemSongId != mediaSongId || itemSource?.key != mediaSourceKey) resetPlaybackRecovery()
+                failedPlayback = null
                 checkpoint.reset(player.currentPosition.coerceAtLeast(0L))
                 if (auto && itemSongId != null && itemSongId > 0L) {
                     mediaSongId?.let { PlaybackStateManager.clearSongPosition(this@PlaybackService, it) }
                 }
-                val itemUrl = mediaItem?.localConfiguration?.uri?.toString()
-                val itemMetadata = mediaItem?.mediaMetadata
-                val itemTitle = itemMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
-                val itemArtist = itemMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
-                val itemArtwork = itemMetadata?.artworkUri?.toString()?.takeIf { it.isNotBlank() }
+                val itemUrl = mediaItem.localConfiguration?.uri?.toString()
+                val browseDetails = mediaItem.browseDetails
+                val itemMetadata = browseDetails?.catalogMetadata ?: mediaItem.mediaMetadata
+                val itemTitle = itemMetadata.title?.toString()?.takeIf { it.isNotBlank() }
+                val itemArtist = itemMetadata.artist?.toString()?.takeIf { it.isNotBlank() }
+                val itemArtwork = itemMetadata.artworkUri?.toString()?.takeIf { it.isNotBlank() }
                 // v1.5.2 串台守卫：只有「ExoPlayer 真正起播的那一项」就是待播槽位里那一首，
                 // 才允许把槽位元数据写进通知栏 / 歌词 / ViewModel。重复入队的年代，这里会把
                 // 「下下首」的标题写到正在播的「上一首」上 —— 就是用户听到的串台。
@@ -900,7 +1001,7 @@ class PlaybackService : MediaLibraryService() {
                 // [playUrl]，旧实现只在 AUTO + 槽位匹配分支写清单；非 AUTO（系统/车机切歌）
                 // 同样需要，因为这份清单的语义是「最后一次**成功播放**的 URL」。
                 runCatching {
-                    itemUrl?.let { OfflineUrlStore.rememberFromUrl(this@PlaybackService, it) }
+                    itemUrl?.let { OfflineUrlStore.rememberFromUrl(this@PlaybackService, it, browseDetails?.content) }
                 }
 
                 if (!matchesSlot) {
@@ -922,13 +1023,18 @@ class PlaybackService : MediaLibraryService() {
                         )
                     }
                     val finishedItems = player.currentMediaItemIndex
-                    if (finishedItems > 0) player.removeMediaItems(0, finishedItems)
+                    if (!controllerOwnsQueue && finishedItems > 0) player.removeMediaItems(0, finishedItems)
                     // 同一首「已经配置过」的曲目（手动 playUrl 的 normal path）不能把
                     // QQ 的 songmid / media_mid 抹成 null —— 那是取链/取词的路由载荷。
                     val sameAsConfigured = itemSongId != null && itemSongId > 0L &&
                         itemSongId == mediaSongId && itemSource?.key == mediaSourceKey
-                    val payloadSourceId = if (sameAsConfigured) mediaSourceId else null
-                    val payloadMediaId = if (sameAsConfigured) mediaMediaId else null
+                    val resolvedTrack = browseDetails?.track
+                        ?.takeIf { it == itemIdentity && (it.sourceId != null || it.mediaId != null) }
+                    val payloadSourceId = if (resolvedTrack != null) resolvedTrack.sourceId
+                        else mediaSourceId.takeIf { sameAsConfigured }
+                    val payloadMediaId = if (resolvedTrack != null) resolvedTrack.mediaId
+                        else mediaMediaId.takeIf { sameAsConfigured }
+                    val payloadChanged = payloadSourceId != mediaSourceId || payloadMediaId != mediaMediaId
                     if (itemSource != null && itemSongId != null && itemSongId > 0L) {
                         mediaSourceKey = itemSource.key
                         mediaSourceId = payloadSourceId
@@ -946,7 +1052,9 @@ class PlaybackService : MediaLibraryService() {
                             loadArtwork(itemArtwork)
                         }
                     }
-                    if (!sameAsConfigured && itemSource != null && itemSongId != null && itemSongId > 0L) {
+                    if ((controllerOwnsQueue || !sameAsConfigured || payloadChanged) &&
+                        itemSource != null && itemSongId != null && itemSongId > 0L
+                    ) {
                         canRestoreCurrentItem = TogetherSession.memberPlayback.value.generation == null
                         persistPlaybackState(player.playWhenReady)
                     }
@@ -977,6 +1085,7 @@ class PlaybackService : MediaLibraryService() {
                 val artwork = slotArtwork?.takeIf { it.isNotBlank() } ?: itemArtwork
                 val preparedArtwork = artwork?.let(::takePreparedArtwork)
                 clearPendingNext()
+                playlistOwner = PlaylistOwner.APP
                 mediaSourceKey = nextSource.key
                 mediaSourceId = nextSourceId
                 mediaMediaId = nextMediaId
@@ -1018,14 +1127,10 @@ class PlaybackService : MediaLibraryService() {
                 eventTime: AnalyticsListener.EventTime,
                 audioSinkError: Exception
             ) {
-                val failedUrl = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                val failedUri = player.currentMediaItem?.localConfiguration?.uri
                 Log.e("PlaybackService", "AudioSink error: ${audioSinkError.message}", audioSinkError)
                 // v2.2.1 · P0：输出链故障同样先 stop（reset sink + 释放音频焦点）再上报。
-                runCatching {
-                    player.stop()
-                    player.clearMediaItems()
-                }
-                onPlaybackError?.invoke(mediaSongId ?: -1L, failureOf(audioSinkError), failedUrl)
+                handleFailedMedia(failureOf(audioSinkError), failedUri)
             }
         })
         createNotificationChannel()
@@ -1034,25 +1139,22 @@ class PlaybackService : MediaLibraryService() {
         startProgressUpdates()
         // v4.1.8：卡顿观察循环随 Service 常驻（**不**随 buffering 状态/UI 生命周期开关）。
         startStallWatch()
-        // v4.1.14：**网络恢复 ⇒ 立刻可以再试一次复活**。
-        //
-        // 现场（2026-11-27 23:43–23:45）：取链连续超时导致 `pause_failed`，复活按
-        // 15s→30s→60s→120s→180s 退避重试；等网络恢复时，下一次尝试可能还要再等两三分钟 ——
-        // 用户看到的就是「网早好了，歌一直不放」。这里在网络真正可用时把退避清零，
-        // 2 秒内的下一次 tick 就会重试（是否重试仍由 shouldResurrect 的其余条件把关）。
+        // 网络恢复后下一次采样可绕过退避，仍受本轮恢复窗口约束。
         scope.launch {
-            com.takahashirinta.ncrust.network.DefaultNetworkObserver(this@PlaybackService)
-                .changes()
-                .collect { route ->
-                    if (!route.online) return@collect
-                    if (resurrectAttempt == 0 && lastResurrectAtMs == 0L) return@collect
-                    Log.i(
-                        "PlaybackService",
-                        "network available -> reset resurrect backoff (was attempt=$resurrectAttempt)",
-                    )
-                    resurrectAttempt = 0
-                    lastResurrectAtMs = 0L
+            val routes = DefaultNetworkObserver(this@PlaybackService)
+            PlaybackTransportRefresh.rememberInitialRoute(routes.snapshot())
+            routes.changes().collect { route ->
+                PlaybackTransportRefresh.refresh(routes)
+                if (route.online) {
+                    val previous = playbackRecovery.resetBackoff()
+                    if (previous > 0) {
+                        Log.i(
+                            "PlaybackService",
+                            "network available -> reset resurrect backoff (was attempt=$previous)",
+                        )
+                    }
                 }
+            }
         }
     }
 
@@ -1095,30 +1197,36 @@ class PlaybackService : MediaLibraryService() {
                 return playbackStartMode()
             }
             "pause_failed" -> {
-                if (!playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1))) return playbackStartMode()
+                if (!playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1)) || isPlayingControllerSelection) {
+                    return playbackStartMode()
+                }
+                if (activePhoneServiceRestart() != null) {
+                    if (intent.getBooleanExtra("waitingForNetwork", false)) {
+                        player.pause()
+                        return START_STICKY
+                    }
+                    cancelPlaybackTransition()
+                }
+                // A late quality failure may start the service before Android delivers its restart callback.
+                if (hasSavedControllerRestart()) return playbackStartMode()
                 pendingSelection = null
-                PlaybackStateManager.saveServiceResumeIntent(this, false)
+                if (recoveryTrack() != null) playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
                 player.pause()
-                // v4.2.0：这一次是**失败**按下的静音，不是用户按的。留个记号，
-                // 让复活判据（[PlaybackRecovery]）不至于把「系统掐的」当成「用户不想听」。
-                failurePaused = true
-                if (resurrectWindowStartMs == 0L) resurrectWindowStartMs = SystemClock.elapsedRealtime()
+                if (remainingSourceRecoveryMs() > 0L) {
+                    persistServiceResumeIntent()
+                    return START_STICKY
+                }
+                PlaybackStateManager.saveServiceResumeIntent(this, false)
                 return START_NOT_STICKY
             }
             "pause" -> {
-                restartJob?.cancel()
-                restartJob = null
-                PlaybackStateManager.saveServiceResumeIntent(this, false)
-                onPlaybackInterrupted?.invoke()
+                interruptPlayback(rememberForResume = true)
                 player.pause()
-                // 用户自己按的暂停 ⇒ 复活窗口直接关掉（绝不擅自把用户停下的事重新响起来）。
-                clearFailurePause()
             }
-            "resume" -> { resumePlayback() }
+            "resume" -> { resumePlayback(startId) }
             "stop" -> {
-                clearFailurePause()
-                restartJob?.cancel()
-                onPlaybackInterrupted?.invoke()
+                interruptPlayback()
+                cancelControllerFill()
                 PlaybackStateManager.clearState(this)
                 isServiceStarted = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1158,57 +1266,663 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun playbackStartMode(): Int =
-        if (hasActivePlaybackIntent() || hasPendingPlayback() || restartJob?.isActive == true) {
+        if (hasActivePlaybackIntent() || hasPendingPlayback() || playbackTransitionJob?.isActive == true ||
+            remainingSourceRecoveryMs() > 0L
+        ) {
             START_STICKY
         } else {
             START_NOT_STICKY
         }
 
     private fun resumeSystemRestart(startId: Int): Int {
-        if (hasActivePlaybackIntent() || hasPendingPlayback() || restartJob?.isActive == true) return START_STICKY
+        if (playbackStartMode() == START_STICKY) return START_STICKY
         val saved = PlaybackStateManager.serviceResumeState(this)
-        if (saved == null) {
-            stopSelfResult(startId)
-            return START_NOT_STICKY
-        }
+        if (saved != null && beginSavedServiceRestart(saved, startId)) return START_STICKY
+        stopSelfResult(startId)
+        return START_NOT_STICKY
+    }
 
-        // Consume the restart once. Successful preparation arms it again for the new item.
-        PlaybackStateManager.saveServiceResumeIntent(this, false)
+    private fun hasSavedControllerRestart(): Boolean {
+        if (playlistOwner != PlaylistOwner.APP || hasPlayableItem() || pendingSelection != null) return false
+        val saved = PlaybackStateManager.serviceResumeState(this) ?: return false
+        val track = TrackKey.of(PlaybackStateManager.getSourceKey(this), saved.songId)
+        return PlaybackStateManager.controllerQueueForResume(this, track) != null
+    }
+
+    private fun beginSavedServiceRestart(saved: PlaybackStateManager.SavedState, startId: Int): Boolean {
+        val revision = playRequestGeneration.current
+        if (!ownsServiceRestart(revision)) return false
+        // A routine restart gets one lookup. A network recovery can keep its original deadline.
+        if (saved.resumeNetworkDeadlineMs == null) PlaybackStateManager.saveServiceResumeIntent(this, false)
         mediaTitle = saved.songName
         mediaArtist = saved.songArtist
         updateNotify()
         if (!isServiceStarted) {
-            stopSelfResult(startId)
-            return START_NOT_STICKY
+            PlaybackStateManager.saveServiceResumeIntent(this, false)
+            return false
         }
+        PlaybackStateManager.saveManualServiceResumeIntent(this, false)
         RetrofitClient.init(this)
         NeteaseTokenRefresher.init(this)
         QqMusicSourceProvider.registerForPlayback(this)
-        val revision = playRequestGeneration.current
-        restartJob = scope.launch {
-            val resumed = (application as NcrustApplication).playback.resumeAfterServiceRestart(saved.songId, revision)
-            if (!resumed && !hasActivePlaybackIntent() && !hasPendingPlayback()) stopSelfResult(startId)
+        val savedTrack = TrackKey.of(PlaybackStateManager.getSourceKey(this), saved.songId)
+        launchServiceRestart(ServiceRestart(saved, savedTrack, revision, startId))
+        return true
+    }
+
+    private fun launchServiceRestart(restart: ServiceRestart) {
+        val (saved, _, revision, startId) = restart
+        val deadline = saved.resumeNetworkDeadlineMs
+        if (deadline != null) PlaybackStateManager.saveServiceNetworkRecoveryIntent(this, deadline)
+        pendingServiceRestart = restart
+        playbackTransitionJob = scope.launch {
+            try {
+                val resumed = if (deadline == null) restoreSavedServicePlayback(restart) else {
+                    withTimeoutOrNull(deadline - System.currentTimeMillis()) { restoreSavedServicePlayback(restart) } == true
+                }
+                if (!resumed && playRequestGeneration.isCurrent(revision) &&
+                    !hasActivePlaybackIntent() && !hasPendingPlayback()
+                ) {
+                    PlaybackStateManager.saveServiceResumeIntent(this@PlaybackService, false)
+                    stopSelfResult(startId)
+                }
+            } finally {
+                if (pendingServiceRestart === restart) pendingServiceRestart = null
+            }
         }
-        return START_STICKY
+    }
+
+    private suspend fun restoreSavedServicePlayback(restart: ServiceRestart): Boolean {
+        val (saved, savedTrack, revision) = restart
+        val controller = withContext(Dispatchers.IO) {
+            PlaybackStateManager.controllerQueueForResume(this@PlaybackService, savedTrack)
+        }
+        if (!ownsServiceRestart(revision) || !awaitSavedRecoverySource(saved, revision)) return false
+        return if (controller != null) resumeControllerPlaylist(controller, revision, saved.resumePositionMs)
+        else awaitAppRestartSource(saved, revision) &&
+            (application as NcrustApplication).playback.resumeAfterServiceRestart(savedTrack, revision, saved)
+    }
+
+    private suspend fun resumeControllerPlaylist(
+        queue: PlaybackStateManager.ControllerResumeQueue, revision: Int, savedPosition: Long?,
+    ): Boolean {
+        fun ownsRestart() = ownsServiceRestart(revision)
+        val routes = DefaultNetworkObserver(this)
+        val startIndex = queue.index + if (queue.advanceAfterCurrent) 1 else 0
+        if (startIndex !in queue.tracks.indices) return false
+        val forward = queue.tracks.subList(startIndex, queue.tracks.size)
+        val earlier = savedControllerSegment(queue.tracks.subList(0, startIndex))
+        val upcoming = savedControllerSegment(forward.subList(1, forward.size))
+        val selected = forward.first()
+
+        suspend fun attempt(deadline: Long): Boolean {
+            if (queue.advanceAfterCurrent) return resumeEndedControllerQueue(selected, earlier, upcoming, deadline, revision)
+            val startPosition = savedPosition ?: PlaybackStateManager.getSongPosition(this, selected.id)
+            val seek = if (startPosition > 0L) CachedSeek(queue.content?.variant.orEmpty()) else null
+            val selection = resolveStandalonePlayback(revision) {
+                resolveControllerRestartSelection(selected, upcoming, deadline, seek, ::ownsRestart)
+            }
+            if (!ownsRestart() || selection == null || selection.items.isEmpty()) return false
+            val position = if (selection.startsAtBeginning) 0L else {
+                val updated = selection.items[0].localConfiguration?.offlineContent(this)
+                positionForReplacementFile(selected.id, queue.content, updated) { startPosition }
+            }
+            val remaining = upcoming.takeUnless { selection.startsAtBeginning }
+            startControllerRestart(selection.items, position, buildControllerFill(earlier, remaining, selection.items, deadline))
+            return true
+        }
+
+        var onlineDeadline: Long? = null
+        while (ownsRestart()) {
+            val cache = restartCacheCheck()
+            val route = routes.snapshot()
+            val now = SystemClock.elapsedRealtime()
+            if (!route.online) onlineDeadline = null
+            val deadline = onlineDeadline ?: now + BROWSE_LOOKUP_BUDGET_MS
+            if (deadline <= now) return false
+            if (route.online) onlineDeadline = deadline
+            val resumed = if (route.online) {
+                resolveBeforeRouteChange(routes, route) { attempt(deadline) }
+            } else attempt(deadline)
+            if (resumed == true) return true
+            if (!ownsRestart()) return false
+            // Recheck the cache with the current route before waiting for another change.
+            if (resumed == null || route.online && !route.isSameDefaultRoute(routes.snapshot())) continue
+            if (route.online) return false
+            awaitRestartSourceChange(routes, revision, cache)
+        }
+        return false
+    }
+
+    private suspend fun resumeEndedControllerQueue(
+        successor: SongItem, earlier: ControllerQueueSegment, upcoming: ControllerQueueSegment, deadline: Long,
+        revision: Int,
+    ): Boolean {
+        fun ownsRestart() = ownsServiceRestart(revision)
+        var fill: ControllerQueueFill? = null
+        fun ownsLookup() = fill?.let(::ownsControllerFill) ?: ownsRestart()
+        val remaining = scope.lookupControllerTail(upcoming, ::ownsLookup, deadline)
+        try {
+            val first = resolveStandalonePlayback(revision) {
+                lookupControllerQueue(savedControllerSegment(listOf(successor)), ::ownsRestart, deadline, parallel = true)
+                    .items.map { it.value }
+            } ?: return false
+            if (!ownsRestart()) return false
+            if (first.isNotEmpty()) {
+                fill = buildControllerFill(earlier, upcoming, first, deadline, upcomingLookup = remaining)
+                startControllerRestart(first, 0L, fill)
+                return true
+            }
+            val later = resolveStandalonePlayback(revision) {
+                lookupUpcomingControllerItems(upcoming, ::ownsRestart, deadline, remaining)
+            } ?: return false
+            if (!ownsRestart() || later.isEmpty()) return false
+            startControllerRestart(later, 0L, buildControllerFill(earlier, null, later, deadline))
+            return true
+        } finally {
+            if (fill == null) remaining?.cancel()
+        }
+    }
+
+    private fun startControllerRestart(items: List<MediaItem>, position: Long, fill: ControllerQueueFill?) {
+        acceptBrowseSelection(PlaylistOwner.CONTROLLER_QUEUE)
+        pendingControllerFill = fill
+        player.setMediaItems(items, 0, position)
+        player.playWhenReady = true
+        player.prepare()
+    }
+
+    private fun ownsServiceRestart(revision: Int): Boolean =
+        playRequestGeneration.isCurrent(revision) && TogetherSession.memberPlayback.value.generation == null
+
+    private suspend fun <T> resolveStandalonePlayback(revision: Int, lookup: suspend () -> T): T? =
+        resolveUntilInvalidated({
+            combine(TogetherSession.memberPlayback, playRequestGeneration.changes) { member, playback ->
+                member.generation != null || playback != revision
+            }.first { it }
+        }, lookup)
+
+    private suspend fun <T : Any> resolveBeforeRouteChange(
+        routes: DefaultNetworkObserver, route: PlaybackNetworkRoute, lookup: suspend () -> T,
+    ): T? = resolveUntilInvalidated({
+        routes.changes().first { next ->
+            if (next.online) !route.isSameDefaultRoute(next)
+            else route.online && next.id == null
+        }
+    }) {
+        PlaybackTransportRefresh.refresh(routes)
+        lookup()
+    }
+
+    private suspend fun <T : Any> lookupOnDefaultRoute(
+        deadline: Long, ownsRequest: () -> Boolean,
+        waitsForSource: ((T) -> Boolean)? = null, keepWaitingResult: Boolean = false,
+        lookup: suspend (PlaybackNetworkRoute) -> T,
+    ): T? {
+        val routes = DefaultNetworkObserver(this)
+        var lastOfflineResult: T? = null
+        while (ownsRequest() && SystemClock.elapsedRealtime() < deadline) {
+            val route = routes.snapshot()
+            val cache = if (waitsForSource != null && !route.online) restartCacheCheck() else null
+            val resolved = resolveBeforeRouteChange(routes, route) { lookup(route) }
+            if (resolved == null || !route.isSameDefaultRoute(routes.snapshot())) continue
+            if (cache == null || waitsForSource?.invoke(resolved) != true) return resolved
+            if (keepWaitingResult) lastOfflineResult = resolved
+            val available = withTimeoutOrNull(deadline - SystemClock.elapsedRealtime()) {
+                combine(routes.changes(), OfflineAudioCache.playbackChanges, trialPlaybackAllowed) { next, revision, allowTrial ->
+                    next.online || revision != cache.cacheRevision || allowTrial != cache.allowTrial
+                }.first { it }
+            }
+            if (available != true) break
+        }
+        return lastOfflineResult?.takeIf { ownsRequest() }
+    }
+
+    private suspend fun awaitAppRestartSource(saved: PlaybackStateManager.SavedState, revision: Int): Boolean {
+        val routes = DefaultNetworkObserver(this)
+        while (ownsServiceRestart(revision) && !routes.snapshot().online) {
+            val cache = restartCacheCheck()
+            val level = currentQualityLevel()
+            val playableOffline = withContext(Dispatchers.IO) {
+                val position = saved.resumePositionMs ?: PlaybackStateManager.getSongPosition(applicationContext, saved.songId)
+                OfflineUrlStore.recallPlaybackResult(
+                    applicationContext, saved.songId, level,
+                    preferNonPreview = !cache.allowTrial,
+                    seek = if (position > 0L) CachedSeek(saved.resumeFileVariant) else null,
+                ) != null
+            }
+            if (!ownsServiceRestart(revision)) return false
+            if (playableOffline && cache.allowTrial == trialPlaybackAllowed.value) break
+            if (!routes.snapshot().online) awaitRestartSourceChange(routes, revision, cache)
+        }
+        return ownsServiceRestart(revision)
+    }
+
+    private data class RestartSourceUpdate(val endWait: Boolean, val cache: RecoveryCacheCheck)
+
+    private fun restartCacheCheck() = RecoveryCacheCheck(OfflineAudioCache.playbackChanges.value, trialPlaybackAllowed.value)
+
+    private fun restartSourceUpdates(routes: DefaultNetworkObserver, revision: Int) = combine(
+        routes.changes(), OfflineAudioCache.playbackChanges, trialPlaybackAllowed,
+        TogetherSession.memberPlayback, playRequestGeneration.changes,
+    ) { route, cacheRevision, allowTrial, member, playback ->
+        RestartSourceUpdate(
+            route.online || member.generation != null || playback != revision,
+            RecoveryCacheCheck(cacheRevision, allowTrial),
+        )
+    }
+
+    private suspend fun awaitRestartSourceChange(
+        routes: DefaultNetworkObserver, revision: Int, previousCache: RecoveryCacheCheck,
+    ) {
+        PlaybackStateManager.saveServiceResumeIntent(this, true)
+        val update = restartSourceUpdates(routes, revision).first { it.endWait || it.cache != previousCache }
+        if (update.endWait && playRequestGeneration.isCurrent(revision) &&
+            pendingServiceRestart?.saved?.resumeNetworkDeadlineMs == null
+        ) {
+            PlaybackStateManager.saveServiceResumeIntent(this, false)
+        }
+    }
+
+    private suspend fun awaitSavedRecoverySource(saved: PlaybackStateManager.SavedState, revision: Int): Boolean {
+        if (saved.resumeNetworkDeadlineMs == null) return true
+        val routes = DefaultNetworkObserver(this)
+        if (ownsServiceRestart(revision) && !routes.snapshot().online) {
+            restartSourceUpdates(routes, revision).first { update ->
+                update.endWait || completeRecoveryCache(
+                    saved.songId, currentQualityLevel(), saved.resumeFileVariant,
+                    update.cache.allowTrial,
+                ) != null && trialPlaybackAllowed.value == update.cache.allowTrial
+            }
+        }
+        return ownsServiceRestart(revision)
+    }
+
+    private suspend fun completeRecoveryCache(
+        songId: Long, level: String, variant: String?, allowTrial: Boolean,
+    ): SongUrlResult? = withContext(Dispatchers.IO) {
+        OfflineUrlStore.recallPlaybackResult(
+            applicationContext, songId, level, preferNonPreview = !allowTrial,
+            seek = CachedSeek(variant, completeOnly = true),
+        )
+    }
+
+    private data class ControllerRestartSelection(val items: List<MediaItem>, val startsAtBeginning: Boolean)
+
+    private suspend fun resolveControllerRestartSelection(
+        current: SongItem,
+        upcoming: ControllerQueueSegment,
+        deadline: Long,
+        seek: CachedSeek?,
+        ownsRestart: () -> Boolean,
+    ): ControllerRestartSelection? = resolveWithCurrentAccounts(setOf(current.musicSource), deadline, ownsRestart) { budget ->
+        val first = controllerMediaResolver.resolve(
+            listOf(songItem(current)), ownsRestart, references = listOf(current),
+            lookupBudgetMs = budget, seek = seek,
+        )
+        val skipped = 0 in first.blockedPreviews
+        val items = if (skipped) lookupControllerQueue(upcoming, ownsRestart, deadline, parallel = true).items else first.items
+        ControllerRestartSelection(items.map { it.value }, skipped)
+    }
+
+    private fun savedControllerSegment(tracks: List<SongItem>) = ControllerQueueSegment(tracks.map(::songItem), tracks)
+
+    private suspend fun lookupControllerQueue(
+        segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long, preferredIndex: Int = C.INDEX_UNSET,
+        parallel: Boolean = false,
+        parallelism: Int = BoundedParallel.DEFAULT_MAX_CONCURRENCY,
+        seek: CachedSeek? = null,
+    ): BrowseBatch {
+        val budget = deadline - SystemClock.elapsedRealtime()
+        if (segment.items.isEmpty() || budget <= 0L) return BrowseBatch(emptyList(), emptySet())
+        if (parallel) {
+            return controllerMediaResolver.resolveSupplement(segment.items, ownsRequest, segment.references,
+                preferredIndex, deadline, parallelism, seek)
+        }
+        return controllerMediaResolver.resolve(segment.items, ownsRequest, references = segment.references,
+            preferredIndex = preferredIndex, lookupBudgetMs = budget, seek = seek)
+    }
+
+    private suspend fun lookupUpcomingControllerItems(
+        segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long, pending: Deferred<ControllerQueueLookup>?,
+    ): List<MediaItem> {
+        val opened = pending?.await()?.reusableControllerLookup(deadline)
+        return (opened ?: lookupDeferredControllerItems(segment, ownsRequest, deadline, wait = ControllerCacheWait.ANY_READY))
+            .batch.items.map { it.value }
+    }
+
+    private fun ControllerQueueLookup.reusableControllerLookup(deadline: Long): ControllerQueueLookup? {
+        val previews = TrialPlaybackSetting.read(settings)
+        val ready = batch.items.filter { it.value.localConfiguration?.canReuseBrowseLink(this@PlaybackService, previews) == true }
+        return when {
+            ready.size == batch.items.size && (!previews || batch.blockedPreviews.isEmpty()) -> this
+            deadline <= SystemClock.elapsedRealtime() -> copy(batch = batch.copy(items = ready))
+            else -> null
+        }
+    }
+
+    private suspend fun lookupDeferredControllerItems(
+        segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long,
+        preferredIndex: Int = C.INDEX_UNSET, parallelism: Int = BoundedParallel.DEFAULT_MAX_CONCURRENCY,
+        wait: ControllerCacheWait = ControllerCacheWait.NONE,
+        onOfflineWait: (() -> Unit)? = null,
+    ): ControllerQueueLookup {
+        val empty = ControllerQueueLookup(BrowseBatch(emptyList(), emptySet()), online = true)
+        if (segment.items.isEmpty()) return empty
+        val waitsForSource: ((ControllerQueueLookup) -> Boolean)? = if (wait != ControllerCacheWait.NONE &&
+            segment.items.any(::isUnconfiguredControllerTrack)
+        ) {
+            { result ->
+                val waiting = if (wait == ControllerCacheWait.ANY_READY) {
+                    result.batch.items.isEmpty() && result.batch.blockedPreviews.isEmpty()
+                } else {
+                    val missing = unresolvedControllerItems(segment.items, result.batch).firstOrNull()?.index
+                    missing != null && result.batch.items.none { it.index < missing }
+                }
+                if (waiting) onOfflineWait?.invoke()
+                waiting
+            }
+        } else null
+        return lookupOnDefaultRoute(deadline, ownsRequest, waitsForSource, keepWaitingResult = wait == ControllerCacheWait.READY_PREFIX) { route ->
+            ControllerQueueLookup(lookupControllerQueue(segment, ownsRequest, deadline, preferredIndex, parallel = true,
+                parallelism = parallelism), route.online)
+        } ?: empty
+    }
+
+    private fun CoroutineScope.lookupControllerTail(
+        segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long,
+        onOfflineWait: (() -> Unit)? = null,
+    ): Deferred<ControllerQueueLookup>? = segment.takeIf { it.items.isNotEmpty() }?.let {
+        async {
+            lookupDeferredControllerItems(it, ownsRequest, deadline,
+                parallelism = BoundedParallel.DEFAULT_MAX_CONCURRENCY - 1, wait = ControllerCacheWait.ANY_READY,
+                onOfflineWait = onOfflineWait)
+        }
+    }
+
+    private fun ControllerQueueFill.matches(items: List<MediaItem>): Boolean =
+        items.size == installed.size && hasInstalledPrefix(items)
+
+    private fun ControllerQueueFill.hasInstalledPrefix(items: List<MediaItem>, count: Int = installed.size): Boolean =
+        items.size >= count && (0 until count).all { sameControllerLink(installed[it], items[it]) }
+
+    private fun sameControllerLink(expected: MediaItem, actual: MediaItem): Boolean {
+        val details = expected.browseDetails
+        return if (details != null) actual.browseDetails === details else actual.mediaId == expected.mediaId &&
+            actual.localConfiguration?.uri == expected.localConfiguration?.uri
+    }
+
+    private fun ControllerQueueFill.adoptDeletions(items: List<MediaItem>): Boolean {
+        if (items.isEmpty() || items.size >= installed.size) return false
+        var originalIndex = 0
+        var insertion = 0
+        for (item in items) {
+            while (originalIndex < installed.size && !sameControllerLink(installed[originalIndex], item)) originalIndex++
+            if (originalIndex == installed.size) return false
+            if (originalIndex < upcomingInsertionIndex) insertion++
+            originalIndex++
+        }
+        installed = items
+        upcomingInsertionIndex = insertion
+        return true
+    }
+
+    private fun ControllerQueueFill.adoptAdditionsAndMoves(items: List<MediaItem>): Boolean {
+        if (items.size < installed.size) return false
+        val slots = controllerAppendSlots(items)
+        if (slots.size != items.size) return false
+        val retained = HashSet<Int>(installed.size)
+        var insertion = 0
+        // Keep the gap after the surviving items that originally preceded it.
+        for ((index, item) in installed.withIndex()) {
+            val slot = slots[controllerAppendAnchor(item)] ?: return false
+            if (!retained.add(slot)) return false
+            if (index < upcomingInsertionIndex) insertion = maxOf(insertion, slot + 1)
+        }
+        installed = items
+        upcomingInsertionIndex = insertion
+        return true
+    }
+
+    private fun buildControllerFill(
+        earlier: ControllerQueueSegment, upcoming: ControllerQueueSegment?, installed: List<MediaItem>, deadline: Long,
+        upcomingInsertionIndex: Int = installed.size,
+        upcomingLookup: Deferred<ControllerQueueLookup>? = null,
+        waitsAfterOutage: Boolean = false,
+    ): ControllerQueueFill? {
+        if (installed.isEmpty() || (upcomingLookup == null && deadline <= SystemClock.elapsedRealtime())) return null
+        val remaining = upcoming?.takeIf { it.items.isNotEmpty() }
+        if (earlier.items.isEmpty() && remaining == null) return null
+        return ControllerQueueFill(earlier, remaining, installed, deadline, upcomingInsertionIndex, upcomingLookup,
+            remaining != null && (waitsAfterOutage || !NetworkAvailability.isOnline(this)))
+    }
+
+    private fun reconcileControllerQueueFill() {
+        val fill = pendingControllerFill ?: return
+        if (!controllerOwnsQueue) return
+        val timeline = List(player.mediaItemCount, player::getMediaItemAt)
+        if (fill.job == null) {
+            if (fill.matches(timeline)) restoreControllerQueue(fill)
+            return
+        }
+        if (fill.hasInstalledPrefix(timeline)) {
+            if (timeline.size > fill.installed.size) fill.installed = timeline
+        } else if (fill.upcoming != null && fill.upcomingInsertionIndex > 0 &&
+            fill.hasInstalledPrefix(timeline, fill.upcomingInsertionIndex)
+        ) {
+            // The visible suffix follows the slot reserved for the original successors.
+            fill.installed = timeline
+        } else if (!fill.adoptDeletions(timeline) && !fill.adoptAdditionsAndMoves(timeline)) {
+            cancelControllerFill()
+        }
+    }
+
+    private fun restoreControllerQueue(fill: ControllerQueueFill) {
+        fill.job = scope.launch {
+            try {
+                val restored = restoreControllerSuccessors(fill)
+                fill.successorsDone.complete(Unit)
+                if (!restored) return@launch
+                val earlier = lookupDeferredControllerItems(fill.earlier, { ownsControllerFill(fill) }, fill.deadline,
+                    fill.earlier.items.lastIndex).batch.items
+                if (!controllerFillStillInstalled(fill)) return@launch
+                pendingControllerFill = null
+                insertControllerItems(0, earlier.map { it.value })
+                persistPlaybackState(hasActivePlaybackIntent())
+            } finally {
+                if (pendingControllerFill === fill) pendingControllerFill = null
+                fill.successorsDone.complete(Unit)
+            }
+        }
+    }
+
+    private fun ownsControllerFill(fill: ControllerQueueFill): Boolean =
+        pendingControllerFill === fill && controllerOwnsQueue
+
+    private fun controllerFillStillInstalled(fill: ControllerQueueFill): Boolean =
+        ownsControllerFill(fill) && fill.matches(List(player.mediaItemCount, player::getMediaItemAt))
+
+    private suspend fun restoreControllerSuccessors(fill: ControllerQueueFill): Boolean {
+        val upcoming = fill.upcoming ?: return true
+        fun ownsFill() = ownsControllerFill(fill)
+        if (fill.upcomingLookup != null || upcoming.items.size < 2) {
+            return restoreControllerTail(fill, upcoming, fill.upcomingLookup)
+        }
+        // A held link later in the list must not delay the immediate successor.
+        return coroutineScope {
+            val head = ControllerQueueSegment(listOf(upcoming.items.first()), upcoming.references?.take(1))
+            val rest = ControllerQueueSegment(upcoming.items.drop(1), upcoming.references?.drop(1))
+            val retainOrder = { fill.waitsAfterOutage = true }
+            val first = async(start = CoroutineStart.UNDISPATCHED) {
+                lookupDeferredControllerItems(head, ::ownsFill, fill.deadline, wait = ControllerCacheWait.ANY_READY,
+                    onOfflineWait = retainOrder)
+                    .batch.items.map { it.value }
+            }
+            val remaining = lookupControllerTail(rest, ::ownsFill, fill.deadline, onOfflineWait = retainOrder)
+            if (!attachControllerSuccessors(fill, first.await(), rest)) {
+                remaining?.cancel()
+                return@coroutineScope false
+            }
+            restoreControllerTail(fill, rest, remaining)
+        }
+    }
+
+    private suspend fun restoreControllerTail(
+        fill: ControllerQueueFill, tail: ControllerQueueSegment, pending: Deferred<ControllerQueueLookup>?,
+    ): Boolean {
+        var remaining = tail
+        var prepared = pending?.await()?.reusableControllerLookup(fill.deadline)
+        fun ownsFill() = ownsControllerFill(fill)
+        while (ownsFill()) {
+            val lookup = prepared ?: lookupDeferredControllerItems(
+                remaining, ::ownsFill, fill.deadline, wait = ControllerCacheWait.READY_PREFIX,
+                onOfflineWait = { fill.waitsAfterOutage = true },
+            )
+            prepared = null
+            val batch = lookup.batch
+            val firstMissing = if (lookup.online || SystemClock.elapsedRealtime() >= fill.deadline) null
+                else unresolvedControllerItems(remaining.items, batch).firstOrNull()?.index
+            if (firstMissing == null) return attachControllerSuccessors(fill, batch.items.map { it.value }, null)
+            if (firstMissing == 0) continue
+            val ready = batch.items.takeWhile { it.index < firstMissing }.map { it.value }
+            remaining = ControllerQueueSegment(remaining.items.drop(firstMissing), remaining.references?.drop(firstMissing))
+            if (!attachControllerSuccessors(fill, ready, remaining)) return false
+        }
+        return false
+    }
+
+    private fun attachControllerSuccessors(
+        fill: ControllerQueueFill, ready: List<MediaItem>, remaining: ControllerQueueSegment?,
+    ): Boolean {
+        if (!controllerFillStillInstalled(fill)) return false
+        fill.upcoming = remaining
+        if (ready.isNotEmpty()) {
+            val insertion = fill.upcomingInsertionIndex
+            fill.installed = fill.installed.toMutableList().apply { addAll(insertion, ready) }
+            fill.upcomingInsertionIndex += ready.size
+            insertControllerItems(insertion, ready)
+        }
+        persistPlaybackState(hasActivePlaybackIntent())
+        return true
+    }
+
+    private fun insertControllerItems(index: Int, items: List<MediaItem>, firstPendingAppendAfterInsertion: Int = 0) {
+        if (items.isEmpty()) return
+        if (firstPendingAppendAfterInsertion < pendingControllerAppends.size) {
+            val slots = controllerAppendSlots()
+            for (pending in pendingControllerAppends.subList(firstPendingAppendAfterInsertion, pendingControllerAppends.size)) {
+                if (controllerAppendIndex(pending, slots) == index) pending.previous = items.last()
+            }
+        }
+        if (player.playbackState != Player.STATE_ENDED) {
+            player.addMediaItems(index, items)
+            return
+        }
+        // Adding items directly can report loading and ENDED together to Media3's session wrapper.
+        val current = player.currentMediaItemIndex
+        val advance = index > current && player.playWhenReady
+        val cursor = when {
+            advance -> current + 1
+            index <= current -> current + items.size
+            else -> current
+        }
+        val timeline = MutableList(player.mediaItemCount, player::getMediaItemAt)
+        timeline.addAll(index, items)
+        player.setMediaItems(timeline, cursor, if (advance) 0L else player.currentPosition)
+        player.prepare()
+    }
+
+    private fun cancelControllerFill() {
+        val fill = pendingControllerFill ?: return
+        pendingControllerFill = null
+        fill.job?.cancel()
+        fill.upcomingLookup?.cancel()
+        fill.successorsDone.complete(Unit)
+    }
+
+    private fun cancelPlaybackTransition(keepServiceResumeIntent: Boolean = false) {
+        controllerTrialSkip = null
+        pausedControllerSourceFailure = null
+        pendingServiceRestart = null
+        PlaybackStateManager.saveManualServiceResumeIntent(this, false)
+        val pending = playbackTransitionJob
+        playbackTransitionJob = null
+        if (pending?.isActive == true) {
+            pending.cancel()
+            if (!keepServiceResumeIntent) PlaybackStateManager.saveServiceResumeIntent(this, false)
+        }
     }
 
     private fun persistServiceResumeIntent() {
+        // The saved queue owns the checkpoint while skipping an unavailable preview.
+        if (controllerTrialSkip != null && !hasPlayableItem()) return
+        val restart = pendingServiceRestart
+        if (restart?.saved?.resumeNetworkDeadlineMs != null &&
+            ownsServiceRestart(restart.revision) && !hasPlayableItem()
+        ) return
+        val remaining = remainingSourceRecoveryMs()
+        if (remaining > 0L) {
+            persistPlaybackState(playing = false, resumeNetworkDeadlineMs = System.currentTimeMillis() + remaining)
+            return
+        }
         val track = playingTrackKey()
-        val active = canRestoreCurrentItem && track != null && track.id == mediaSongId && hasActivePlaybackIntent()
-        PlaybackStateManager.saveServiceResumeIntent(this, active)
+        val active = canPersistServiceResume && track != null && track.id == mediaSongId && hasActivePlaybackIntent()
+        if (controllerAdvanceSaved || canPersistServiceResume && waitingForControllerSuccessor()) persistPlaybackState(active)
+        else PlaybackStateManager.saveServiceResumeIntent(this, active)
     }
 
-    internal fun waitForPlaybackSelection(revision: Int, room: Long? = null, startPlaying: Boolean = true) {
+    internal fun deferServiceResumeForAppSelection() {
+        awaitingAppSelection = true
+    }
+
+    internal fun waitForPlaybackSelection(
+        revision: Int, room: Long? = null, startPlaying: Boolean = true, serviceRecoveryDeadlineMs: Long? = null,
+    ) {
         if (!playRequestGeneration.isCurrent(revision) ||
             room != null && !TogetherSession.isCurrentFollow(room)
         ) return
+        val restart = pendingServiceRestart?.takeIf {
+            startPlaying && serviceRecoveryDeadlineMs != null &&
+                it.saved.resumeNetworkDeadlineMs == serviceRecoveryDeadlineMs
+        }
+        cancelPlaybackTransition(keepServiceResumeIntent = restart != null)
+        cancelControllerFill()
+        playlistOwner = PlaylistOwner.APP
+        resetPlaybackRecovery()
         clearPendingNext()
+        pendingSelection = if (startPlaying) PendingSelection(revision, room) else null
+        if (restart != null && serviceRecoveryDeadlineMs != null) {
+            val handoff = restart.copy(revision = revision)
+            pendingServiceRestart = handoff
+            playbackTransitionJob = scope.launch {
+                delay((serviceRecoveryDeadlineMs - System.currentTimeMillis()).coerceAtLeast(0L))
+                expirePhoneServiceRestart(handoff)
+            }
+        }
         player.stop()
         player.clearMediaItems()
-        pendingSelection = if (startPlaying) PendingSelection(revision, room) else null
+    }
+
+    private fun activePhoneServiceRestart(): ServiceRestart? =
+        pendingServiceRestart?.takeIf {
+            it.saved.resumeNetworkDeadlineMs != null && pendingSelection?.revision == it.revision &&
+                ownsServiceRestart(it.revision)
+        }
+
+    private fun expirePhoneServiceRestart(restart: ServiceRestart) {
+        if (activePhoneServiceRestart() !== restart) return
+        pendingSelection = null
+        cancelPlaybackTransition()
+        PlaybackStateManager.saveServiceResumeIntent(this, false)
+        onPlaybackInterrupted?.invoke()
+        stopSelfResult(restart.startId)
     }
 
     internal fun stagePausedSelection(track: TrackKey, title: String, artist: String, artwork: String) {
+        cancelPlaybackTransition()
+        cancelControllerFill()
+        playlistOwner = PlaylistOwner.APP
+        resetPlaybackRecovery()
         PlaybackStateManager.saveServiceResumeIntent(this, false)
         pendingSelection = null
         player.pause()
@@ -1226,11 +1940,21 @@ class PlaybackService : MediaLibraryService() {
         if (player.preloadConfiguration != config) player.preloadConfiguration = config
     }
 
+    private object PreviewPreload
+
+    internal fun hasPreload(track: TrackKey, url: String): Boolean = PreloadSlot.transitionMatches(
+        pendingNextSource, pendingNextSongId, pendingNextUrl, track.source, track.id, url,
+    )
+
     internal fun enqueuePreload(intent: Intent) {
+        if (controllerOwnsQueue || activeOfflineBrowseSelection() != null) return
         if (!TogetherSession.memberPlayback.value.allowsPreload(intent.playbackRoom())) return
         val owner = com.takahashirinta.ncrust.source.TrackKey.fromMediaId(intent.getStringExtra("preloadOwner"))
         if (!admitPreload(preloadGeneration.accepts(intent.getLongExtra("preloadRevision", -1L)), owner, playingTrackKey())) return
         val nextUrl = intent.getStringExtra("url") ?: return
+        val content = PlaybackCommands.fileContent(intent) ?: OfflineUrlStore.contentForUrl(this, nextUrl)?.takeIf { it.known }
+        val preview = content?.let { it.kind == OfflineContent.TRIAL } ?: intent.getBooleanExtra("preloadPreview", false)
+        if (preview && !TrialPlaybackSetting.read(settings)) return
         val nextSongId = intent.getLongExtra("songId", -1L)
         // v1.5.2 串台修复：同一首下一曲会被预载两次（切歌瞬间 + 进入最后 60s 窗口），
         // 旧实现无条件 addMediaItem，播放列表累积成 [当前, 下一首, 下一首']；
@@ -1267,7 +1991,7 @@ class PlaybackService : MediaLibraryService() {
         // 不再出现"新歌标题 + 上一首封面"的过渡窗口
         pendingNextArtwork?.takeIf { it.isNotBlank() }?.let(::prepareNextArtwork)
             ?: discardPreparedArtwork()
-        player.addMediaItem(buildPreloadMediaItem(nextUrl, nextSongId))
+        player.addMediaItem(buildPreloadMediaItem(nextUrl, nextSongId, preview, content))
         Log.d(
             "PlaybackService",
             "Queued next: $pendingNextTitle songId=$nextSongId count=" + player.mediaItemCount
@@ -1287,6 +2011,12 @@ class PlaybackService : MediaLibraryService() {
         if ((room != null && !TogetherSession.isCurrentFollow(room)) || (intent.hasExtra("playRevision") &&
                 !playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1)))
         ) return false
+        val restart = activePhoneServiceRestart()
+        val deadline = restart?.saved?.resumeNetworkDeadlineMs
+        if (restart != null && deadline != null && deadline <= System.currentTimeMillis()) {
+            expirePhoneServiceRestart(restart)
+            return false
+        }
         val songId = intent.getLongExtra("songId", -1L)
         val identity = playbackRequestIdentity(
             null, true, songId,
@@ -1294,32 +2024,38 @@ class PlaybackService : MediaLibraryService() {
             intent.getStringExtra("sourceId"),
             intent.getStringExtra("mediaId"),
         ) ?: return false
+        cancelPlaybackTransition()
+        val continuesSelection = room == null && recoveryTrack() == identity
+        val controllerPlaylist = if (continuesSelection) controllerPlaylist() else null
+        if (!continuesSelection) {
+            cancelControllerFill()
+            playlistOwner = PlaylistOwner.APP
+        }
         pendingSelection = null
+        // 已取得新的链接，取消服务侧正在进行的取链。同曲自动重试沿用原窗口和退避。
+        playbackRecoveryJob?.cancel()
         updateTrackMetadata(identity, intent.getStringExtra("title"), intent.getStringExtra("artist"),
             intent.getStringExtra("artwork"))
 
         canRestoreCurrentItem = room == null
+        awaitingAppSelection = false
         val startPlaying = intent.getBooleanExtra("startPlaying", true)
-        persistPlaybackState(startPlaying)
-        playUrl(url, intent.getLongExtra("startPositionMs", 0L), startPlaying)
+        val requestedPosition = intent.getLongExtra("startPositionMs", 0L)
+        val content = PlaybackCommands.fileContent(intent) ?: OfflineUrlStore.contentForUrl(this, url)
+        val position = if (controllerPlaylist != null) {
+            val previous = controllerPlaylist.items[controllerPlaylist.index].localConfiguration?.offlineContent(this)
+            positionForReplacementFile(songId, previous, content) { requestedPosition }
+        } else requestedPosition
+        if (!startPlaying) resetPlaybackRecovery()
+        persistPlaybackState(startPlaying, position.coerceAtLeast(0L), content?.variant.orEmpty())
+        playUrl(url, position, startPlaying, controllerPlaylist, content)
         persistServiceResumeIntent()
         if (!isServiceStarted) updateNotify()
         return true
     }
 
     private fun updateTrackMetadata(track: TrackKey, title: String?, artist: String?, artwork: String?) {
-        // 换了一条曲目 ⇒ 上一首的「死与退避」全部作废（同一首歌的复活计数才是有意义的）。
-        //
-        // ⚠️ 判据必须是「身份真的变了」，不能无条件清：UI 侧的重试会把**同一首**重推一次
-        // （`applyResolvedPlayback` → 这里），无条件清就让退避永远停在 15 秒一档 ——
-        // 真机现场（2026-11-27 23:43）就是这样：attempt=2 之后没过多久又变回 attempt=1，
-        // 每次复活都白付 2×8 秒连接超时。
-        val identityChanged = track.id != mediaSongId || track.source.key != mediaSourceKey
-        if (identityChanged) {
-            resurrectAttempt = 0
-            lastResurrectAtMs = 0L
-            deadSinceMs = 0L
-        }
+        if (track.id != mediaSongId || track.source.key != mediaSourceKey) resetPlaybackRecovery()
         title?.let { mediaTitle = it }
         artist?.let { mediaArtist = it }
         mediaSongId = track.id
@@ -1333,14 +2069,77 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun persistPlaybackState(playing: Boolean) {
+    private fun persistPlaybackState(
+        playing: Boolean, startPosition: Long? = null, startFileVariant: String? = null, resumeNetworkDeadlineMs: Long? = null,
+        controllerQueue: PlaybackStateManager.ControllerResumeQueue? = controllerQueueForResume(),
+    ) {
         val songId = mediaSongId?.takeIf { it > 0L } ?: return
+        val track = TrackKey.of(mediaSourceKey, songId)
+        val current = player.currentMediaItem != null && playingTrackKey() == track
+        val failed = failedPlayback?.takeIf { it.track == track }
+        val position = startPosition ?: if (current) {
+            player.currentPosition.coerceAtLeast(0L)
+        } else failed?.positionMs
+        val variant = if (current) currentOfflineContent()?.variant else failed?.content?.variant
+        controllerAdvanceSaved = controllerQueue?.advanceAfterCurrent == true
         PlaybackStateManager.saveState(
             this, songId, mediaTitle, mediaArtist, currentArtworkUrl.orEmpty(), playing,
             sourceKey = mediaSourceKey,
             sourceId = mediaSourceId,
             mediaId = mediaMediaId,
-            resumeService = playing && canRestoreCurrentItem,
+            resumeService = canPersistServiceResume && (playing || controllerAdvanceSaved || resumeNetworkDeadlineMs != null),
+            controllerQueue = controllerQueue,
+            resumePositionMs = position,
+            resumeFileVariant = if (position != null) startFileVariant ?: variant.orEmpty() else null,
+            resumeNetworkDeadlineMs = resumeNetworkDeadlineMs,
+        )
+    }
+
+    private fun controllerQueueForResume(
+        playlist: ControllerPlaylist? = controllerPlaylist(),
+        advanceAfterCurrent: Boolean = waitingForControllerSuccessor(),
+    ): PlaybackStateManager.ControllerResumeQueue? {
+        if (playlist == null) return null
+        val referenced = playlist.items.mapIndexedNotNull { index, item ->
+            controllerSong(item)?.let { IndexedValue(index, it) }
+        }
+        val index = referenced.indexOfFirst { it.index == playlist.index }
+        if (index < 0) return null
+        val fill = playlist.pendingFill
+        val history = fill?.earlier?.savedTracks().orEmpty()
+        val upcoming = fill?.upcoming?.savedTracks().orEmpty()
+        val upcomingIndex = fill?.upcomingInsertionIndex ?: playlist.items.size
+        val appends = savedControllerAppends(playlist.items)
+        val additions = (upcoming.map { IndexedValue(upcomingIndex, it) } + appends).sortedBy { it.index }
+        val songs = ArrayList<SongItem>(history.size + referenced.size + additions.size)
+        songs.addAll(history)
+        var nextAddition = 0
+        for (item in referenced) {
+            while (nextAddition < additions.size && additions[nextAddition].index <= item.index) {
+                songs.add(additions[nextAddition++].value)
+            }
+            songs.add(item.value)
+        }
+        while (nextAddition < additions.size) songs.add(additions[nextAddition++].value)
+        val current = history.size + index + additions.count { it.index <= playlist.index }
+        return PlaybackStateManager.ControllerResumeQueue(
+            songs, current,
+            playlist.items[playlist.index].localConfiguration?.offlineContent(this),
+            advanceAfterCurrent = advanceAfterCurrent && (fill != null || appends.any { it.index > playlist.index }),
+        )
+    }
+
+    private fun ControllerQueueSegment.savedTracks(): List<SongItem> = references ?: items.mapNotNull(::controllerSong)
+
+    private fun controllerSong(item: MediaItem): SongItem? {
+        val details = item.browseDetails
+        val track = details?.track ?: TrackKey.fromMediaId(item.mediaId) ?: return null
+        val metadata = details?.catalogMetadata ?: item.mediaMetadata
+        return songRefOf(track.source, track.id, track.sourceId, track.mediaId).copy(
+            name = metadata.title?.toString().orEmpty(),
+            artists = metadata.artist?.toString()?.let { listOf(ArtistItem(name = it)) },
+            album = AlbumItem(id = null, name = metadata.albumTitle?.toString(), picUrl = metadata.artworkUri?.toString()),
+            duration = metadata.durationMs,
         )
     }
 
@@ -1350,7 +2149,7 @@ class PlaybackService : MediaLibraryService() {
 
     /**
      * 车机浏览树：根 → 每日推荐 / 私人 FM / 我的收藏；文件夹 → 歌曲列表。
-     * 车机点播时经 [onAddMediaItems] 把 song:<id> 解析成可播放 URL。
+     * 车机点播时把 song:<id> 解析成可播放 URL。
      */
     private fun libraryCallback() = object : MediaLibrarySession.Callback {
         override fun onGetLibraryRoot(
@@ -1383,15 +2182,468 @@ class PlaybackService : MediaLibraryService() {
             controller: M3MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> {
-            val future = SettableFuture.create<MutableList<MediaItem>>()
-            scope.launch {
-                val resolved = mediaItems.mapTo(ArrayList(mediaItems.size)) {
-                    runCatching { resolveMediaItem(it) }.getOrDefault(it)
+            val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
+            val selection = browseSelectionRevision.value
+            val playback = playRequestGeneration.current
+            val segment = ControllerQueueSegment(mediaItems)
+            return resolveBrowseRequest(selection, playback, lookup = { owns ->
+                lookupControllerAppend(segment, owns, deadline)
+                    ?: ControllerQueueLookup(BrowseBatch(emptyList(), emptySet()), online = true)
+            }) { resolved ->
+                val ready = resolved.batch.items.map { it.value }
+                val pendingSelection = activeOfflineBrowseSelection()?.takeIf { it.controller == controller }
+                if (pendingSelection == null && ready.isNotEmpty()) extendControllerOwnership()
+                val remaining = if (resolved.online) emptyList() else unresolvedControllerItems(mediaItems, resolved.batch)
+                val originalSuccessorsPending = pendingControllerFill?.let { fill ->
+                    fill.upcoming != null && (!resolved.online || fill.waitsAfterOutage)
+                } == true
+                if (remaining.isNotEmpty() || ready.isNotEmpty() && (originalSuccessorsPending || pendingSelection != null)) {
+                    val edit = ControllerAppendEdit(mediaItems, resolved.batch.items, remaining, deadline, resolvedOffline = !resolved.online)
+                    val addition = QueueSessionPlayer.DeferredAddition(ready, ::extendControllerOwnership) { index ->
+                        if (pendingSelection != null && activeOfflineBrowseSelection() === pendingSelection) {
+                            pendingSelection.appends += SelectionAppend(index.takeIf { it < player.mediaItemCount }, edit)
+                        } else waitForControllerAppend(index, edit, selection, playback)
+                    }
+                    return@resolveBrowseRequest mutableListOf(addition.asMediaItem())
                 }
-                future.set(resolved)
+                if (mediaItems.isNotEmpty() && ready.isEmpty()) return@resolveBrowseRequest null
+                ready.toMutableList()
             }
-            return future
         }
+
+        override fun onSetMediaItems(
+            mediaSession: M3MediaSession,
+            controller: M3MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<M3MediaSession.MediaItemsWithStartPosition> {
+            val recoveringDetachedItem = !hasPlayableItem() && (
+                failedPlayback != null || pendingServiceRestart != null ||
+                    pausedControllerSourceFailure != null || controllerTrialSkip != null
+                )
+            val supersedesPlaybackIntent = mediaItems.isNotEmpty() && (awaitingAppSelection || recoveringDetachedItem)
+            cancelPlaybackTransition()
+            cancelControllerFill()
+            val selection = browseSelectionRevision.updateAndGet { it + 1 }
+            if (supersedesPlaybackIntent) {
+                pendingSelection = null
+                resetPlaybackRecovery()
+                PlaybackStateManager.revokeServiceResumeIntents(this@PlaybackService)
+                claimBrowsePlaybackIntent()
+            }
+            val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
+            val playback = playRequestGeneration.current
+            val owner = when (mediaItems.size) {
+                0 -> PlaylistOwner.APP
+                1 -> PlaylistOwner.CONTROLLER_SELECTION
+                else -> PlaylistOwner.CONTROLLER_QUEUE
+            }
+            suspend fun lookup(owns: () -> Boolean, wait: Boolean): ControllerBrowseSelection {
+                val waitsForSource = if (wait) ControllerBrowseSelection::waitsForSource else null
+                return lookupOnDefaultRoute(deadline, owns, waitsForSource) { route ->
+                    resolveBrowseSelection(mediaItems, startIndex, startPositionMs, deadline, owns, route.online)
+                } ?: ControllerBrowseSelection(emptyList(), startIndex, startPositionMs)
+            }
+            return resolveBrowseRequest(selection, playback, selectionController = controller, lookup = { lookup(it, wait = false) }) { resolved ->
+                if (resolved.waitsForSource) {
+                    waitForOfflineBrowseSelection(selection, owner, controller, claimIntent = !supersedesPlaybackIntent) {
+                        lookup(it, wait = true)
+                    }
+                    return@resolveBrowseRequest M3MediaSession.MediaItemsWithStartPosition(
+                        QueueSessionPlayer.deferredSelection, C.INDEX_UNSET, C.TIME_UNSET,
+                    )
+                }
+                if (mediaItems.isNotEmpty() && resolved.items.isEmpty()) return@resolveBrowseRequest null
+                acceptBrowseSelection(owner, claimIntent = !supersedesPlaybackIntent)
+                pendingControllerFill = resolved.fill
+                M3MediaSession.MediaItemsWithStartPosition(resolved.items, resolved.index, resolved.positionMs)
+            }
+        }
+
+        override fun onPlayerInteractionFinished(
+            session: M3MediaSession,
+            controller: M3MediaSession.ControllerInfo,
+            playerCommands: Player.Commands,
+        ) {
+            if (!playerCommands.contains(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return
+            discardDetachedControllerAppends()
+            if (controllerOwnsQueue && player.currentMediaItem != null) {
+                reconcileControllerQueueFill()
+                persistPlaybackState(player.playWhenReady)
+            }
+        }
+    }
+
+    private suspend fun lookupControllerAppend(
+        segment: ControllerQueueSegment, ownsRequest: () -> Boolean, deadline: Long, waitForProgress: Boolean = false,
+    ): ControllerQueueLookup? {
+        val waitsForSource: ((ControllerQueueLookup) -> Boolean)? = if (waitForProgress) {
+            { it.batch.items.isEmpty() && it.batch.blockedPreviews.isEmpty() }
+        } else null
+        return lookupOnDefaultRoute(deadline, ownsRequest, waitsForSource) { route ->
+            ControllerQueueLookup(lookupControllerQueue(segment, ownsRequest, deadline, parallel = waitForProgress), route.online)
+        }
+    }
+
+    private fun isUnconfiguredControllerTrack(item: MediaItem): Boolean =
+        item.localConfiguration == null && SourceIds.parseMediaId(item.mediaId) != null
+
+    private fun unresolvedControllerItems(mediaItems: List<MediaItem>, batch: BrowseBatch): List<IndexedValue<MediaItem>> {
+        if (mediaItems.size == batch.items.size) return emptyList()
+        val resolved = batch.items.mapTo(batch.blockedPreviews.toMutableSet()) { it.index }
+        return mediaItems.mapIndexedNotNull { index, item ->
+            IndexedValue(index, item).takeIf { index !in resolved && isUnconfiguredControllerTrack(item) }
+        }
+    }
+
+    private fun extendControllerOwnership() {
+        if (playlistOwner == PlaylistOwner.CONTROLLER_SELECTION && player.currentMediaItem != null) {
+            discardPreload()
+            playlistOwner = PlaylistOwner.CONTROLLER_QUEUE
+        }
+    }
+
+    private fun controllerAppendAnchor(item: MediaItem): Any {
+        val details = item.browseDetails ?: return item
+        return details.appendAnchor ?: details
+    }
+
+    private fun controllerTimeline(): List<MediaItem> = List(player.mediaItemCount, player::getMediaItemAt)
+
+    private fun controllerAppendSlots(items: List<MediaItem> = controllerTimeline()): Map<Any, Int> =
+        IdentityHashMap<Any, Int>(items.size).apply {
+            items.forEachIndexed { index, item -> putIfAbsent(controllerAppendAnchor(item), index) }
+        }
+
+    private fun controllerAppendIndex(append: PendingControllerAppend, slots: Map<Any, Int>): Int? {
+        fun indexOf(item: MediaItem): Int? = slots[controllerAppendAnchor(item)]
+        append.previous?.let(::indexOf)?.let { return it + 1 }
+        val original = append.timeline
+        if (original.isEmpty()) return 0
+        if (slots.isEmpty()) return null
+        // If an adjacent item was removed, stay beside the nearest surviving original item.
+        for (distance in 0 until maxOf(append.index, original.size - append.index)) {
+            original.getOrNull(append.index - distance - 1)?.let(::indexOf)?.let { return it + 1 }
+            original.getOrNull(append.index + distance)?.let(::indexOf)?.let { return it }
+        }
+        return null
+    }
+
+    private fun discardDetachedControllerAppends() {
+        if (pendingControllerAppends.isEmpty()) return
+        val slots = controllerAppendSlots()
+        val detached = pendingControllerAppends.filter { controllerAppendIndex(it, slots) == null }
+        pendingControllerAppends.removeAll(detached.toSet())
+        for (request in detached.map { it.request }.toSet()) {
+            if (pendingControllerAppends.none { it.request === request }) request.lookup?.cancel()
+        }
+    }
+
+    private fun savedControllerAppends(timeline: List<MediaItem>): List<IndexedValue<SongItem>> {
+        val ready = pendingControllerAppends.filter { it.ready != null && ownsBrowseRequest(it.request.selection, it.request.playback) }
+        if (ready.isEmpty()) return emptyList()
+        val slots = controllerAppendSlots(timeline)
+        return ready.mapNotNull { append ->
+            val index = controllerAppendIndex(append, slots) ?: return@mapNotNull null
+            controllerSong(append.item)?.let { IndexedValue(index, it) }
+        }
+    }
+
+    private fun waitForControllerAppend(
+        index: Int, edit: ControllerAppendEdit, selection: Long, playback: Int,
+    ) {
+        if (!ownsBrowseRequest(selection, playback)) return
+        val (requested, ready, remaining, deadline) = edit
+        extendControllerOwnership()
+        val insertion = index.coerceAtMost(player.mediaItemCount)
+        // An appended track must wait behind an earlier offline successor at the same gap.
+        val previousFill = controllerFillBefore(insertion)
+        val immediate = if (previousFill == null) ready else emptyList()
+        val deferred = if (previousFill == null) remaining else (remaining + ready).sortedBy { it.index }
+        installControllerAppends(insertion, immediate.map { it.value }, pendingControllerAppends.size)
+        if (deferred.isEmpty()) return
+        val timeline = controllerTimeline()
+        val request = ControllerAppendRequest(selection, playback)
+        val readyByIndex = if (previousFill == null) emptyMap() else ready.associateBy { it.index }
+        var readyBefore = 0
+        val appends = deferred.map { pending ->
+            while (readyBefore < immediate.size && immediate[readyBefore].index < pending.index) readyBefore++
+            PendingControllerAppend(requested[pending.index], readyByIndex[pending.index]?.value,
+                timeline, insertion + readyBefore, request)
+        }
+        pendingControllerAppends += appends
+        if (readyByIndex.isNotEmpty()) persistPlaybackState(hasActivePlaybackIntent())
+        // Release the controller's command queue while the service waits for these links.
+        request.lookup = scope.launch {
+            fun owns() = ownsBrowseRequest(selection, playback)
+            try {
+                resolveForBrowseRequest(selection, playback) {
+                    if (previousFill != null) {
+                        awaitEarlierControllerFill(previousFill, appends.first(), deadline)
+                        val previews = TrialPlaybackSetting.read(settings)
+                        val needsCache = edit.resolvedOffline || !NetworkAvailability.isOnline(this@PlaybackService)
+                        val available = appends.mapIndexedNotNull { index, append ->
+                            val link = append.ready ?: return@mapIndexedNotNull null
+                            if (link.canInstallDeferredAppend(append.item, previews, needsCache)) {
+                                IndexedValue(index, link)
+                            } else null
+                        }
+                        attachResolvedControllerAppends(appends, available, ::owns)
+                    }
+                    var waiting = appends
+                    while (waiting.isNotEmpty() && owns()) {
+                        waiting = waiting.filter(pendingControllerAppends::contains)
+                        if (waiting.isEmpty()) break
+                        val segment = ControllerQueueSegment(waiting.map { it.item })
+                        val resolved = lookupControllerAppend(segment, ::owns, deadline, waitForProgress = true) ?: break
+                        if (!owns()) break
+                        val batch = resolved.batch
+                        pendingControllerAppends.removeAll(batch.blockedPreviews.map { waiting[it] }.toSet())
+                        attachResolvedControllerAppends(waiting, batch.items, ::owns)
+                        if (resolved.online) break
+                        val handled = batch.items.mapTo(batch.blockedPreviews.toMutableSet()) { it.index }
+                        waiting = waiting.filterIndexed { index, _ -> index !in handled }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w("PlaybackService", "Unable to apply the deferred controller append", failure)
+            } finally {
+                val removed = pendingControllerAppends.removeAll(appends.toSet())
+                if (removed && readyByIndex.isNotEmpty() && instance === this@PlaybackService && owns()) {
+                    persistPlaybackState(hasActivePlaybackIntent())
+                }
+            }
+        }
+    }
+
+    private fun controllerFillBefore(index: Int): Job? =
+        pendingControllerFill?.takeIf { it.upcoming != null && index >= it.upcomingInsertionIndex }?.successorsDone
+
+    private suspend fun awaitEarlierControllerFill(firstFill: Job, append: PendingControllerAppend, deadline: Long) {
+        withTimeoutOrNull(deadline - SystemClock.elapsedRealtime()) {
+            var fill = firstFill
+            while (true) {
+                fill.join()
+                // Replacing the current link can rebuild the earlier queue fill at the same position.
+                val index = controllerAppendIndex(append, controllerAppendSlots()) ?: break
+                val nextFill = controllerFillBefore(index) ?: break
+                if (nextFill === fill) break
+                fill = nextFill
+            }
+        }
+    }
+
+    private fun attachResolvedControllerAppends(
+        appends: List<PendingControllerAppend>, ready: List<IndexedValue<MediaItem>>, ownsRequest: () -> Boolean,
+    ) {
+        var nextResult = 0
+        while (nextResult < ready.size && ownsRequest()) {
+            val result = ready[nextResult++]
+            val append = appends[result.index]
+            val slots = controllerAppendSlots()
+            val position = controllerAppendIndex(append, slots)
+            val order = pendingControllerAppends.indexOf(append)
+            if (position == null || order < 0) {
+                pendingControllerAppends.remove(append)
+                continue
+            }
+            val items = mutableListOf(result.value)
+            while (nextResult < ready.size) {
+                val next = ready[nextResult]
+                val later = appends[next.index]
+                if (pendingControllerAppends.getOrNull(order + items.size) !== later ||
+                    controllerAppendIndex(later, slots) != position
+                ) break
+                items += next.value
+                nextResult++
+            }
+            pendingControllerAppends.subList(order, order + items.size).clear()
+            installControllerAppends(position, items, order)
+        }
+    }
+
+    private fun installControllerAppends(index: Int, items: List<MediaItem>, firstPendingAppendAfterInsertion: Int) {
+        if (items.isEmpty()) return
+        pendingControllerFill?.takeIf(::controllerFillStillInstalled)?.let { fill ->
+            fill.installed = fill.installed.toMutableList().apply { addAll(index, items) }
+            if (index < fill.upcomingInsertionIndex) fill.upcomingInsertionIndex += items.size
+        }
+        insertControllerItems(index, items, firstPendingAppendAfterInsertion)
+        persistPlaybackState(hasActivePlaybackIntent())
+    }
+
+    private fun activeOfflineBrowseSelection(): OfflineBrowseSelection? = pendingOfflineBrowseSelection?.takeIf {
+        ownsBrowseRequest(it.selection, it.playback)
+    }
+
+    private fun prepareOfflineBrowseSelection(): Boolean {
+        val pending = activeOfflineBrowseSelection() ?: return false
+        pending.prepare = true
+        return true
+    }
+
+    private fun cancelOfflineBrowseSelection() {
+        if (activeOfflineBrowseSelection() == null) return
+        pendingOfflineBrowseSelection = null
+        browseSelectionRevision.updateAndGet { it + 1 }
+    }
+
+    private fun waitForOfflineBrowseSelection(
+        selection: Long, owner: PlaylistOwner, controller: M3MediaSession.ControllerInfo, claimIntent: Boolean,
+        lookup: suspend (() -> Boolean) -> ControllerBrowseSelection,
+    ) {
+        if (claimIntent) claimBrowsePlaybackIntent()
+        val playback = playRequestGeneration.current
+        val pending = OfflineBrowseSelection(selection, playback, controller, player.playWhenReady)
+        pendingOfflineBrowseSelection = pending
+        awaitingAppSelection = false
+        resetPlaybackRecovery()
+        PlaybackStateManager.revokeServiceResumeIntents(this)
+        if (playlistOwner == PlaylistOwner.APP) discardPreload()
+        fun owns() = pendingOfflineBrowseSelection === pending && ownsBrowseRequest(selection, playback)
+        // Wait outside the Media3 command queue so the selecting controller can pause or replace this request.
+        scope.launch {
+            try {
+                val resolved = resolveForBrowseRequest(selection, playback) { lookup(::owns) } ?: return@launch
+                if (!owns() || resolved.items.isEmpty()) return@launch
+                pendingOfflineBrowseSelection = null
+                acceptBrowseSelection(owner, claimIntent = false)
+                pendingControllerFill = resolved.fill
+                if (resolved.index == C.INDEX_UNSET) player.setMediaItems(resolved.items, true)
+                else player.setMediaItems(resolved.items, resolved.index, resolved.positionMs)
+                player.playWhenReady = pending.playWhenReady
+                if (pending.prepare || pending.playWhenReady) player.prepare()
+                for (append in pending.appends) {
+                    val index = (append.index ?: player.mediaItemCount).coerceAtMost(player.mediaItemCount)
+                    waitForControllerAppend(index, append.edit.recheckPreparedAppends(), selection, playback)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w("PlaybackService", "Unable to apply the deferred controller selection", failure)
+            } finally {
+                if (pendingOfflineBrowseSelection === pending) pendingOfflineBrowseSelection = null
+            }
+        }
+    }
+
+    private fun ControllerAppendEdit.recheckPreparedAppends(): ControllerAppendEdit {
+        val previews = TrialPlaybackSetting.read(settings)
+        val needsCache = resolvedOffline || !NetworkAvailability.isOnline(this@PlaybackService)
+        val playable = ready.filter { it.value.canInstallDeferredAppend(requested[it.index], previews, needsCache) }
+        if (playable.size == ready.size) return this
+        val lost = ready.filterNot(playable::contains).map { IndexedValue(it.index, requested[it.index]) }
+        return copy(ready = playable, remaining = (remaining + lost).sortedBy { it.index })
+    }
+
+    private fun MediaItem.canInstallDeferredAppend(original: MediaItem, previews: Boolean, needsCache: Boolean): Boolean {
+        val link = localConfiguration ?: return false
+        if (!link.canReuseBrowseLink(this@PlaybackService, previews)) return false
+        if (!needsCache || original.localConfiguration != null) return true
+        val uri = link.uri
+        if (uri.scheme != "http" && uri.scheme != "https") return true
+        return OfflineAudioCache.coversStart(this@PlaybackService, OfflineAudioCache.cacheKeyFor(uri.toString(), uri.host))
+    }
+
+    private fun acceptBrowseSelection(owner: PlaylistOwner, claimIntent: Boolean = true) {
+        cancelControllerFill()
+        playlistOwner = owner
+        resetPlaybackRecovery()
+        pendingSelection = null
+        clearPendingNext()
+        if (claimIntent) claimBrowsePlaybackIntent()
+        awaitingAppSelection = false
+    }
+
+    private fun claimBrowsePlaybackIntent() {
+        val revision = playRequestGeneration.current
+        onBrowsePlaybackIntentClaimed?.invoke()
+        if (playRequestGeneration.isCurrent(revision)) playRequestGeneration.next()
+    }
+
+    private data class ControllerBrowseSelection(
+        val items: List<MediaItem>, val index: Int, val positionMs: Long, val fill: ControllerQueueFill? = null,
+        val waitsForSource: Boolean = false,
+    )
+
+    private suspend fun resolveBrowseSelection(
+        mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long, deadline: Long, ownsRequest: () -> Boolean,
+        online: Boolean,
+    ): ControllerBrowseSelection {
+        val requested = startIndex.coerceAtLeast(0)
+        if (requested !in mediaItems.indices) return ControllerBrowseSelection(emptyList(), startIndex, startPositionMs)
+        val requestedItem = mediaItems[requested]
+        if (requestedItem.localConfiguration != null) {
+            val budget = deadline - SystemClock.elapsedRealtime()
+            val resolved = controllerMediaResolver.resolve(mediaItems, ownsRequest, preferredIndex = requested,
+                lookupBudgetMs = budget).items
+            val index = resolved.indexOfFirst { it.index >= requested }
+            if (index < 0) return ControllerBrowseSelection(emptyList(), startIndex, startPositionMs)
+            val position = if (startIndex == C.INDEX_UNSET || resolved[index].index == startIndex) startPositionMs else C.TIME_UNSET
+            return ControllerBrowseSelection(resolved.map { it.value }, if (startIndex == C.INDEX_UNSET) startIndex else index, position)
+        }
+
+        val lookup = lookupControllerQueue(
+            ControllerQueueSegment(listOf(requestedItem)), ownsRequest, deadline, parallel = true,
+            seek = if (startPositionMs > 0L) CachedSeek() else null,
+        )
+        val selected = lookup.items
+        if (!online && selected.isEmpty() && lookup.blockedPreviews.isEmpty() &&
+            SourceIds.parseMediaId(requestedItem.mediaId) != null
+        ) {
+            return ControllerBrowseSelection(emptyList(), startIndex, startPositionMs, waitsForSource = true)
+        }
+        val following = ControllerQueueSegment(mediaItems.subList(requested + 1, mediaItems.size))
+        val ready = selected.ifEmpty { lookupControllerQueue(following, ownsRequest, deadline, parallel = true).items }
+            .map { it.value }
+        val position = if (startIndex == C.INDEX_UNSET || selected.isNotEmpty()) startPositionMs else C.TIME_UNSET
+        val earlier = ControllerQueueSegment(mediaItems.subList(0, requested))
+        val fill = buildControllerFill(earlier, following.takeIf { selected.isNotEmpty() }, ready, deadline,
+            waitsAfterOutage = !online)
+        return ControllerBrowseSelection(ready, if (startIndex == C.INDEX_UNSET) startIndex else 0, position, fill)
+    }
+
+    private fun ownsBrowseRequest(selection: Long, playback: Int): Boolean =
+        selection == browseSelectionRevision.value && playRequestGeneration.isCurrent(playback)
+
+    private suspend fun <T> resolveForBrowseRequest(selection: Long, playback: Int, lookup: suspend () -> T): T? =
+        resolveUntilInvalidated({
+            browseSelectionRevision.combine(playRequestGeneration.changes) { nextSelection, nextPlayback ->
+                nextSelection != selection || nextPlayback != playback
+            }.first { it }
+        }, lookup)
+
+    private fun <Resolved : Any, T : Any> resolveBrowseRequest(
+        selection: Long,
+        playback: Int,
+        selectionController: M3MediaSession.ControllerInfo? = null,
+        lookup: suspend (() -> Boolean) -> Resolved,
+        reply: (Resolved) -> T?,
+    ): ListenableFuture<T> {
+        val future = SettableFuture.create<T>()
+        fun isCurrent() = !future.isCancelled && ownsBrowseRequest(selection, playback)
+        val request = scope.launch {
+            val resolved = resolveForBrowseRequest(selection, playback) { lookup(::isCurrent) }
+            val result = if (resolved != null && isCurrent()) reply(resolved) else null
+            if (result != null) {
+                future.set(result)
+            } else {
+                // Media3 drains commands from the same controller while the failed reply is delivered.
+                val previous = rejectedBrowseController
+                rejectedBrowseController = selectionController ?: previous
+                try {
+                    future.setException(UnsupportedOperationException("No playable media at the requested index"))
+                } finally {
+                    rejectedBrowseController = previous
+                }
+            }
+        }
+        future.addListener({ if (future.isCancelled) request.cancel() }, MoreExecutors.directExecutor())
+        request.invokeOnCompletion { failure -> if (failure != null) future.setException(failure) }
+        return future
     }
 
     private fun rootItem(): MediaItem = folderItem(ROOT_ID, "Arris")
@@ -1441,27 +2693,10 @@ class PlaybackService : MediaLibraryService() {
         return songs.mediaBrowsePage(page, pageSize).map(::songItem)
     }
 
-    /** 车机点播：把 song:<id> 解析成当前音质档的可播放 URL。 */
-    private suspend fun resolveMediaItem(item: MediaItem): MediaItem {
-        if (item.localConfiguration != null) return item
-        val parsed = SourceIds.parseMediaId(item.mediaId) ?: return item
-        val (source, songId) = parsed
-        // 浏览项只有身份，补全 QQ 取链需要的 songmid 和 media_mid。
-        val ref = withContext(Dispatchers.IO) { recoverPayload(applicationContext, source, songId) }
-            ?: songRefOf(source, songId)
-        val resolved = SourceRouter.resolveUrl(ref, currentQualityLevel()) ?: return item
-        val result = OfflineUrlStore.rememberResult(this, resolved)
-        // 试听片段：通知 ViewModel 落「当前是试听」标记，避免车机路径把 45 秒片段
-        // 当完整播放上报（startplay / 80% / 自然结束三道门共用 currentIsTrial）。
-        result.playbackItem?.freeTrialInfo?.let { trial ->
-            // F1：同一份响应模型在 `Entitlement.classifyPlayback` 里是按**秒**直接用的，
-            // 这里旧代码又除以 1000，典型 start=0/end=45 会算成 0 秒。
-            // 统一走同一个换算出口，别让两条路径各写一份单位。
-            val seconds = com.takahashirinta.ncrust.account.trialSeconds(trial.start, trial.end)
-            onTrialResolved?.invoke(songId, seconds)
-        }
-        return item.buildUpon().setUri(result.url).build()
-    }
+    internal suspend fun resolveBrowseMediaItems(
+        mediaItems: List<MediaItem>,
+        ownsRequest: () -> Boolean = { true },
+    ): List<IndexedValue<MediaItem>> = controllerMediaResolver.resolve(mediaItems, ownsRequest).items
 
     private fun currentQualityLevel(): String {
         val prefs = getSharedPreferences("ncrust_settings", 0)
@@ -1496,13 +2731,14 @@ class PlaybackService : MediaLibraryService() {
      * 只在 cause 里。少了 cause，分类函数只能给 UNKNOWN，重试策略就退化成"继续瞎试"。
      */
     private fun failureOf(error: PlaybackException): PlaybackFailure {
-        val root = generateSequence(error as Throwable) { it.cause }
-            .lastOrNull { it.cause == null } ?: error
+        val causes = generateSequence<Throwable>(error) { it.cause }
+        val root = causes.last()
         return PlaybackFailure(
             errorCode = error.errorCode,
             errorCodeName = error.errorCodeName,
             causeClass = root.javaClass.name,
             causeMessage = root.message,
+            httpResponseCode = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode,
         )
     }
 
@@ -1542,118 +2778,249 @@ class PlaybackService : MediaLibraryService() {
         if ((align && drift > 500L) || drift > 5_000L || player.playbackState == Player.STATE_ENDED && playing) {
             player.seekTo(target)
         }
+        if (!playing) resetPlaybackRecovery()
         if (player.playWhenReady != playing) player.playWhenReady = playing
         return true
     }
 
-    fun currentOfflineContent(): com.takahashirinta.ncrust.cache.OfflineContent? =
-        player.currentMediaItem?.localConfiguration?.uri?.toString()?.let { OfflineUrlStore.contentForUrl(this, it) }
+    fun currentOfflineContent(): OfflineContent? = player.currentMediaItem?.localConfiguration?.offlineContent(this)
 
-    /**
-     * 把 [TrackKey] 还原成能交给 [com.takahashirinta.ncrust.source.SourceRouter] 的 `SongItem`。
-     *
-     * 复活路径只需要**身份**（音源 + id + sourceId/mediaId），不需要封面/时长/权益 ——
-     * 那些是 UI 的事。返回 null 表示这首歌按身份就取不了链（qm 缺 `songmid`），
-     * 此时重试多少次都是空的，判据里直接不试（见 [PlaybackRecovery.shouldResurrect] 的
-     * `resolvable`）。
-     */
-    /**
-     * 「死之前放的是哪一首」。
-     *
-     * `onPlayerError` 会 `stop() + clearMediaItems()`（那是 media3 里唯一能把 AudioSink
-     * 复位、把音频焦点放掉的入口），于是 `currentMediaItem == null`、[playingTrackKey] 只能给出
-     * null —— 而复活恰恰要在这个状态下发生。所以身份另留一份：`updateTrackMetadata()`
-     * 每次换歌都会写 `mediaSongId / mediaSourceKey / mediaSourceId / mediaMediaId`，
-     * 用户显式 `"stop"` 时它们会被清成 null（那条路径不该被复活）。
-     */
-    private fun lastResolvedTrack(): TrackKey? {
-        val id = mediaSongId?.takeIf { it > 0L } ?: return null
-        return TrackKey(
-            source = MusicSource.fromKey(mediaSourceKey),
-            id = id,
-            sourceId = mediaSourceId,
-            mediaId = mediaMediaId,
-        )
+    /** An empty timeline can only recover an item that was explicitly detached by an error. */
+    private fun recoveryTrack(): TrackKey? {
+        if (player.currentMediaItem == null) return failedPlayback?.track
+        val track = playingTrackKey() ?: return null
+        if (track.id != mediaSongId || track.source.key != mediaSourceKey) return null
+        // MediaItem IDs carry identity. QQ/B站 also need the matching routing payload.
+        return track.copy(sourceId = mediaSourceId, mediaId = mediaMediaId)
     }
 
-    /** 用户显式操作（暂停/停止/重新播放）⇒ 失败标记与复活窗口一起关掉。 */
-    private fun clearFailurePause() {
-        failurePaused = false
-        resurrectWindowStartMs = 0L
-        resurrectAttempt = 0
-        lastResurrectAtMs = 0L
+    private fun recoveryPositionMs(): Long =
+        if (player.currentMediaItem != null) player.currentPosition.coerceAtLeast(0L)
+        else failedPlayback?.positionMs ?: 0L
+
+    internal fun failedFileCheckpoint(track: TrackKey): Pair<Long, String>? =
+        failedPlayback?.takeIf { it.track == track }?.let { it.positionMs to it.content?.variant.orEmpty() }
+
+    private fun positionForReplacementFile(
+        songId: Long,
+        previous: OfflineContent?,
+        updated: OfflineContent?,
+        position: () -> Long,
+    ): Long {
+        if (matchesPlaybackFileVariant(previous?.variant.orEmpty(), updated?.variant.orEmpty())) return position()
+        PlaybackStateManager.clearSongPosition(this, songId)
+        return 0L
     }
 
-    private fun songForRecovery(track: TrackKey): com.takahashirinta.ncrust.network.SongItem? {
-        val song = com.takahashirinta.ncrust.network.SongItem(
-            id = track.id,
-            name = mediaTitle,
-            artists = null,
-            album = null,
-            duration = null,
-            source = track.source.key,
-            sourceId = track.sourceId,
-            mediaId = track.mediaId,
-        )
-        // isResolvable 是 `SongSourceExt.kt` 里的扩展属性，要用带 import 的用法才能调，
-        // 这里直接按它的定义判一次（源码 ID 是否齐全），少一个跨包扩展属性的隐式依赖。
-        val resolvable = !song.musicSource.requiresSourceId || !song.sourceId.isNullOrEmpty()
-        return song.takeIf { resolvable }
+    private fun controllerPlaylist(): ControllerPlaylist? {
+        if (!controllerOwnsQueue) return null
+        if (player.currentMediaItem == null) return failedPlayback?.controllerPlaylist
+        val track = recoveryTrack() ?: return null
+        val items = List(player.mediaItemCount, player::getMediaItemAt)
+        return ControllerPlaylist(track, items, player.currentMediaItemIndex, pendingControllerFill?.takeIf { it.matches(items) })
     }
 
-    /**
-     * v4.2.0：**服务侧自己的复活** —— 重新取一次链，然后从断点续播。
-     *
-     * 为什么不复用 UI 侧那条恢复链：那条挂在 `PlayerViewModel` 上，并且预算由
-     * `urlRetryGate` 管，用尽就 `stopForQualityFailure` 把播放停掉 —— 熄屏后台时
-     * 用户没有界面可点，一条过期 URL 就足以让播放永久停住（真机表现：解锁后「播放器开着、
-     * 歌没在放、也没报错」）。这里按时间退避、不设次数上限，直到真的出声。
-     *
-     * 三条闸门，缺一不可：
-     * 1. `playRequestGeneration` 变了 ⇒ 用户已经自己操作过（换歌 / 点了别的），本次作废；
-     * 2. 当前曲目不再是当初那首 ⇒ 同上；
-     * 3. 取不到 URL ⇒ 什么都不做，等下一档退避（**不**在这里降档：降档是
-     *    `QualityRetryGuard` 的职责，两条策略混在一起会互相掩盖）。
-     */
-    private fun launchResurrect(track: TrackKey, positionMs: Long) {
-        if (resurrectJob?.isActive == true) return
-        val song = songForRecovery(track) ?: return
+    private fun Uri.isHttpSource(): Boolean = scheme == "http" || scheme == "https"
+
+    private fun sourceRecovery(failure: PlaybackFailure, uri: Uri?): SourceRecovery? {
+        if (uri == null || !uri.isHttpSource()) return null
+        val retryable = failure.httpResponseCode?.let { it in 500..599 || it == 408 || it == 429 }
+            ?: (failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                failure.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+        if (!retryable && !failure.looksLikeSource) return null
+        if (NetworkAvailability.isOnline(this)) return if (retryable) SourceRecovery.RETRY else null
+        if (retryable) return SourceRecovery.WAIT_FOR_NETWORK
+        val key = OfflineAudioCache.cacheKeyFor(uri.toString(), uri.host)
+        return if (OfflineAudioCache.hasIncompleteFile(this, key)) SourceRecovery.WAIT_FOR_NETWORK else null
+    }
+
+    private fun handleFailedMedia(
+        failure: PlaybackFailure, failedUri: Uri?, sourceFailure: () -> SourceRecovery? = { null },
+    ) {
+        val ownsPlayback = activeOfflineBrowseSelection() == null
+        runCatching {
+            if (!ownsPlayback) {
+                resetPlaybackRecovery()
+            } else if (player.currentMediaItem != null) {
+                val wantsRecovery = player.playWhenReady &&
+                    player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                failedPlayback = recoveryTrack()?.let {
+                    FailedPlayback(it, recoveryPositionMs(), currentOfflineContent(), controllerPlaylist(),
+                        if (wantsRecovery) sourceFailure() else null)
+                }
+                if (failedPlayback != null && wantsRecovery) playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
+            }
+            cancelControllerFill()
+            player.stop()
+            player.clearMediaItems()
+            if (failedPlayback?.sourceRecovery != null) persistServiceResumeIntent()
+        }.onFailure { Log.w("PlaybackService", "stop after error failed", it) }
+        if (ownsPlayback) onPlaybackError?.invoke(mediaSongId ?: -1L, failure, failedUri?.toString())
+    }
+
+    private fun resetPlaybackRecovery() {
+        playbackRecovery.reset()
+        failedPlayback = null
+        pausedControllerSourceFailure = null
+        playbackRecoveryJob?.cancel()
+        playbackRecoveryJob = null
+    }
+
+    private fun interruptPlayback(rememberForResume: Boolean = false) {
+        val rememberUnprepared = rememberForResume && !hasPlayableItem()
+        val restart = pendingServiceRestart?.takeIf { rememberUnprepared && ownsServiceRestart(it.revision) }
+        val rememberRestart = rememberUnprepared && ownsServiceRestart(playRequestGeneration.current) &&
+            (restart != null || PlaybackStateManager.serviceResumeState(this, manual = true) != null)
+        val rememberQueue = rememberUnprepared && controllerOwnsQueue
+        val skip = controllerTrialSkip?.takeIf { rememberQueue && ownsServiceRestart(it.revision) }
+        val failedSource = if (rememberQueue && ownsServiceRestart(playRequestGeneration.current)) {
+            failedPlayback?.takeIf { it.sourceRecovery != null && it.controllerPlaylist != null }
+                ?: pausedControllerSourceFailure?.takeIf { ownsServiceRestart(it.revision) }?.playback
+        } else null
+        cancelPlaybackTransition()
+        resetPlaybackRecovery()
+        PlaybackStateManager.saveServiceResumeIntent(this, false)
+        val interruptedRevision = playRequestGeneration.current
+        onPlaybackInterrupted?.invoke()
+        if (playRequestGeneration.isCurrent(interruptedRevision)) playRequestGeneration.next()
+        // Pause revokes automatic playback while retaining the queue for an explicit play.
         val revision = playRequestGeneration.current
-        resurrectAttempt += 1
-        lastResurrectAtMs = SystemClock.elapsedRealtime()
-        Log.w(
-            "PlaybackService",
-            "Playback dead track=$track position=$positionMs deadFor=${lastResurrectAtMs - deadSinceMs}ms " +
-                "— refetch attempt=$resurrectAttempt",
-        )
-        resurrectJob = scope.launch {
-            val level = currentQualityLevel()
-            val result = try {
-                com.takahashirinta.ncrust.source.SourceRouter.resolveUrl(song, level)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-            if (!isActive) return@launch
-            if (playRequestGeneration.current != revision || playingTrackKey() != track) {
-                Log.i("PlaybackService", "Resurrect abandoned: 用户已自行操作 track=$track")
-                return@launch
-            }
-            val url = result?.url
-            if (url.isNullOrBlank()) {
-                Log.w("PlaybackService", "Resurrect refetch empty track=$track level=$level，等下一档退避")
-                return@launch
-            }
-            Log.i(
-                "PlaybackService",
-                "Resurrect ok track=$track level=${result.actualLevel} from=$positionMs attempt=$resurrectAttempt",
-            )
-            playUrl(url, positionMs, startPlaying = true)
+        controllerTrialSkip = skip?.copy(revision = revision)
+        pausedControllerSourceFailure = failedSource?.let { PausedControllerSourceFailure(it, revision) }
+        pendingServiceRestart = restart?.copy(revision = revision)
+        if (rememberRestart || failedSource != null || skip != null) {
+            PlaybackStateManager.saveManualServiceResumeIntent(this, true)
         }
     }
 
-    private fun playUrl(url: String, startPositionMs: Long = 0L, startPlaying: Boolean = true) {
+    /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
+    private fun canRecoverPlayback(nowMs: Long): Boolean {
+        if (activeOfflineBrowseSelection() != null) return false
+        if (player.isPlaying || player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return false
+        // Media3 can prepare an empty timeline while handling a controller Play command.
+        val hasSource = if (player.currentMediaItem == null) failedPlayback != null else player.playbackState != Player.STATE_ENDED
+        return hasSource && playbackRecovery.wantsRecovery(nowMs, player.playWhenReady)
+    }
+
+    private fun remainingSourceRecoveryMs(): Long {
+        if (!canPersistServiceResume || failedPlayback?.sourceRecovery == null) return 0L
+        val now = SystemClock.elapsedRealtime()
+        return if (canRecoverPlayback(now)) playbackRecovery.remainingWindowMs(now) else 0L
+    }
+
+    private suspend fun resolveRecoveryUrl(song: SongItem, level: String, previousVariant: String): SongUrlResult? =
+        resolveOfflineFirst(
+            online = true,
+            source = song.musicSource,
+            offline = {
+                val allowTrial = TrialPlaybackSetting.read(settings)
+                completeRecoveryCache(song.id, level, previousVariant, allowTrial)
+            },
+            network = {
+                val result = try {
+                    SourceRouter.resolveUrl(song, level)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                result?.takeIf { it.url.isNotBlank() }?.let(ResolveOutcome::ok)
+                    ?: ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, song.musicSource)
+            },
+            preferredFile = { TrialPlaybackSetting.read(settings) || it.offlineContent().kind != OfflineContent.TRIAL },
+        ).result
+
+    private fun launchPlaybackRecovery(nowMs: Long, cachedFailure: FailedPlayback? = null) {
+        if (playbackRecoveryJob?.isActive == true) return
+        val allowTrial = cachedFailure != null && TrialPlaybackSetting.read(settings)
+        val cacheRevision = if (cachedFailure != null) OfflineAudioCache.playbackChanges.value else 0L
+        if (cachedFailure != null) {
+            val lastCheck = cachedFailure.lastCacheCheck
+            if (lastCheck?.cacheRevision == cacheRevision && lastCheck.allowTrial == allowTrial) return
+        }
+        val track = recoveryTrack() ?: return
+        val song = songRefOf(track.source, track.id, track.sourceId, track.mediaId).copy(name = mediaTitle)
+        if (!song.isResolvable) return
+        val revision = playRequestGeneration.current
+        val room = TogetherSession.memberPlayback.value.generation
+        val account = track.source.playbackAccountRevision()
+        val routes = if (cachedFailure == null) DefaultNetworkObserver(this) else null
+        val requestRoute = routes?.snapshot()?.takeIf { it.online }
+        val bufferingHttp = player.playbackState == Player.STATE_BUFFERING &&
+            player.currentMediaItem?.localConfiguration?.uri?.isHttpSource() == true
+        val needsRoute = bufferingHttp || failedPlayback?.sourceRecovery != null
+        if (cachedFailure == null && requestRoute == null && needsRoute) return
+        val previousContent = if (player.currentMediaItem != null) currentOfflineContent() else failedPlayback?.content
+        val attempt = if (cachedFailure == null) playbackRecovery.beginAttempt(nowMs) else null
+        if (attempt != null) Log.w(
+            "PlaybackService",
+            "Playback dead track=${track.tag} position=${recoveryPositionMs()} deadFor=${attempt.silentForMs}ms " +
+                "— refetch attempt=${attempt.number}",
+        )
+        playbackRecoveryJob = scope.launch {
+            val level = currentQualityLevel()
+            val result = if (cachedFailure != null) completeRecoveryCache(
+                track.id, level, previousContent?.variant.orEmpty(), allowTrial,
+            ) else resolveUntilInvalidated({
+                val accounts = track.source.playbackAccountRevisions()
+                if (routes != null && requestRoute != null) {
+                    combine(accounts, routes.changes()) { current, route ->
+                        current != account || !requestRoute.isSameDefaultRoute(route)
+                    }.first { it }
+                } else accounts.first { it != account }
+            }) {
+                if (routes != null && requestRoute != null) PlaybackTransportRefresh.refresh(routes)
+                resolveRecoveryUrl(song, level, previousContent?.variant.orEmpty())
+            }
+            if (!isActive) return@launch
+            if (routes != null && requestRoute != null && !requestRoute.isSameDefaultRoute(routes.snapshot())) return@launch
+            if (!playRequestGeneration.isCurrent(revision) ||
+                TogetherSession.memberPlayback.value.generation != room ||
+                !canRecoverPlayback(SystemClock.elapsedRealtime()) || recoveryTrack() != track
+            ) {
+                Log.i("PlaybackService", "Resurrect abandoned track=${track.tag}")
+                return@launch
+            }
+            if (track.source.playbackAccountRevision() != account) {
+                cachedFailure?.lastCacheCheck = null
+                playbackRecovery.resetBackoff()
+                Log.i("PlaybackService", "Resurrect abandoned after account change track=${track.tag}")
+                return@launch
+            }
+            if (result == null || result.url.isBlank()) {
+                cachedFailure?.lastCacheCheck = RecoveryCacheCheck(cacheRevision, allowTrial)
+                if (attempt != null) Log.w("PlaybackService", "Resurrect refetch empty track=${track.tag} level=$level，等下一档退避")
+                return@launch
+            }
+            playbackRecoveryJob = null
+            val content = result.offlineContent()
+            val controllerPlaylist = controllerPlaylist()
+            if (content.kind == OfflineContent.TRIAL && !TrialPlaybackSetting.read(settings)) {
+                if (cachedFailure != null) return@launch
+                resetPlaybackRecovery()
+                player.pause()
+                onPlaybackRecoveryResolved?.invoke(PlaybackRecoveryResult(track, revision, level, result, null))
+                if (room == null && controllerPlaylist != null) skipControllerTrial(controllerPlaylist)
+                return@launch
+            }
+            val positionMs = positionForReplacementFile(track.id, previousContent, content, ::recoveryPositionMs)
+            val playable = if (cachedFailure != null) result else OfflineUrlStore.rememberResult(this@PlaybackService, result)
+            Log.i(
+                "PlaybackService",
+                "Resurrect ok track=${track.tag} level=${result.actualLevel} from=$positionMs attempt=${attempt?.number ?: "cache"}",
+            )
+            onPlaybackRecoveryResolved?.invoke(PlaybackRecoveryResult(track, revision, level, playable, positionMs))
+            playUrl(playable.url, positionMs, controllerPlaylist = controllerPlaylist, content = content)
+        }
+    }
+
+    private fun playUrl(
+        url: String,
+        startPositionMs: Long = 0L,
+        startPlaying: Boolean = true,
+        controllerPlaylist: ControllerPlaylist? = null,
+        content: OfflineContent? = null,
+    ) {
         // 只记 songId/标题：取链 URL 带签名参数与 authSecret，不能进 logcat（release 也会打）。
         Log.d(
             "PlaybackService",
@@ -1661,19 +3028,130 @@ class PlaybackService : MediaLibraryService() {
         )
         // v1.6.0 · D1：记下这首歌「最后一次成功播放的 URL」。断网时客户端必须先有一个 URL
         // 才会去问 CacheDataSource，而网易的 URL 20 分钟就过期 —— 这份清单就是离线回放的入口。
-        runCatching { OfflineUrlStore.rememberFromUrl(this, url) }
-        // 又有东西能播了 ⇒ 失败型暂停的记号/窗口一并作废（无论是用户点播还是本地复活）。
-        failurePaused = false
-        resurrectWindowStartMs = 0L
+        runCatching { OfflineUrlStore.rememberFromUrl(this, url, content) }
+        playbackRecovery.mediaPrepared()
+        failedPlayback = null
         // Clear any stale preload metadata; setMediaItem replaces the entire playlist.
         clearPendingNext()
-        val mediaItem = buildCurrentMediaItem(url)
-        player.setMediaItem(mediaItem, startPositionMs.coerceAtLeast(0L))
+        val position = startPositionMs.coerceAtLeast(0L)
+        if (controllerPlaylist == null) {
+            player.setMediaItem(buildCurrentMediaItem(url, content), position)
+        } else {
+            restoreControllerPlaylist(controllerPlaylist, url, position, content)
+        }
         player.playWhenReady = startPlaying
         player.prepare()
-        // 手动起播（点歌 / 下一首 / 上一首 / 降档重试）的「开始播放」时点。
-        // 重复上报由 PlayerViewModel 按 songId 去重，这里不做业务判断。
+        // 同步手动路径的收听曲目。上报在 ViewModel 核对实际播放状态后触发。
         mediaSongId?.takeIf { it > 0L }?.let { onTrackStarted?.invoke(it) }
+    }
+
+    private fun restoreControllerPlaylist(playlist: ControllerPlaylist, url: String, positionMs: Long, content: OfflineContent?) {
+        val track = playlist.track.copy(sourceId = mediaSourceId, mediaId = mediaMediaId)
+        val selected = playlist.items[playlist.index]
+        val details = BrowseMediaDetails(
+            track, content?.takeIf { it.known }, track.source.playbackAccountRevision(),
+            selected.browseDetails?.catalogMetadata ?: selected.mediaMetadata,
+            appendAnchor = controllerAppendAnchor(selected),
+        )
+        val replacement = selected.buildUpon()
+            .setUri(url)
+            .setTag(details)
+            .build()
+        val restored = reusableControllerItems(playlist, replacement)
+        val index = restored.indexOfFirst { it.index == playlist.index }
+        installReusedControllerItems(playlist, restored, index, positionMs)
+    }
+
+    private fun installReusedControllerItems(
+        playlist: ControllerPlaylist, restored: List<IndexedValue<MediaItem>>, index: Int, positionMs: Long,
+    ) {
+        val items = restored.map { it.value }
+        cancelControllerFill()
+        pendingControllerFill = playlist.pendingFill?.let { fill ->
+            buildControllerFill(fill.earlier, fill.upcoming, items, fill.deadline,
+                upcomingInsertionIndex = restored.count { it.index < fill.upcomingInsertionIndex },
+                waitsAfterOutage = fill.waitsAfterOutage)
+        }
+        player.setMediaItems(items, index, positionMs)
+    }
+
+    private fun reusableControllerItems(playlist: ControllerPlaylist, replacement: MediaItem?): List<IndexedValue<MediaItem>> {
+        val playPreviews = TrialPlaybackSetting.read(settings)
+        return playlist.items.mapIndexedNotNull { index, item ->
+            val playable = if (index == playlist.index) replacement else item.takeIf {
+                it.localConfiguration?.let { config -> config.canReuseBrowseLink(this, playPreviews) } == true
+            }
+            playable?.let { IndexedValue(index, it) }
+        }
+    }
+
+    internal fun skipControllerTrial(track: TrackKey, beforeSkip: () -> Unit): Boolean {
+        if (TogetherSession.memberPlayback.value.generation != null) return false
+        val playlist = controllerPlaylist()?.takeIf { it.track == track } ?: return false
+        beforeSkip()
+        skipControllerTrial(playlist)
+        return true
+    }
+
+    private fun skipControllerTrial(playlist: ControllerPlaylist) {
+        resetPlaybackRecovery()
+        val items = reusableControllerItems(playlist, replacement = null)
+        val next = items.indexOfFirst { it.index > playlist.index }
+        val fill = playlist.pendingFill
+        val upcoming = fill?.upcoming
+        if (fill != null && upcoming != null && playlist.index < fill.upcomingInsertionIndex &&
+            (next < 0 || items[next].index >= fill.upcomingInsertionIndex)
+        ) {
+            skipToPendingControllerItems(playlist, fill, upcoming)
+            return
+        }
+        if (next < 0) {
+            cancelControllerFill()
+            player.pause()
+            player.clearMediaItems()
+            return
+        }
+        installReusedControllerItems(playlist, items, next, 0L)
+        player.playWhenReady = true
+        player.prepare()
+    }
+
+    private fun skipToPendingControllerItems(
+        playlist: ControllerPlaylist, fill: ControllerQueueFill, upcoming: ControllerQueueSegment,
+    ) {
+        cancelControllerFill()
+        cancelPlaybackTransition()
+        player.pause()
+        player.clearMediaItems()
+        val revision = playRequestGeneration.current
+        val skip = ControllerTrialSkip(playlist, revision)
+        controllerTrialSkip = skip
+        persistPlaybackState(playing = false, controllerQueue = controllerQueueForResume(playlist, advanceAfterCurrent = true))
+        fun ownsSkip() = controllerTrialSkip === skip && ownsServiceRestart(revision) && controllerOwnsQueue && !hasPlayableItem()
+        val deadline = SystemClock.elapsedRealtime() + BROWSE_LOOKUP_BUDGET_MS
+        playbackTransitionJob = scope.launch {
+            try {
+                val resolved = resolveStandalonePlayback(revision) {
+                    lookupControllerQueue(upcoming, ::ownsSkip, deadline, parallel = true)
+                }
+                if (resolved == null || !ownsSkip()) return@launch
+                val ready = reusableControllerItems(playlist, replacement = null)
+                val installed = ready.mapTo(ArrayList(ready.size + resolved.items.size)) { it.value }
+                val insertion = ready.count { it.index < fill.upcomingInsertionIndex }
+                installed.addAll(insertion, resolved.items.map { it.value })
+                val next = ready.count { it.index < playlist.index }
+                if (next >= installed.size) return@launch
+                pendingControllerFill = buildControllerFill(fill.earlier, null, installed, deadline)
+                player.setMediaItems(installed, next, 0L)
+                player.playWhenReady = true
+                player.prepare()
+            } finally {
+                if (controllerTrialSkip === skip) {
+                    controllerTrialSkip = null
+                    if (isActive && !hasPlayableItem()) persistServiceResumeIntent()
+                }
+            }
+        }
     }
 
     /**
@@ -1713,8 +3191,9 @@ class PlaybackService : MediaLibraryService() {
      * @see buildPreloadMediaItem
      * @see publishSessionMetadata
      */
-    private fun buildCurrentMediaItem(url: String): androidx.media3.common.MediaItem {
+    private fun buildCurrentMediaItem(url: String, content: OfflineContent?): androidx.media3.common.MediaItem {
         val builder = androidx.media3.common.MediaItem.Builder().setUri(url)
+        content?.takeIf { it.known }?.let(builder::setTag)
         // mediaId 与预载项同形（`song:123` / `song:qqmusic:456`），车机与 ROM 才能把
         // 「当前项」和「待播项」认成同一套身份。取不到身份时不设，绝不编一个假的。
         mediaSongId?.takeIf { it > 0L }?.let { id ->
@@ -1762,13 +3241,14 @@ class PlaybackService : MediaLibraryService() {
      * 让元数据跟 item 走，UI 与音频就永远同源；mediaId=song:<id> 则让
      * onMediaItemTransition 能回答「这次起播的到底是哪一首」（见 PreloadSlot）。
      */
-    private fun buildPreloadMediaItem(url: String, songId: Long): androidx.media3.common.MediaItem {
-        val builder = androidx.media3.common.MediaItem.Builder()
+    private fun buildPreloadMediaItem(url: String, songId: Long, preview: Boolean, content: OfflineContent?): MediaItem {
+        val builder = MediaItem.Builder()
             .setUri(url)
             // v2.1.5：mediaId 带音源（`song:123` / `song:qqmusic:456`）。
             // 这样 onMediaItemTransition 能**只凭 item 自己**回答「起播的是哪首歌」，
             // 不必信任 last-write-wins 的旁路变量 —— 跨源接续的串台就断在这里。
             .setMediaId(PreloadSlot.mediaIdFor(pendingNextSource, songId, url))
+        builder.setTag(content ?: PreviewPreload.takeIf { preview })
         val title = pendingNextTitle
         val artist = pendingNextArtist
         val artwork = pendingNextArtwork
@@ -1790,8 +3270,41 @@ class PlaybackService : MediaLibraryService() {
      * 这里顺手把任何多余项一并清掉，恢复不变量。
      */
     fun discardPreload() {
-        removePendingItems()
+        if (!controllerOwnsQueue) removePendingItems()
         clearPendingNext()
+    }
+
+    internal fun discardControllerLinksForOldAccount(source: MusicSource, revision: Long) {
+        if (source.playbackAccountRevision() != revision) return
+        removeControllerItems { item ->
+            item.browseDetails?.let { it.track.source == source && it.account != revision } == true
+        }
+    }
+
+    private fun removeControllerItems(remove: (MediaItem) -> Boolean) {
+        if (controllerOwnsQueue && removeQueuedItems(remove)) persistPlaybackState(player.playWhenReady)
+    }
+
+    /** Keep the current item and remove contiguous groups from the end so indices stay valid. */
+    private fun removeQueuedItems(remove: (MediaItem) -> Boolean): Boolean {
+        if (player.currentMediaItem == null) return false
+        val current = player.currentMediaItemIndex
+        var end = -1
+        var removed = false
+        for (index in player.mediaItemCount - 1 downTo 0) {
+            if (index != current && remove(player.getMediaItemAt(index))) {
+                if (end < 0) end = index + 1
+            } else if (end >= 0) {
+                player.removeMediaItems(index + 1, end)
+                end = -1
+                removed = true
+            }
+        }
+        if (end >= 0) {
+            player.removeMediaItems(0, end)
+            removed = true
+        }
+        return removed
     }
 
     private fun removePendingItems() {
@@ -2243,7 +3756,62 @@ class PlaybackService : MediaLibraryService() {
         return track
     }
 
-    private fun resumePlayback() {
+    internal fun resumePendingServicePlayback(startId: Int = 0): Boolean {
+        val restart = pendingServiceRestart
+        if (restart != null && !hasPlayableItem() && ownsServiceRestart(restart.revision)) {
+            if (playbackTransitionJob?.isActive != true) {
+                PlaybackStateManager.saveManualServiceResumeIntent(this, false)
+                launchServiceRestart(restart.copy(saved = restart.saved.forExplicitResume()))
+            }
+            return true
+        }
+        pendingServiceRestart = null
+        if (controllerOwnsQueue && remainingSourceRecoveryMs() > 0L) return true
+        val paused = pausedControllerSourceFailure
+        pausedControllerSourceFailure = null
+        if (paused != null && controllerOwnsQueue && !hasPlayableItem() && ownsServiceRestart(paused.revision)) {
+            failedPlayback = paused.playback
+            playbackRecovery.pauseForFailure(SystemClock.elapsedRealtime())
+            persistServiceResumeIntent()
+            runCatching { startService(PlaybackCommands.intent(this)) }
+            return true
+        }
+        if (!controllerOwnsQueue && !hasPlayableItem() && !hasPendingPlayback()) {
+            val saved = PlaybackStateManager.serviceResumeState(this, manual = true)
+            if (saved != null && beginSavedServiceRestart(saved.forExplicitResume(), startId)) {
+                if (startId == 0) runCatching { startService(PlaybackCommands.intent(this)) }
+                return true
+            }
+        }
+        val skip = controllerTrialSkip ?: return false
+        if (!ownsServiceRestart(skip.revision) || !controllerOwnsQueue || hasPlayableItem()) {
+            controllerTrialSkip = null
+            return false
+        }
+        if (playbackTransitionJob?.isActive != true) {
+            controllerTrialSkip = null
+            skipControllerTrial(skip.playlist)
+        }
+        return true
+    }
+
+    private fun PlaybackStateManager.SavedState.forExplicitResume(): PlaybackStateManager.SavedState =
+        if (resumeNetworkDeadlineMs == null) this
+        else copy(resumeNetworkDeadlineMs = System.currentTimeMillis() + PlaybackRecovery.RETRY_WINDOW_MS)
+
+    private fun resumeFromController(): Boolean {
+        val rejected = rejectedBrowseController
+        if (rejected == null || mediaSession?.controllerForCurrentRequest != rejected) resumePlayback()
+        return true
+    }
+
+    private fun resumePlayback(startId: Int = 0) {
+        activeOfflineBrowseSelection()?.let {
+            it.playWhenReady = true
+            return
+        }
+        if (playbackTransitionJob?.isActive == true || resumePendingServicePlayback(startId)) return
+        resetPlaybackRecovery()
         if (onPlaybackResumeRequested?.invoke() == true) return
         // **空播放列表绝不能 play()**（v3.8.1 修）。
         // media3 在 `STATE_IDLE` + 没有 mediaItem 时收到 `play()`，会在自己的主线程
@@ -2255,6 +3823,8 @@ class PlaybackService : MediaLibraryService() {
             Log.w("PlaybackService", "resume: no media item, ignoring play()")
             return
         }
+        val adoptsCurrentItem = awaitingAppSelection
+        awaitingAppSelection = false
         if (PlaybackQueueLogic.needsRestartBeforePlay(
                 player.playbackState, player.currentMediaItem != null,
             )
@@ -2265,6 +3835,7 @@ class PlaybackService : MediaLibraryService() {
         }
         runCatching { player.play() }
             .onFailure { Log.w("PlaybackService", "play() rejected: ${it.message}") }
+        if (adoptsCurrentItem) persistServiceResumeIntent()
     }
 
     private fun hasActivePlaybackIntent(): Boolean = hasActivePlaybackIntent(
@@ -2334,22 +3905,13 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * 玩家动作（换歌 / seek / 状态切换）之后重新开一个计时窗口。
-     *
-     * **只重置观测窗口，不重置复活计数**：一次失败的复活本身就会带来一串状态事件
-     * （IDLE → BUFFERING → IDLE），若在这里清零 `lastResurrectAtMs`，退避就形同虚设，
-     * 变成「每 15 秒试一次、一直试」的重试风暴。计数只在真的放出声音、或者换了歌时清零。
-     */
+    /** Player events restart stall observation without spending a new retry window. */
     private fun restartStallObservation() {
         stallDetector.reset()
-        deadSinceMs = 0L
+        playbackRecovery.resetObservation()
     }
 
-    /**
-     * 一次采样 = 一次判定 + 一次诊断节流。**只读 `Player`，不做任何写操作**
-     * （写操作全部收敛在 [handlePlaybackStall] 里，方便单点限流）。
-     */
+    /** A stall can try a same-item repair before the later URL recovery kicks in. */
     private fun observeStall() {
         val nowMs = SystemClock.elapsedRealtime()
         val state = player.playbackState
@@ -2368,54 +3930,13 @@ class PlaybackService : MediaLibraryService() {
                 actionGeneration = playRequestGeneration.current.toLong(),
             ),
         )
-        if (reading.stalled) handlePlaybackStall(positionMs, bufferedMs, state)
-        // v4.2.0：最后一道复活判据。位置前进 / 正在出声 / 用户已经不想要它放了 ⇒ 这一轮结束；
-        // 否则从「第一次发现不动」起计时，够 15 秒就由服务自己重新取链续播（见 [PlaybackRecovery]）。
-        //
-        // 判据用的「还想不想要它放」与卡顿判据**不是同一个东西**：卡顿判据要求
-        // `READY/BUFFERING`（[hasActivePlaybackIntent]），而复活要救的恰恰是
-        // 「已经 IDLE 了」那种死法 —— 所以这里另外看 `playWhenReady && 有曲目 && 非 ENDED`。
-        val recoveryTrack = playingTrackKey() ?: lastResolvedTrack()
-        // `playWhenReady` 为 false 有两种含义：用户按了暂停（不该复活），
-        // 或者失败路径的 `pause_failed` 把它静音了（**最该复活**）。用 failurePaused 区分。
-        val stillWanted = player.playWhenReady || failurePaused
-        val wantsRecovery = stillWanted &&
-            recoveryTrack != null &&
-            state != Player.STATE_ENDED &&
-            suppression == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
-            PlaybackRecovery.withinRetryWindow(nowMs, resurrectWindowStartMs)
-        val advanced = player.isPlaying && positionMs != lastKnownPositionMs
-        deadSinceMs = PlaybackRecovery.nextDeadSinceMs(
-            nowMs = nowMs,
-            deadSinceMs = deadSinceMs,
-            advanced = advanced,
-            playing = player.isPlaying,
-            hasIntent = wantsRecovery,
-        )
-        if (player.isPlaying) {
-            lastKnownPositionMs = positionMs
-            resurrectAttempt = 0
-            lastResurrectAtMs = 0L
-            if (failurePaused || resurrectWindowStartMs != 0L) clearFailurePause()
-        } else if (positionMs > 0 && positionMs != lastKnownPositionMs) {
-            // 暂停态 seek：跟随用户给的新位置。**但不把 `stop()` 之后的 0 当成断点** ——
-            // 复活要从「死之前听到哪儿」续上，这正是 lastKnownPositionMs 存在的理由。
-            lastKnownPositionMs = positionMs
-        }
-        if (wantsRecovery) {
-            val track = recoveryTrack
-            if (track != null && PlaybackRecovery.shouldResurrect(
-                    nowMs = nowMs,
-                    deadSinceMs = deadSinceMs,
-                    hasIntent = wantsRecovery,
-                    playing = player.isPlaying,
-                    attempt = resurrectAttempt,
-                    lastAttemptAtMs = lastResurrectAtMs,
-                    resolvable = songForRecovery(track) != null,
-                )
-            ) {
-                launchResurrect(track, positionMs.coerceAtLeast(lastKnownPositionMs))
-            }
+        if (reading.stalled && activeOfflineBrowseSelection() == null) handlePlaybackStall(positionMs, bufferedMs, state)
+        val failedSource = failedPlayback?.takeIf { it.sourceRecovery != null }
+        val canRecover = canRecoverPlayback(nowMs)
+        if (failedSource != null && !NetworkAvailability.isOnline(this)) {
+            if (canRecover) launchPlaybackRecovery(nowMs, failedSource)
+        } else if (playbackRecovery.isAttemptDue(nowMs, canRecover, confirmedReadFailure = waitingForUncachedAudio)) {
+            launchPlaybackRecovery(nowMs)
         }
         if (!intent) {
             // 暂停 / 空闲：不刷诊断（熄屏暂停时也不该每 15 s 唤醒一次），
@@ -2496,8 +4017,8 @@ class PlaybackService : MediaLibraryService() {
     private fun savePlaybackCheckpoint(positionMs: Long, durationMs: Long, explicit: Boolean = false) {
         if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) return
         if (!checkpoint.record(positionMs, explicit)) return
-        val songId = playingTrackKey()?.id ?: return
-        PlaybackStateManager.saveSongPosition(this, songId, positionMs, durationMs)
+        val track = playingTrackKey() ?: return
+        PlaybackStateManager.saveSongPosition(this, track.id, positionMs, durationMs, serviceTrack = track)
     }
 
     private fun startProgressUpdates() {
@@ -2886,6 +4407,7 @@ class PlaybackService : MediaLibraryService() {
         com.takahashirinta.ncrust.audio.EqualizerController.release()
         Log.d("PlaybackService", "onDestroy")
         LiveUpdateNotifier.cancel(this, LiveUpdateKind.PLAYBACK)
+        if (activePhoneServiceRestart() != null) onPlaybackInterrupted?.invoke()
         instance = null
         isServiceStarted = false
         progressJob?.cancel()
@@ -2927,13 +4449,28 @@ class PlaybackService : MediaLibraryService() {
 
     private fun ownsCompletion(completion: PendingCompletion): Boolean {
         val current = player.currentMediaItem ?: return false
-        return player.playWhenReady && player.playbackState == Player.STATE_ENDED &&
+        return activeOfflineBrowseSelection() == null && player.playWhenReady && player.playbackState == Player.STATE_ENDED &&
             playRequestGeneration.isCurrent(completion.revision) &&
             current.mediaId == completion.item.mediaId &&
             current.localConfiguration?.uri == completion.item.localConfiguration?.uri
     }
 
+    private fun waitingForControllerSuccessor(): Boolean {
+        if (!controllerOwnsQueue || !player.playWhenReady || player.playbackState != Player.STATE_ENDED) return false
+        val current = player.currentMediaItemIndex
+        val fill = pendingControllerFill
+        if (fill?.upcoming != null && current < fill.upcomingInsertionIndex) return true
+        return pendingControllerAppends.isNotEmpty() && savedControllerAppends(controllerTimeline()).any { it.index > current }
+    }
+
     private fun hasPendingPlayback(): Boolean {
+        if (waitingForControllerSuccessor() || activeOfflineBrowseSelection()?.playWhenReady == true) return true
+        if (controllerOwnsQueue && player.playWhenReady && player.playbackState == Player.STATE_ENDED &&
+            pendingControllerAppends.isNotEmpty()
+        ) {
+            val slots = controllerAppendSlots()
+            if (pendingControllerAppends.any { (controllerAppendIndex(it, slots) ?: -1) > player.currentMediaItemIndex }) return true
+        }
         val selection = pendingSelection
         if (selection != null && playRequestGeneration.isCurrent(selection.revision) &&
             (selection.roomGeneration == null ||
@@ -2950,8 +4487,12 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
         }
-        if (isServiceStarted && hasPendingPlayback()) {
+        if (isServiceStarted && (hasPendingPlayback() || playbackTransitionJob?.isActive == true)) {
             Log.i("PlaybackService", "Activity task removed during a playback transition")
+            return
+        }
+        if (isServiceStarted && canRecoverPlayback(SystemClock.elapsedRealtime()) && recoveryTrack() != null) {
+            Log.i("PlaybackService", "Activity task removed during a playback recovery")
             return
         }
         Log.d("PlaybackService", "onTaskRemoved")
@@ -2966,6 +4507,7 @@ class PlaybackService : MediaLibraryService() {
         mediaSongId = null
         pendingSelection = null
         pendingCompletion = null
+        resetPlaybackRecovery()
         clearPendingNext()
         clearCurrentArtwork()
         stopSelf()

@@ -1,5 +1,8 @@
 package com.takahashirinta.ncrust.player
 
+import android.net.NetworkCapabilities
+import com.takahashirinta.ncrust.cache.OfflineContent
+import com.takahashirinta.ncrust.cache.offlineContent
 import com.takahashirinta.ncrust.network.PlaybackNetworkRoute
 import com.takahashirinta.ncrust.source.MusicSource
 import kotlinx.coroutines.*
@@ -29,6 +32,18 @@ class PlaybackNetworkRecoveryTest {
         assertSame(cached, resolveOfflineFirst(true, MusicSource.NETEASE, { cached }, {
             ResolveOutcome.failed(ResolveFailureKind.NETWORK, MusicSource.NETEASE)
         }).result)
+    }
+    @Test fun aCompatibleCachedFileCanReplaceAnOnlinePreview() = runBlocking {
+        val previewContent = OfflineContent(OfflineContent.TRIAL, 60, 75)
+        val remote = SongUrlResult("https://fixture.invalid/remote-preview", "lossless", cachedContent = previewContent)
+        val preview = SongUrlResult("https://fixture.invalid/cached-preview", "standard", cachedContent = previewContent)
+        val full = SongUrlResult("https://fixture.invalid/cached-full", "standard", cachedContent = OfflineContent(OfflineContent.FULL))
+        val preferred: (SongUrlResult) -> Boolean = { it.offlineContent().kind != OfflineContent.TRIAL }
+
+        assertSame(full, resolveOfflineFirst(true, MusicSource.NETEASE, { full }, { ResolveOutcome.ok(remote) },
+            preferredFile = preferred).result)
+        assertSame(remote, resolveOfflineFirst(true, MusicSource.NETEASE, { preview }, { ResolveOutcome.ok(remote) },
+            preferredFile = preferred).result)
     }
     @Test fun networkTimeoutStillFallsBackToCompleteCache() = runBlocking {
         val cached = SongUrlResult("https://fixture.invalid/cached", "standard")
@@ -117,6 +132,14 @@ class PlaybackNetworkRecoveryTest {
         assertTrue(gate.networkChanged(PlaybackNetworkRoute(3L, true, 2)))
         assertTrue(gate.needsRecovery(false))
         assertFalse(gate.networkChanged(PlaybackNetworkRoute(3L, true, 2)))
+    }
+
+    @Test fun aServiceLookupDoesNotTreatValidationAloneAsAReplacementRoute() {
+        val network = wifi.copy(capabilities = 1 shl NetworkCapabilities.TRANSPORT_WIFI)
+        assertTrue(network.isSameDefaultRoute(network.copy(capabilities = network.capabilities or (1 shl 16))))
+        assertFalse(network.isSameDefaultRoute(network.copy(id = mobile.id)))
+        assertFalse(network.isSameDefaultRoute(network.copy(capabilities = 1 shl NetworkCapabilities.TRANSPORT_CELLULAR)))
+        assertFalse(network.isSameDefaultRoute(network.copy(online = false)))
     }
 
     @Test fun newNetworkAndNewSongDoNotInheritAnOldRequestsRetryTimer() {

@@ -89,6 +89,7 @@ internal object HttpTimingListener {
     private class TimingListener(private val call: Call) : EventListener() {
 
         private val callStart = SystemClock.elapsedRealtime()
+        private val routeGeneration = NetworkRouteHistory.generation
         private var requestHeadersEnd = 0L
         private var responseHeadersStart = 0L
         private var responseBodyEnd = 0L
@@ -210,16 +211,13 @@ internal object HttpTimingListener {
             // 只在**新建连接**上记成功（复用不证明这一族现在可达）；失败按实际远端族记。
             val family = AddressFamily.of(remoteAddress)
             val healthNow = AddressPreference.nowMs()
-            val verdict = if (failed == null) {
-                if (connectEnd > 0) AddressHealth.onConnectSuccess(url.host, family, healthNow)
+            val verdict = NetworkRouteHistory.updateIfCurrent(routeGeneration) {
+                if (failed != null) {
+                    if (StreamResetMemo.isStreamReset(failed)) StreamResetMemo.record(url.host, healthNow)
+                    AddressHealth.onTransportFailure(url.host, family, healthNow)
+                } else if (connectEnd > 0) AddressHealth.onConnectSuccess(url.host, family, healthNow)
                 else FailoverVerdict.NONE
-            } else {
-                AddressHealth.onTransportFailure(url.host, family, healthNow)
-            }
-            // v4.1.10 · C3：见过一次流级复位就记下来（限时对该 host 改用 HTTP/1.1）。
-            if (failed != null && StreamResetMemo.isStreamReset(failed)) {
-                StreamResetMemo.record(url.host, healthNow)
-            }
+            } ?: FailoverVerdict.NONE
             val healthFields = " fam=${family?.label() ?: "none"} failover=${verdict.label()}" +
                 " reused=${if (sawReusedConnection) "true" else "false"}"
 

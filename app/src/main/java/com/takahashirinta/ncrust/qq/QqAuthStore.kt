@@ -74,7 +74,7 @@ object QqAuthStore {
     private const val PROFILE_TTL_MS = 10 * 60 * 1000L
 
     /**
-     * 登录态版本的单调计数器（进程内）。**只用于拒绝迟到的续期响应。**
+     * 票据与续期凭证的进程内版本，用于拒绝迟到的续期响应和过期的权限证据。
      *
      * 为什么不是时间戳：时间戳只能表达「先后」，不能表达「是否发生过写」。一次续期请求
      * 发出后，用户可能登出、同账号重登、换号 —— 这些都应当让旧响应作废；而如果只是
@@ -90,8 +90,8 @@ object QqAuthStore {
     private val authLock = Any()
 
     private var authRevision = 0L
-    private val _authRevisions = MutableStateFlow(0L)
-    internal val authRevisions = _authRevisions.asStateFlow()
+    private val _loginGenerations = MutableStateFlow(0L)
+    internal val loginGenerations = _loginGenerations.asStateFlow()
 
     /** 在登录态锁内执行一段代码（可重入）。 */
     internal fun <T> withAuthLock(block: () -> T): T = synchronized(authLock, block)
@@ -99,13 +99,20 @@ object QqAuthStore {
     /** 当前登录态版本（线程安全）。 */
     fun currentAuthRevision(): Long = synchronized(authLock) { authRevision }
 
+    /** The same login can obtain fresh tickets while a playback request is in flight. */
+    internal fun currentLoginGeneration(): Long = synchronized(authLock) { _loginGenerations.value }
+
     /** 已持有 [authLock] 时读取版本，避免在锁内再次同步。 */
     internal fun authRevisionLocked(): Long = authRevision
 
     /** 已持有 [authLock] 时登记一次登录态写入。 */
     internal fun noteAuthMutationLocked() {
         authRevision++
-        _authRevisions.value = authRevision
+    }
+
+    private fun noteLoginMutationLocked() {
+        noteAuthMutationLocked()
+        _loginGenerations.value++
     }
 
     private fun prefs(context: Context): SharedPreferences =
@@ -128,13 +135,24 @@ object QqAuthStore {
     fun saveCookie(context: Context, cookie: String) = withAuthLock {
         val merged = QqCookie.merge(getCookie(context), cookie)
         prefs(context).edit().putString(KEY_COOKIE, merged).apply()
+        noteLoginMutationLocked()
+    }
+
+    /** Keep the playback generation when the active account receives a new ticket. */
+    internal fun saveRenewedCookie(context: Context, cookie: String): Boolean = withAuthLock {
+        val previous = getCookie(context)
+        if (!QqCookie.isLoggedIn(previous) || !QqCookie.isLoggedIn(cookie) ||
+            QqCookie.uinOf(previous) != QqCookie.uinOf(cookie)
+        ) return@withAuthLock false
+        prefs(context).edit().putString(KEY_COOKIE, QqCookie.merge(previous, cookie)).apply()
         noteAuthMutationLocked()
+        true
     }
 
     /** 覆盖式写入。只在「确认这份 cookie 就是完整登录态」（例如从备份导入）时用。 */
     fun replaceCookie(context: Context, cookie: String) = withAuthLock {
         prefs(context).edit().putString(KEY_COOKIE, cookie).apply()
-        noteAuthMutationLocked()
+        noteLoginMutationLocked()
     }
 
     fun getCookie(context: Context): String? =
@@ -168,7 +186,7 @@ object QqAuthStore {
             .remove(KEY_VIP_EXPIRE)
             .remove(KEY_PROFILE_AT)
             .apply()
-        noteAuthMutationLocked()
+        noteLoginMutationLocked()
     }
 
     // ---------- 资料 / 会员 ----------

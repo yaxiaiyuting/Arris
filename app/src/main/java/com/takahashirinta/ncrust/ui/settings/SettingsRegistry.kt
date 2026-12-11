@@ -12,6 +12,7 @@
 
 package com.takahashirinta.ncrust.ui.settings
 
+import com.takahashirinta.ncrust.account.TrialPlaybackSetting
 import com.takahashirinta.ncrust.bili.BiliQualityCap
 import com.takahashirinta.ncrust.bili.BiliSubtitleLang
 import com.takahashirinta.ncrust.lyric.LyricsDisplayPrefs
@@ -880,13 +881,12 @@ object SettingsRegistry {
             )
         )
         // 移植 981e9b3：非会员遇到 VIP 歌曲时的行为。默认播放 45 秒试听（与官方一致）；
-        // 选「直接跳过」才跳过试听片段。键的读路径在 `PlayerViewModel.trialPlaybackEnabled()`，
-        // 每次播放现读 —— 设置页改完立刻生效，不需要额外的状态同步。
+        // 选「直接跳过」才跳过试听片段。常规起播和后台恢复都读取最新值。
         add(
             pref(
-                key = "vip_trial_playback",
+                key = TrialPlaybackSetting.KEY,
                 type = SettingsEntryType.CHOICE,
-                default = true,
+                default = TrialPlaybackSetting.DEFAULT,
                 group = SettingsGroup.PLAYBACK,
                 titleKey = "trialSettingTitle",
                 choices = listOf(true, false),

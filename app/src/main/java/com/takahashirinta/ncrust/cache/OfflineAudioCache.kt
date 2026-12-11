@@ -19,10 +19,14 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
 
 /**
@@ -73,7 +77,13 @@ object OfflineAudioCache {
     private const val KEY_MAX_MB = "offline_cache_mb"
 
     @Volatile
-    private var cache: SimpleCache? = null
+    private var cache: OfflineCacheWriteGuard? = null
+    private val mutablePlaybackChanges = MutableStateFlow(0L)
+    internal val playbackChanges = mutablePlaybackChanges.asStateFlow()
+
+    internal fun notifyPlaybackAvailabilityChanged() {
+        mutablePlaybackChanges.update { it + 1L }
+    }
 
     /** 读取用户设置的上限（MB）。非法值一律回落默认，避免 prefs 被写坏时把缓存设成 0。 */
     fun maxBytes(context: Context): Long {
@@ -104,19 +114,20 @@ object OfflineAudioCache {
     }
 
     /** 进程内单例。SimpleCache 独占目录，必须只建一份。 */
-    fun get(context: Context): SimpleCache {
+    fun get(context: Context): SimpleCache = managedCache(context).storage
+
+    private fun managedCache(context: Context): OfflineCacheWriteGuard {
         cache?.let { return it }
         synchronized(this) {
             cache?.let { return it }
             val app = context.applicationContext
             val dir = File(app.filesDir, DIR)
-            val built = SimpleCache(
+            val storage = SimpleCache(
                 dir,
                 LeastRecentlyUsedCacheEvictor(maxBytes(app)),
                 StandaloneDatabaseProvider(app),
             )
-            cache = built
-            return built
+            return OfflineCacheWriteGuard(storage, ::notifyPlaybackAvailabilityChanged).also { cache = it }
         }
     }
 
@@ -126,7 +137,7 @@ object OfflineAudioCache {
      */
     fun dataSourceFactory(context: Context): CacheDataSource.Factory {
         val app = context.applicationContext
-        val c = get(app)
+        val c = managedCache(app)
         // 音频流统一走 OkHttp（v3.8.9）：默认的 DefaultHttpDataSource 用 HttpURLConnection，
         // 不认我们的 DNS 策略、没有读超时、连接池也不受 evictConnections 管理 ——
         // 网络切换后会一直卡在 BUFFERING（真机实测：取链 745ms，播放卡十几秒才出声）。
@@ -158,9 +169,9 @@ object OfflineAudioCache {
 
     /** 只读当前缓存的完整文件长度元数据；不是已缓存片段的长度，不触发网络。 */
     internal fun contentLengthForUri(uri: Uri): Long = runCatching {
-        val current = cache ?: return@runCatching 0L
+        val current = cache?.storage ?: return@runCatching 0L
         val key = cacheKeyFor(uri.toString(), uri.host)
-        androidx.media3.datasource.cache.ContentMetadata.getContentLength(current.getContentMetadata(key))
+        ContentMetadata.getContentLength(current.getContentMetadata(key))
             .coerceAtLeast(0L)
     }.getOrDefault(0L)
 
@@ -176,6 +187,25 @@ object OfflineAudioCache {
             OfflineKeys.coversStart { offset, length -> current.getCachedLength(key, offset, length) }
         }
     }.getOrDefault(false)
+
+    internal fun hasStartBytes(context: Context, key: String): Boolean =
+        runCatching { get(context).isCached(key, 0L, 1L) }.getOrDefault(false)
+
+    internal fun isComplete(context: Context, key: String): Boolean = runCatching {
+        val current = get(context)
+        synchronized(current) { current.coversEntireFile(key) }
+    }.getOrDefault(false)
+
+    /** Committed spans can be disjoint or start after byte zero. */
+    internal fun hasIncompleteFile(context: Context, key: String): Boolean = runCatching {
+        val current = get(context)
+        synchronized(current) { current.getCachedSpans(key).isNotEmpty() && !current.coversEntireFile(key) }
+    }.getOrDefault(false)
+
+    private fun SimpleCache.coversEntireFile(key: String): Boolean {
+        val length = ContentMetadata.getContentLength(getContentMetadata(key))
+        return length > 0L && isCached(key, 0L, length)
+    }
 
     /** 已用字节数。 */
     fun sizeBytes(context: Context): Long =
@@ -221,11 +251,8 @@ object OfflineAudioCache {
         if (songId <= 0L) return false
         val app = context.applicationContext
         try {
-            val c = get(app)
             // 枚举和删除使用同一个错误边界，失败时保留离线索引。
-            for (key in c.keys) {
-                if (OfflineKeys.songIdOf(key) == songId) c.removeResource(key)
-            }
+            managedCache(app).removeMatching { OfflineKeys.songIdOf(it) == songId }
         } catch (e: Exception) {
             Log.w(TAG, "removeSong failed, keep offline index: songId=$songId", e)
             return false
@@ -246,8 +273,7 @@ object OfflineAudioCache {
         // E01：清空同样要求「真的删掉了」才动索引。缓存目录打不开时先返回，
         // 否则两份索引先被清掉、字节却还在，管理页再也列不出这些文件（只能靠重装清）。
         val cleared = runCatching {
-            val c = get(app)
-            c.keys.forEach(c::removeResource)
+            managedCache(app).removeMatching { true }
             true
         }.getOrElse {
             Log.w(TAG, "clear failed, keep offline indexes", it)

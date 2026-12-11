@@ -17,9 +17,11 @@ import android.content.SharedPreferences
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
+import com.takahashirinta.ncrust.cache.OfflineContent
 import com.takahashirinta.ncrust.cache.trimOldest
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.source.SourceIds
+import com.takahashirinta.ncrust.source.TrackKey
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +45,12 @@ object PlaybackStateManager {
     private const val KEY_SONG_MEDIA_ID = "song_media_id"
     private const val KEY_IS_PLAYING = "is_playing"
     private const val KEY_RESUME_SERVICE = "resume_media_service"
+    private const val KEY_RESUME_SERVICE_ON_PLAY = "resume_media_service_on_play"
+    private const val KEY_CONTROLLER_QUEUE = "controller_queue_v1"
+    private const val KEY_SERVICE_POSITION = "resume_media_service_position_ms"
+    private const val KEY_SERVICE_FILE_VARIANT = "resume_media_service_file_variant"
+    private const val KEY_SERVICE_NETWORK_DEADLINE = "resume_media_service_network_deadline_ms"
+    private const val KEY_LEGACY_CONTROLLER_POSITION = "controller_resume_position_ms"
     private const val KEY_HAS_STATE = "has_state"
 
     // 队列持久化 key
@@ -84,7 +92,7 @@ object PlaybackStateManager {
     }
 
     // ---------- 单曲状态 ----------
-    fun saveState(
+    internal fun saveState(
         context: Context,
         songId: Long,
         title: String,
@@ -95,8 +103,12 @@ object PlaybackStateManager {
         sourceId: String? = null,
         mediaId: String? = null,
         resumeService: Boolean = false,
+        controllerQueue: ControllerResumeQueue? = null,
+        resumePositionMs: Long? = null,
+        resumeFileVariant: String? = null,
+        resumeNetworkDeadlineMs: Long? = null,
     ) {
-        getPrefs(context).edit()
+        val editor = getPrefs(context).edit()
             .putBoolean(KEY_HAS_STATE, true)
             .putLong(KEY_SONG_ID, songId)
             .putString(KEY_SONG_NAME, title)
@@ -107,8 +119,33 @@ object PlaybackStateManager {
             .putString(KEY_SONG_SOURCE_ID, sourceId)
             .putString(KEY_SONG_MEDIA_ID, mediaId)
             .putBoolean(KEY_RESUME_SERVICE, resumeService)
-            .apply()
+            .remove(KEY_RESUME_SERVICE_ON_PLAY)
+            .putString(KEY_CONTROLLER_QUEUE, controllerQueue?.let { gson.toJson(it) })
+            .putString(KEY_SERVICE_FILE_VARIANT, resumeFileVariant)
+            .remove(KEY_LEGACY_CONTROLLER_POSITION)
+        if (resumeNetworkDeadlineMs == null) editor.remove(KEY_SERVICE_NETWORK_DEADLINE)
+        else editor.putLong(KEY_SERVICE_NETWORK_DEADLINE, resumeNetworkDeadlineMs)
+        val livePosition = resumePositionMs?.let { ServiceResumePosition(TrackKey.of(sourceKey, songId), it) }
+        synchronized(positionLock) {
+            serviceResumePosition = livePosition
+            if (livePosition == null) editor.remove(KEY_SERVICE_POSITION)
+            else editor.putLong(KEY_SERVICE_POSITION, livePosition.positionMs)
+            editor.apply()
+        }
     }
+
+    internal data class ControllerResumeQueue(
+        @SerializedName("tracks") val tracks: List<SongItem>,
+        @SerializedName("index") val index: Int,
+        @SerializedName("content") val content: OfflineContent?,
+        @SerializedName("advance_after_current") val advanceAfterCurrent: Boolean = false,
+    )
+
+    internal fun controllerQueueForResume(context: Context, track: TrackKey): ControllerResumeQueue? = runCatching {
+        val json = getPrefs(context).getString(KEY_CONTROLLER_QUEUE, null) ?: return@runCatching null
+        val queue = gson.fromJson(json, ControllerResumeQueue::class.java) ?: return@runCatching null
+        queue.takeIf { it.tracks.getOrNull(it.index)?.let(TrackKey::ofSong) == track }
+    }.getOrNull()
 
     /** v2.1.0 · C：上次播放曲目的音源身份（无记录时为 null ⇒ ncm）。 */
     fun getSourceKey(context: Context): String? = getPrefs(context).getString(KEY_SONG_SOURCE, null)
@@ -126,9 +163,44 @@ object PlaybackStateManager {
         }
     }
 
-    internal fun serviceResumeState(context: Context): SavedState? {
-        if (!getPrefs(context).getBoolean(KEY_RESUME_SERVICE, false)) return null
-        return getState(context)?.takeIf { it.songId > 0 }
+    internal fun saveServiceNetworkRecoveryIntent(context: Context, deadlineMs: Long) = synchronized(positionLock) {
+        getPrefs(context).edit().putBoolean(KEY_RESUME_SERVICE, true)
+            .putLong(KEY_SERVICE_NETWORK_DEADLINE, deadlineMs).apply()
+    }
+
+    internal fun saveManualServiceResumeIntent(context: Context, active: Boolean) {
+        val prefs = getPrefs(context)
+        if (active) {
+            prefs.edit().putBoolean(KEY_RESUME_SERVICE, false).putBoolean(KEY_RESUME_SERVICE_ON_PLAY, true).apply()
+        } else if (prefs.contains(KEY_RESUME_SERVICE_ON_PLAY)) {
+            prefs.edit().remove(KEY_RESUME_SERVICE_ON_PLAY).apply()
+        }
+    }
+
+    internal fun revokeServiceResumeIntents(context: Context) {
+        val prefs = getPrefs(context)
+        if (prefs.getBoolean(KEY_RESUME_SERVICE, false) || prefs.contains(KEY_RESUME_SERVICE_ON_PLAY)) {
+            prefs.edit().remove(KEY_RESUME_SERVICE).remove(KEY_RESUME_SERVICE_ON_PLAY).apply()
+        }
+    }
+
+    internal fun serviceResumeState(context: Context, manual: Boolean = false): SavedState? = synchronized(positionLock) {
+        val prefs = getPrefs(context)
+        val intentKey = if (manual) KEY_RESUME_SERVICE_ON_PLAY else KEY_RESUME_SERVICE
+        if (!prefs.getBoolean(intentKey, false)) return@synchronized null
+        val networkDeadline = prefs.getLong(KEY_SERVICE_NETWORK_DEADLINE, 0L).takeIf { it > 0L }
+        if (!manual && networkDeadline != null && networkDeadline <= System.currentTimeMillis()) return@synchronized null
+        val saved = getState(context)?.takeIf { it.songId > 0 } ?: return@synchronized null
+        val track = TrackKey.of(prefs.getString(KEY_SONG_SOURCE, null), saved.songId)
+        val live = serviceResumePosition?.takeIf { it.track == track }?.positionMs
+        val position = live ?: prefs.getLong(KEY_SERVICE_POSITION, -1L).takeIf { it >= 0L }
+            ?: if (prefs.contains(KEY_CONTROLLER_QUEUE)) {
+                prefs.getLong(KEY_LEGACY_CONTROLLER_POSITION, -1L).takeIf { it >= 0L }
+            } else null
+        saved.copy(
+            resumePositionMs = position, resumeFileVariant = prefs.getString(KEY_SERVICE_FILE_VARIANT, null),
+            resumeNetworkDeadlineMs = networkDeadline,
+        )
     }
 
     /**
@@ -138,7 +210,8 @@ object PlaybackStateManager {
      * 循环模式被一起抹掉，下次启动读回 CYCLE（`getPlayMode` 的默认值）。队列与续播表也被清空，
      * 但内存里的 positionCache 没清 —— 冷热两套口径。
      */
-    fun clearState(context: Context) {
+    fun clearState(context: Context) = synchronized(positionLock) {
+        serviceResumePosition = null
         getPrefs(context).edit()
             .remove(KEY_SONG_ID)
             .remove(KEY_SONG_NAME)
@@ -149,6 +222,12 @@ object PlaybackStateManager {
             .remove(KEY_SONG_MEDIA_ID)
             .remove(KEY_IS_PLAYING)
             .remove(KEY_RESUME_SERVICE)
+            .remove(KEY_RESUME_SERVICE_ON_PLAY)
+            .remove(KEY_CONTROLLER_QUEUE)
+            .remove(KEY_SERVICE_POSITION)
+            .remove(KEY_SERVICE_FILE_VARIANT)
+            .remove(KEY_SERVICE_NETWORK_DEADLINE)
+            .remove(KEY_LEGACY_CONTROLLER_POSITION)
             .remove(KEY_HAS_STATE)
             .apply()
     }
@@ -162,7 +241,10 @@ object PlaybackStateManager {
         val songName: String,
         val songArtist: String,
         val songArtwork: String,
-        val isPlaying: Boolean
+        val isPlaying: Boolean,
+        val resumePositionMs: Long? = null,
+        val resumeFileVariant: String? = null,
+        val resumeNetworkDeadlineMs: Long? = null,
     )
 
     fun getState(context: Context): SavedState? {
@@ -220,6 +302,8 @@ object PlaybackStateManager {
     )
 
     private val positionLock = Any()
+    private data class ServiceResumePosition(val track: TrackKey, val positionMs: Long)
+    private var serviceResumePosition: ServiceResumePosition? = null
     private var positionGeneration = 0L
     @Volatile private var positionCache: MutableMap<Long, PositionEntry>? = null
     private var posFlushJob: Job? = null
@@ -293,15 +377,22 @@ object PlaybackStateManager {
         songId: Long,
         positionMs: Long,
         durationMs: Long = 0L,
+        serviceTrack: TrackKey? = null,
     ) {
         if (songId <= 0) return
-        if (positionMs < MIN_RESUMABLE_MS || (durationMs > 0L && positionMs >= durationMs)) {
-            // 显式回到不可续播区间 = 旧记录已经不代表「上次听到哪」⇒ 撤销，而不是忽略本次更新。
-            clearSongPosition(context, songId)
-            return
-        }
+        val withinDuration = durationMs <= 0L || positionMs < durationMs
         val map = ensurePositionsLoaded(context)
         synchronized(positionLock) {
+            val activePosition = serviceResumePosition
+            val livePosition = if (withinDuration) positionMs.coerceAtLeast(0L) else 0L
+            val changedServicePosition = activePosition?.takeIf {
+                serviceTrack?.id == songId && serviceTrack == it.track && it.positionMs != livePosition
+            }
+            if (changedServicePosition != null) serviceResumePosition = changedServicePosition.copy(positionMs = livePosition)
+            if (!withinDuration || positionMs < MIN_RESUMABLE_MS) {
+                if (map.remove(songId) != null || changedServicePosition != null) schedulePositionFlushLocked(context)
+                return
+            }
             map[songId] = PositionEntry(positionMs, System.currentTimeMillis())
             map.trimOldest(MAX_SONG_POSITIONS) { it.savedAtMs }
             schedulePositionFlushLocked(context)
@@ -338,7 +429,9 @@ object PlaybackStateManager {
             withContext(Dispatchers.IO) {
                 synchronized(positionLock) {
                     if (positionGeneration == generation) {
-                        getPrefs(context).edit().putString(KEY_SONG_POSITIONS, json).apply()
+                        val editor = getPrefs(context).edit().putString(KEY_SONG_POSITIONS, json)
+                        serviceResumePosition?.let { editor.putLong(KEY_SERVICE_POSITION, it.positionMs) }
+                        editor.apply()
                     }
                 }
             }

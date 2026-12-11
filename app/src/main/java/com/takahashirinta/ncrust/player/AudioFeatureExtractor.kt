@@ -98,12 +98,29 @@ open class AudioFeatureExtractor {
     private var lowCoefficient = 1.0
     private var midCoefficient = 1.0
 
-    /** 在音频格式变化时重算滤波与瞬态窗口的系数。 */
+    /**
+     * 在音频格式变化时重算滤波与瞬态窗口的系数。
+     *
+     * ## 声道数超过 [MAX_CHANNELS] 时**主动判定不可用**（v4.1.15）
+     *
+     * [filterState] 只有 [MAX_CHANNELS] 组一阶状态，而 `process` 里声道指针是
+     * `channel % filterChannels` 回绕的 —— 第 9 个声道起会**折叠回 0..7**。
+     * 也就是说 16 声道 PCM 不会崩、也不缺样本，但两个真实声道的低通状态被强行混在一起，
+     * 三频段包络会变得「有数据、但已经被抹平」。这种数据比没有数据更糟：画面上看不出异常，
+     * 用户却得到一份错的频段。
+     *
+     * 因此这里直接置 `available = false`，让调用方走
+     * `TransparentWaveformSink` 的 `PcmRms` 回退（只给 RMS 与低频，不假装有频段）。
+     *
+     * ⚠️ 顺带记一条**别踩的坑**：`subFrameSamples = frames * channelCount` 用的必须是
+     * **原始**声道数。`subSamples` 数的是交错样本，只有乘原始声道数，走满阈值才正好是
+     * [SUB_FRAME_MS] 那一窗；换成截断后的声道数会把窗口放大成 `10 * (raw / 8)` ms。
+     */
     fun configure(sampleRateHz: Int, channelCount: Int) {
         reset()
-        available = sampleRateHz > 0 && channelCount > 0
+        available = sampleRateHz > 0 && channelCount > 0 && channelCount <= MAX_CHANNELS
         if (!available) return
-        filterChannels = channelCount.coerceAtMost(MAX_CHANNELS)
+        filterChannels = channelCount
         lowCoefficient = lowPassCoefficient(LOW_CUTOFF_HZ, sampleRateHz)
         midCoefficient = lowPassCoefficient(MID_HIGH_CUTOFF_HZ, sampleRateHz)
         val frames = (sampleRateHz * SUB_FRAME_MS / 1000.0).toInt().coerceAtLeast(1)

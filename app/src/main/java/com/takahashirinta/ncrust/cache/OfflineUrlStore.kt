@@ -9,8 +9,13 @@
 package com.takahashirinta.ncrust.cache
 
 import android.content.Context
+import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import com.takahashirinta.ncrust.player.SongUrlResult
+
+/** An initial seek may name the previously played file variant. */
+internal data class CachedSeek(val variant: String? = null, val completeOnly: Boolean = false)
 
 /**
  * 播放 URL 的有界索引（v1.6.0 · D1）。**纯逻辑**，JVM 可单测。
@@ -89,9 +94,9 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
      *   就该重新判。传进来的 url 与索引里存的那条不一致时直接忽略 —— 那说明索引已经被
      *   新 URL 覆盖，旧结论已经没有意义。
      */
-    fun setPlaybackUsable(key: String, url: String, usable: Boolean) {
-        if (map[key]?.url != url) return
-        if (usable) failedKeys.remove(key) else failedKeys.add(key)
+    fun setPlaybackUsable(key: String, url: String, usable: Boolean): Boolean {
+        if (map[key]?.url != url) return false
+        return if (usable) failedKeys.remove(key) else failedKeys.add(key)
     }
 
     /**
@@ -100,8 +105,10 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
      * 为什么跟着账号走：URL 上的 403 大多是**会员/版权判定**的结果，换一个账号再试同一条
      * 离线条目是完全合理的；把上一个账号的结论留着，等于让新账号的离线兜底一直少一档。
      */
-    fun clearFailures() {
+    fun clearFailures(): Boolean {
+        if (failedKeys.isEmpty()) return false
         failedKeys.clear()
+        return true
     }
 
     /**
@@ -140,6 +147,7 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
     fun recallRecord(
         songId: Long,
         preferredLevel: String?,
+        preferNonPreview: Boolean = false,
         usable: (String) -> Boolean,
     ): Pair<String, OfflineUrlRecord>? {
         val songKeys = keysBySong[songId] ?: return null
@@ -150,22 +158,26 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
             return if (key !in failedKeys && usable(key)) key to map.getValue(key) else null
         }
         val level = preferredLevel?.takeUnless { ':' in it }?.substringBefore('~')?.ifEmpty { null }
-        if (level != null) {
-            findUsable(songKeys, level, preferred = true, usable)?.let { return it }
+        fun find(kinds: Array<String>): Pair<String, OfflineUrlRecord>? {
+            if (level != null) findUsable(songKeys, level, preferred = true, kinds, usable)?.let { return it }
+            return findUsable(songKeys, level, preferred = false, kinds, usable)
         }
-        return findUsable(songKeys, level, preferred = false, usable)
+        if (!preferNonPreview) return find(recallKinds)
+        // Keep known preview evidence for the caller when no other cached file is usable.
+        return find(nonPreviewKinds) ?: find(previewKinds)
     }
 
     private fun findUsable(
         keys: Set<String>,
         level: String?,
         preferred: Boolean,
+        kinds: Array<String>,
         usable: (String) -> Boolean,
     ): Pair<String, OfflineUrlRecord>? {
         // 每档只有三种内容优先级，直接按优先级扫描，避免为候选项分配对象并排序。
         // `key !in failedKeys` 与 `usable(key)`（缓存里有没有开头的字节）是两道独立的闸：
         // 前者是「这条 URL 已经试过播不出来」，后者是「这份字节根本不在盘上」。
-        for (kind in recallKinds) {
+        for (kind in kinds) {
             for (key in keys) {
                 val record = map.getValue(key)
                 val actualKind = if (record.content.known) record.content.kind else OfflineContent.UNKNOWN
@@ -189,6 +201,8 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
         private val gson = Gson()
         private val unknownContent = OfflineContent()
         private val recallKinds = arrayOf(OfflineContent.FULL, OfflineContent.TRIAL, OfflineContent.UNKNOWN)
+        private val nonPreviewKinds = arrayOf(OfflineContent.FULL, OfflineContent.UNKNOWN)
+        private val previewKinds = arrayOf(OfflineContent.TRIAL)
 
         fun fromJson(json: String?): OfflineUrlIndex {
             val idx = OfflineUrlIndex()
@@ -257,10 +271,12 @@ object OfflineUrlStore {
         result
     }
 
-    /** 从播放 URL 上取下 key 并记录（服务端收到 URL 时调用，URL 上已带 key）。 */
-    fun rememberFromUrl(context: Context, url: String) {
+    /** Record a playback URL under its attached key, preserving evidence carried by the item. */
+    fun rememberFromUrl(context: Context, url: String, content: OfflineContent? = null) {
         val key = OfflineKeys.keyOf(url) ?: return
-        mutate(context) { it.put(key, url) }
+        mutate(context) { index ->
+            if (content == null) index.put(key, url) else index.put(key, url, content)
+        }
     }
 
     /**
@@ -273,7 +289,8 @@ object OfflineUrlStore {
      */
     internal fun setPlaybackUsable(url: String, usable: Boolean) {
         val key = OfflineKeys.keyOf(url) ?: return
-        synchronized(this) { index?.setPlaybackUsable(key, url, usable) }
+        val changed = synchronized(this) { index?.setPlaybackUsable(key, url, usable) == true }
+        if (usable && changed) OfflineAudioCache.notifyPlaybackAvailabilityChanged()
     }
 
     /**
@@ -283,13 +300,14 @@ object OfflineUrlStore {
      * 换了身份就该重新判一次；否则上一个账号的坏链会一直关着这个档位的离线兜底。
      */
     internal fun clearPlaybackFailures() {
-        synchronized(this) { index?.clearFailures() }
+        val changed = synchronized(this) { index?.clearFailures() == true }
+        if (changed) OfflineAudioCache.notifyPlaybackAvailabilityChanged()
     }
 
-    fun rememberResult(context: Context, result: com.takahashirinta.ncrust.player.SongUrlResult): com.takahashirinta.ncrust.player.SongUrlResult {
+    fun rememberResult(context: Context, result: SongUrlResult): SongUrlResult {
         val key = OfflineKeys.keyOf(result.url) ?: return result
         return mutate(context) { idx ->
-            val content = result.cachedContent ?: OfflineContent.from(result.playbackItem)
+            val content = result.offlineContent()
             val chosen = verifiedCacheKey(key, content, idx.record(key)?.content) {
                 OfflineAudioCache.contains(context, key)
             }
@@ -309,9 +327,54 @@ object OfflineUrlStore {
         context: Context,
         songId: Long,
         level: String,
+        preferNonPreview: Boolean = false,
         usable: (String) -> Boolean,
     ): Pair<String, OfflineUrlRecord>? =
-        synchronized(this) { indexLocked(context).recallRecord(songId, level, usable) }
+        synchronized(this) { indexLocked(context).recallRecord(songId, level, preferNonPreview, usable) }
+
+    /** Reopen the recorded variant only if Media3 can find bytes for it. */
+    internal fun recallPlaybackResult(
+        context: Context, songId: Long, level: String, preferNonPreview: Boolean = false,
+        seek: CachedSeek? = null,
+    ): SongUrlResult? {
+        val (key, record) = synchronized(this) {
+            val index = indexLocked(context)
+            fun playbackAllowed(content: OfflineContent?) = !preferNonPreview || content?.kind != OfflineContent.TRIAL
+            fun cachedPrefix(includeDisabledPreview: Boolean = false) = index.recallRecord(songId, level, preferNonPreview) {
+                (includeDisabledPreview || playbackAllowed(index.record(it)?.content)) && OfflineAudioCache.coversStart(context, it)
+            }
+            if (seek == null) return@synchronized cachedPrefix(includeDisabledPreview = true)
+            fun cacheForSeek() = index.recallRecord(songId, level, preferNonPreview) { key ->
+                val content = index.record(key)?.content
+                content != null && playbackAllowed(content) &&
+                    (seek.variant == null || content.variant == seek.variant) && OfflineAudioCache.hasStartBytes(context, key)
+            }
+            fun allowedStart() = cachedPrefix() ?: cacheForSeek()
+            val first = if (seek.variant == null) allowedStart() else null
+            val previousVariant = seek.variant ?: first?.second?.content?.variant
+            // A disabled preview can be replaced by a full file. The caller checks the offset against the new variant.
+            val variant = if (preferNonPreview && previousVariant != null) "" else previousVariant
+            // A cached prefix cannot guarantee that the saved seek is readable.
+            val complete = if (variant == null) null else index.recallRecord(songId, level, preferNonPreview) { key ->
+                val content = index.record(key)?.content
+                content?.variant == variant && playbackAllowed(content) && OfflineAudioCache.isComplete(context, key)
+            }
+            if (complete != null || seek.completeOnly) return@synchronized complete
+            val allowed = if (seek.variant == null) first else allowedStart()
+            allowed ?: if (preferNonPreview) cachedPrefix(includeDisabledPreview = true) else null
+        } ?: return null
+        val storedLevel = OfflineKeys.levelOf(key)
+        val actualLevel = storedLevel ?: level
+        Log.i("OfflineUrlStore", "offline cache hit songId=$songId key=$key")
+        return SongUrlResult(
+            url = record.url,
+            actualLevel = actualLevel,
+            levelFromFile = true,
+            fallbackFromLevel = level.takeIf { storedLevel != level },
+            cachedContent = record.content,
+            playbackItem = record.content.playbackItem(record.url, actualLevel),
+        )
+    }
 
     fun clear(context: Context) {
         mutate(context) { it.clear() }

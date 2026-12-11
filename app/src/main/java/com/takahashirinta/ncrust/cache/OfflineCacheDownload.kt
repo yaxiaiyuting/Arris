@@ -4,11 +4,9 @@ package com.takahashirinta.ncrust.cache
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
-import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheWriter
-import androidx.media3.datasource.cache.ContentMetadata
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.player.LiveUpdateKind
 import com.takahashirinta.ncrust.player.LiveUpdateNotifier
@@ -100,7 +98,6 @@ internal object OfflineCacheDownload {
         val result = OfflineUrlStore.rememberResult(app, resolved)
         val uri = Uri.parse(result.url)
         val key = requireNotNull(OfflineKeys.keyOf(result.url))
-        val mediaCache = OfflineAudioCache.get(app)
         val maxBytes = OfflineAudioCache.maxBytes(app)
         // v4.1.5：只有**这次真的写进了字节**才算「这条 URL 能取到完整文件」的证据。
         // 整首已经在盘上（`added == 0`）的条目这次什么都没验证，不该顺手解除别的失败判决。
@@ -123,8 +120,7 @@ internal object OfflineCacheDownload {
         coroutineContext.ensureActive()
         synchronized(this) {
             if (active !== task || !resolvedIsCurrent()) throw CancellationException()
-            val length = ContentMetadata.getContentLength(mediaCache.getContentMetadata(key))
-            check(length != C.LENGTH_UNSET.toLong() && length > 0L && mediaCache.isCached(key, 0L, length))
+            check(OfflineAudioCache.isComplete(app, key))
             // v4.1.5：下载拿到的是完整文件 ⇒ 这条 URL 现在**确实能取到字节**，把「不可播」
             // 标记解除。注意它证明的只是「URL 是活的」，不证明「本机能解码」—— 后者真出问题
             // 会在起播时由播放失败那条路重新标记，两条记录各自只对自己观察到的事实负责。

@@ -377,7 +377,9 @@ internal class PlaybackQueueController(
     }
 
     fun onPlaybackEnded() {
-        if (selections.hasPending || TogetherSession.memberPlayback.value.generation != null) return
+        if (selections.hasPending || TogetherSession.memberPlayback.value.generation != null ||
+            PlaybackService.instance?.controllerOwnsQueue == true
+        ) return
         reconcileTransition()
         val playing = PlaybackService.instance?.playingTrackKey()
         if (playing != null && songs.isNotEmpty()) {
@@ -452,6 +454,7 @@ internal class PlaybackQueueController(
     }
 
     fun preloadOrExtendQueue() {
+        if (PlaybackService.instance?.controllerOwnsQueue == true) return
         if (TogetherSession.memberPlayback.value.generation != null) {
             preloadCurrentSuccessor()
             return

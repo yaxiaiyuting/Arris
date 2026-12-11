@@ -20,6 +20,7 @@ internal suspend fun Call.awaitPlaybackRead(h2First: Boolean = true, http1: () -
         // 已学到的坏路径：一次往返就够，不再先撞一次 h2。失败原样抛给上层的有界重试。
         return http1().awaitBufferedResponse()
     }
+    val routeGeneration = NetworkRouteHistory.generation
     try {
         return awaitBufferedResponse()
     } catch (e: IOException) {
@@ -32,7 +33,11 @@ internal suspend fun Call.awaitPlaybackRead(h2First: Boolean = true, http1: () -
         if ((!timedOut && isCanceled()) || (!reset && !timedOut)) throw e
         // A separate HTTP/1.1 pool cannot reacquire the still-active broken h2 connection.
         // Exactly one fallback; its failure is handed back to the existing bounded retry gate.
-        if (reset) StreamResetMemo.record(request().url.host, AddressPreference.nowMs())
+        val current = NetworkRouteHistory.updateIfCurrent(routeGeneration) {
+            if (reset) StreamResetMemo.record(request().url.host, AddressPreference.nowMs())
+            true
+        }
+        if (current == null) throw e
         return http1().awaitBufferedResponse()
     }
 }

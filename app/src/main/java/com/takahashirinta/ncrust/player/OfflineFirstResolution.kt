@@ -11,12 +11,14 @@ internal suspend fun resolveOfflineFirst(
     offline: suspend () -> SongUrlResult?,
     network: suspend () -> ResolveOutcome,
     networkTimeoutMs: Long = 15_000L,
+    preferredFile: (SongUrlResult) -> Boolean = { true },
 ): ResolveOutcome {
     if (!online) return offline()?.let(ResolveOutcome::ok)
         ?: ResolveOutcome.failed(ResolveFailureKind.NETWORK, source)
     // Bound only the remote leg: timeout must not cancel the complete-cache fallback.
     val result = withTimeoutOrNull(networkTimeoutMs) { network() }
         ?: ResolveOutcome.failed(ResolveFailureKind.NETWORK, source)
-    if (result.result != null) return result
-    return offline()?.let(ResolveOutcome::ok) ?: result
+    val remote = result.result
+    if (remote != null && preferredFile(remote)) return result
+    return offline()?.takeIf { remote == null || preferredFile(it) }?.let(ResolveOutcome::ok) ?: result
 }

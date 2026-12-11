@@ -98,6 +98,42 @@ class PlaybackReadTransportTest {
         }
     }
 
+    @Test fun aLateStreamResetDoesNotTeachTheReplacementRoute() = runBlocking {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val primary = OkHttpClient.Builder().addInterceptor {
+            entered.countDown()
+            check(release.await(4, java.util.concurrent.TimeUnit.SECONDS))
+            throw IOException("stream was reset: CANCEL")
+        }.build()
+        val fallback = client()
+        var fallbackCount = 0
+        NetworkRouteHistory.reset()
+        try {
+            val pending = async {
+                runCatching {
+                    primary.newCall(request).awaitPlaybackRead {
+                        fallbackCount++
+                        fallback.newCall(request)
+                    }.close()
+                }.exceptionOrNull()
+            }
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, java.util.concurrent.TimeUnit.SECONDS) })
+            NetworkRouteHistory.reset()
+            release.countDown()
+            val failure = withTimeout(3_000L) { pending.await() }
+            assertFalse("The previous route's result must not seed the replacement",
+                StreamResetMemo.prefersHttp1(request.url.host, AddressPreference.nowMs()))
+            assertTrue(failure is IOException)
+            assertEquals(0, fallbackCount)
+        } finally {
+            release.countDown()
+            NetworkRouteHistory.reset()
+            primary.dispatcher.executorService.shutdown()
+            fallback.dispatcher.executorService.shutdown()
+        }
+    }
+
     @Test fun cancellingTheCoroutineDoesNotTriggerFreshPlaybackRead() = runBlocking {
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)

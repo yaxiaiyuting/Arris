@@ -19,6 +19,24 @@ class AddressHealthTest {
 
     private fun addr(ip: String): InetAddress = InetAddress.getByName(ip)
 
+    @Test fun anOldConnectionCannotReplaceTheNewRoutesAddressPreference() {
+        NetworkRouteHistory.reset()
+        val oldRoute = NetworkRouteHistory.generation
+        try {
+            NetworkRouteHistory.reset()
+            NetworkRouteHistory.updateIfCurrent(NetworkRouteHistory.generation) {
+                AddressHealth.onConnectSuccess(host, AddressFamily.V4, 1_000L)
+            }
+            val oldEvidence = NetworkRouteHistory.updateIfCurrent(oldRoute) {
+                AddressHealth.onConnectSuccess(host, AddressFamily.V6, 2_000L)
+            }
+            assertNull(oldEvidence)
+            assertEquals(AddressFamily.V4, AddressHealth.preferredWithinWindow(host, 3_000L))
+        } finally {
+            NetworkRouteHistory.reset()
+        }
+    }
+
     @Test
     fun `没有记忆时窗口内不偏置任何一族`() {
         AddressHealth.clear()

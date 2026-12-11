@@ -1,5 +1,9 @@
 package com.takahashirinta.ncrust.player
 
+import com.takahashirinta.ncrust.auth.CookieManager
+import com.takahashirinta.ncrust.auth.NeteaseSessionChangedException
+import com.takahashirinta.ncrust.auth.NeteaseSessionGuard
+import com.takahashirinta.ncrust.network.AddressPreference
 import com.takahashirinta.ncrust.network.PlaybackNetworkRoute
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.network.SongItem
@@ -18,13 +22,18 @@ import org.junit.Test
 class SongUrlTransportRetryTest {
     private fun field(owner: Any, name: String) = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }
     private val song = SongItem(987654321, "fixture", null, null, 200000)
-    private fun intercept(answer: (Int) -> String, block: suspend (AtomicInteger, () -> Long) -> Unit) = runBlocking {
+    private fun intercept(
+        answer: (Int) -> String,
+        observeCall: (Call) -> Unit = {},
+        block: suspend (AtomicInteger, () -> Long) -> Unit,
+    ) = runBlocking {
         val delegate = field(RetrofitClient, "plainClient\$delegate").get(RetrofitClient) as Lazy<*>
         val original = delegate.value
         val value = delegate.javaClass.getDeclaredField("_value").apply { isAccessible = true }
         val cooldown = field(SongUrlFetcher, "transportCooldownUntil")
         val count = AtomicInteger()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
+            observeCall(chain.call())
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
                 .body(answer(count.incrementAndGet()).toResponseBody()).build()
         }.build()
@@ -57,6 +66,74 @@ class SongUrlTransportRetryTest {
             assertEquals(2, count.get())
             assertEquals(0L, cooldown())
         }
+
+    @Test fun `same track after account change starts a separate request`() = runBlocking {
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CountDownLatch(1)
+        val guard = field(CookieManager, "guard").get(CookieManager) as NeteaseSessionGuard
+        val originalCookie = guard.snapshot().cookie
+        try {
+            guard.replace("MUSIC_U=fixture-first; __csrf=fixture")
+            intercept({ attempt ->
+                if (attempt == 1) {
+                    firstEntered.complete(Unit)
+                    releaseFirst.await()
+                }
+                """{"data":[{"id":987654321,"code":200,"url":"https://fixture.invalid/$attempt.mp3","level":"standard","br":128000,"type":"mp3"}]}"""
+            }) { count, _ ->
+                val first = async { runCatching { SongUrlFetcher.fetchOutcome(song.id, "standard") } }
+                try {
+                    withTimeout(2_000L) { firstEntered.await() }
+                    guard.replace("MUSIC_U=fixture-second; __csrf=fixture")
+                    val second = withTimeout(2_000L) { SongUrlFetcher.fetchOutcome(song.id, "standard") }
+                    assertEquals("https://fixture.invalid/2.mp3", second.result?.playbackItem?.url)
+                    assertEquals(2, count.get())
+                    releaseFirst.countDown()
+                    assertTrue(first.await().exceptionOrNull() is NeteaseSessionChangedException)
+                } finally {
+                    releaseFirst.countDown()
+                }
+            }
+        } finally {
+            guard.replace(originalCookie)
+        }
+    }
+
+    @Test fun `capability lookup can finish after playback stops waiting`() = runBlocking {
+        val songId = song.id + 1L
+        val capabilityCall = CompletableDeferred<Call>()
+        val releaseCapability = CountDownLatch(1)
+        val audio = """{"data":[{"id":$songId,"code":200,"url":"https://fixture.invalid/audio.mp3","level":"standard","br":128000,"type":"mp3"}]}"""
+        val capability = """{"privileges":[{"id":$songId,"maxBrLevel":"hires","plLevel":"higher"}]}"""
+        try {
+            intercept(
+                answer = { attempt ->
+                    if (attempt == 2) {
+                        releaseCapability.await()
+                        capability
+                    } else audio
+                },
+                observeCall = { call ->
+                    if (call.request().url.encodedPath.endsWith("/song/detail")) capabilityCall.complete(call)
+                },
+            ) { count, _ ->
+                try {
+                    val first = withTimeout(4_000L) { requireNotNull(SongUrlFetcher.fetch(songId, "lossless")) }
+                    assertNull(first.songMaxLevel)
+                    val call = withTimeout(2_000L) { capabilityCall.await() }
+                    assertFalse("Only the playback wait should time out", call.isCanceled())
+                    releaseCapability.countDown()
+                    val second = withTimeout(4_000L) { requireNotNull(SongUrlFetcher.fetch(songId, "lossless")) }
+                    assertEquals("hires", second.songMaxLevel)
+                    assertEquals(3, count.get())
+                } finally {
+                    releaseCapability.countDown()
+                }
+            }
+        } finally {
+            releaseCapability.countDown()
+        }
+    }
 
     @Test fun `business rejection after transport retry keeps its own classification`() =
         intercept({ attempt -> if (attempt == 1) throw IOException("fixture reset") else
@@ -107,6 +184,8 @@ class SongUrlTransportRetryTest {
                     SongUrlFetcher.onNetworkRouteChanged()
                     release.countDown()
                     assertEquals(ResolveFailureKind.NETWORK, old.await().failure?.kind)
+                    assertFalse(AddressPreference.isIpv6Preferred())
+                    assertFalse(AddressPreference.inBothFailedCooldown())
                     assertNotNull(SongUrlFetcher.fetch(song.id, "standard"))
                     assertEquals(3, count.get())
                 } finally {
@@ -115,6 +194,34 @@ class SongUrlTransportRetryTest {
             }
         } finally {
             release.countDown()
+        }
+    }
+
+    @Test fun firstFailureFromThePreviousRouteStartsNoRetry() = runBlocking {
+        val oldRequestStarted = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val audio = """{"data":[{"id":987654321,"code":200,"url":"https://fixture.invalid/audio.mp3","level":"standard","br":128000,"type":"mp3"}]}"""
+        intercept({ attempt ->
+            if (attempt == 1) {
+                oldRequestStarted.complete(Unit)
+                release.await()
+                throw IOException("fixture previous route")
+            }
+            audio
+        }) { count, _ ->
+            val old = async { SongUrlFetcher.fetchOutcome(song.id, "standard") }
+            try {
+                withTimeout(5_000L) { oldRequestStarted.await() }
+                SongUrlFetcher.onNetworkRouteChanged()
+                release.countDown()
+                assertEquals(ResolveFailureKind.NETWORK, old.await().failure?.kind)
+                assertEquals(1, count.get())
+                assertFalse(AddressPreference.isIpv6Preferred())
+                assertNotNull(SongUrlFetcher.fetch(song.id, "standard"))
+                assertEquals(2, count.get())
+            } finally {
+                release.countDown()
+            }
         }
     }
 
