@@ -62,7 +62,7 @@ Single source of truth: `app/build.gradle.kts` → `defaultConfig.versionName` /
   一旦 release 发布过，就只能另起新版本，绝不移动 tag。
   **教训：tag 必须打在「产出这批 APK 的那个提交」上，而那个提交一定在 `git log` 里位于
   `build: 升级至 …` 之后。打 tag 前先 `git show vX.Y.Z:app/build.gradle.kts | grep version` 自证一次。**
-- **Current: `versionName = "3.8.0-gpl"`, `versionCode = 120`（3.8.x 线 120–199；3.7.x LTS 97–119）.** 本地弱网切歌修复测试包；3.7.11/99正式整合包和3.7.12/98双语测试包均保留。重新运行带fetch的next-version核对最大值99后取100；无新推送/发布授权。
+- **Current: `versionName = "4.1.15-gpl"`, `versionCode = 249`.** 4.1.15 = 熄屏 + 耳机间歇掉播修复（`PlaybackLoadPolicy` / 退避不再被出声清零 / 熄屏强制关 offload），并把 `refactor/arris-source` 的 172 个提交并入 master。下一号走 `tools/next-version.sh`（带 fetch）；4.1.x 线 versionCode 248 → 249。
   上次双语测试定号：带 fetch 的 `/home/duanjb666/deepseek/tools/next-version.sh --json`，tag / APK / 工作树最大值 97，取 98；原始结果归档于 `docs/verification/v3.7.12/next-version.json`。
   （`v2.1.1-gpl` / `v2.1.2-gpl` 的 tag 存在但**均未发布**（只有 draft，已删），内容全部包含在 v2.1.3 里 ——
   它的 tag 已经推上去了，按本项目纪律**不移动已发布的 tag**，所以另起一版而不是改它。）

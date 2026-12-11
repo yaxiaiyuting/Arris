@@ -1,5 +1,14 @@
 # Arris 主线源码查验与交接
 
+## 2026-12-11：重构线并入主线并出 4.1.15
+
+`refactor/arris-source` 的 172 个提交已并入 `master`（合并提交 `0ab4ba8`，零冲突），主线随后发布
+`v4.1.15-gpl`（versionCode 249）。该版本同时带上本轮熄屏掉播修复：一次 10 s 读超时不再
+`stop()+clearMediaItems()` 判死整首、卡顿判据在 loader 重试窗口内让路、出声不再清零复活退避、
+熄屏强制关闭 audio offload 以持续持有 partial wake lock。根因、修法与未验证边界见
+[docs/verification/v4.1.15/VERIFICATION.md](../verification/v4.1.15/VERIFICATION.md)。
+实体车机与真实蜂窝弱网仍待验收。
+
 ## 12 月 4 日晚间车机换源与队列编辑
 
 `0991166` 的全量已结束。Android 16 的后台队列 213 项全过。Android 14 通过 212 项，1 项手机队列的续播期限用例未在 8 秒内观察到第二次取链。两代另各通过缓存清理 3 项、媒体服务传输 3 项和播放归属 2 项。Android 16 的实时通知通过 1 项，系统限制导致 1 项跳过。[Android 14 全量](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-full-background-api34.log) [Android 16 全量](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-full-background-api36.log) [Android 16 通知](/home/duanjb666/.cache/arris-queue-append-f222BBbZ/reconnect-append-full-realtime-api36.log)
