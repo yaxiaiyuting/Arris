@@ -140,4 +140,48 @@ class AudioOffloadGateTest {
             ),
         )
     }
+
+    @Test
+    fun `熄屏 - 即使两个开关都关也禁止 offload`() {
+        // v4.1.15：offload 睡眠期间 media3 会主动放掉 partial wake lock（exoplayer 1.9.0
+        // 的 ExoPlayerImpl.updateWakeAndWifiLock 里 stayAwake = playWhenReady && !isSleepingForOffload）。
+        // 熄屏时厂商 ROM 一旦让 offload 回调迟到，硬件缓冲排空、位置冻结 ⇒ 12 s 卡顿判据开火。
+        // 所以熄屏必须强制走软件解码，让 ExoPlayer 持续持锁。
+        val demand = AudioOffloadGate.PcmDemand(
+            waveformEnabled = false,
+            motionNeedsAudioFeatures = false,
+            screenInteractive = false,
+        )
+        assertTrue(demand.requiresPcm)
+        assertFalse(AudioOffloadGate.allowsOffload(demand))
+        assertEquals(
+            AudioOffloadGate.Action.DISABLE,
+            AudioOffloadGate.action(requiredPcm = demand.requiresPcm, offloadEnabled = true),
+        )
+        assertEquals(
+            AudioOffloadGate.Action.KEEP,
+            AudioOffloadGate.action(requiredPcm = demand.requiresPcm, offloadEnabled = false),
+        )
+    }
+
+    @Test
+    fun `亮屏且无 PCM 需求 - 仍允许 offload`() {
+        val demand = AudioOffloadGate.PcmDemand(
+            waveformEnabled = false,
+            motionNeedsAudioFeatures = false,
+            screenInteractive = true,
+        )
+        assertFalse(demand.requiresPcm)
+        assertTrue(AudioOffloadGate.allowsOffload(demand))
+    }
+
+    @Test
+    fun `屏幕交互状态缺省为亮屏 - 老调用点零行为变化`() {
+        val demand = AudioOffloadGate.PcmDemand(
+            waveformEnabled = false,
+            motionNeedsAudioFeatures = false,
+        )
+        assertTrue(demand.screenInteractive)
+        assertFalse(demand.requiresPcm)
+    }
 }

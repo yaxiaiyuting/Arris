@@ -110,6 +110,48 @@ class PlaybackRecoveryTest {
         assertEquals(1, recovery.beginAttempt(1_815_001L).number)
     }
 
+
+    @Test
+    fun `播几秒就断的链路不允许把退避清零`() {
+        // v4.1.15 现场：出声 → 15 s 判死 → 复活 → 再出声几秒 → 再断。
+        // 旧实现每次 isPlaying 翻真都调 reset()，于是 attempt 永远是 1、断音节拍固定 15 s。
+        recovery.pauseForFailure(0L)
+        assertFalse(isDue(0L))
+        assertTrue(isDue(15_000L))
+        assertEquals(1, recovery.beginAttempt(15_000L).number)
+
+        recovery.onPlayingStarted(15_000L)
+        assertFalse(recovery.onPlayingStopped(20_000L))
+        assertTrue(isDue(45_000L))
+        assertEquals(2, recovery.beginAttempt(45_000L).number)
+    }
+
+    @Test
+    fun `连续健康播放满一分钟才把退避当成新事件`() {
+        recovery.pauseForFailure(0L)
+        assertFalse(isDue(0L))
+        assertTrue(isDue(15_000L))
+        recovery.beginAttempt(15_000L)
+
+        recovery.onPlayingStarted(15_000L)
+        assertTrue(recovery.onPlayingStopped(75_000L))
+        // 窗口重开：新的一次故障仍然从 15 s 判死开始，attempt 回到 1。
+        assertFalse(isDue(75_000L))
+        assertTrue(isDue(90_000L))
+        assertEquals(1, recovery.beginAttempt(90_000L).number)
+    }
+
+    @Test
+    fun `未记录健康起点时停止出声不清退避`() {
+        recovery.pauseForFailure(0L)
+        assertFalse(isDue(0L))
+        assertTrue(isDue(15_000L))
+        recovery.beginAttempt(15_000L)
+        assertFalse(recovery.onPlayingStopped(20_000L))
+        assertTrue(isDue(45_000L))
+        assertEquals(2, recovery.beginAttempt(45_000L).number)
+    }
+
     private fun isDue(nowMs: Long, playWhenReady: Boolean = true): Boolean =
         recovery.isAttemptDue(nowMs, recovery.wantsRecovery(nowMs, playWhenReady))
 }

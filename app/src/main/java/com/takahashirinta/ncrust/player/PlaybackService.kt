@@ -28,18 +28,24 @@ import android.media.AudioManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -55,12 +61,15 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.takahashirinta.ncrust.BuildConfig
 import com.takahashirinta.ncrust.NcrustApplication
 import com.takahashirinta.ncrust.account.TrialPlaybackSetting
 import com.takahashirinta.ncrust.auth.NeteaseTokenRefresher
 import com.takahashirinta.ncrust.qq.QqMusicSourceProvider
+import java.io.IOException
 import java.lang.ref.WeakReference
 import java.util.IdentityHashMap
 import com.takahashirinta.ncrust.bili.BiliAuthStore
@@ -227,6 +236,20 @@ class PlaybackService : MediaLibraryService() {
     private var lastLocalStallRepairRevision = -1
     /** R2：运行中 PCM 需求监听；随 Service 销毁取消，不做轮询。 */
     private var pcmDemandJob: Job? = null
+    /**
+     * v4.1.15：屏幕是否亮着。熄屏时强制关闭 audio offload。
+     *
+     * 之所以需要它：media3 在 offload 睡眠期间会主动放掉 partial wake lock
+     * （`playWhenReady && !isSleepingForOffload()`），厂商 ROM 一旦让 offload 回调迟到，
+     * 硬件缓冲排空、位置冻结 —— 正是「熄屏十几秒后断一下」的入口。熄屏改走软件解码后
+     * ExoPlayer 持续持锁，代价只是熄屏时几个百分点的 CPU。
+     */
+    private val screenInteractive = mutableStateOf(true)
+    private var screenStateReceiver: BroadcastReceiver? = null
+    /** 最近一次 loader 层错误的时刻与连续次数；用于把「等网络」与「真卡死」分开。 */
+    private var lastLoadErrorAtMs = 0L
+    private var loadErrorsSincePlayback = 0
+    private var lastDeferredStallLogAtMs = 0L
     private var isServiceStarted = false
     private var playbackTransitionJob: Job? = null
     private data class ServiceRestart(
@@ -559,11 +582,49 @@ class PlaybackService : MediaLibraryService() {
         AudioOffloadGate.PcmDemand(
             waveformEnabled = VisualizerSetting.state.value,
             motionNeedsAudioFeatures = MotionPrefs.effects.value.needsAudioFeatures,
+            screenInteractive = screenInteractive.value,
         )
 
     /** 启动时按当前需求设置一次；之后由 [observePcmDemand] 接管运行中变化。 */
     private fun applyOffloadPolicyForCurrentDemand() {
         applyOffloadPolicy(currentPcmDemand())
+    }
+
+    /**
+     * v4.1.15：跟踪屏幕亮灭，把「熄屏时禁用 offload」喂给 [currentPcmDemand]。
+     *
+     * 用一次性的系统广播而不是轮询：`ACTION_SCREEN_ON/OFF` 是显式广播，注册成本为零。
+     * 初值从 `PowerManager.isInteractive` 读，覆盖「服务在熄屏后被系统拉起」的路径
+     * （此时收不到 SCREEN_OFF）。
+     */
+    private fun observeScreenState() {
+        val power = getSystemService(POWER_SERVICE) as? PowerManager
+        screenInteractive.value = power?.isInteractive ?: true
+        screenStateReceiver?.let { runCatching { unregisterReceiver(it) } }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val interactive = when (intent?.action) {
+                    Intent.ACTION_SCREEN_ON -> true
+                    Intent.ACTION_SCREEN_OFF -> false
+                    else -> (getSystemService(POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
+                }
+                if (screenInteractive.value == interactive) return
+                screenInteractive.value = interactive
+                Log.i(
+                    "PlaybackService",
+                    "screen interactive=$interactive -> audio offload " +
+                        if (interactive) "eligible again" else "forced off (keep wake lock)",
+                )
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            screenStateReceiver = receiver
+        }.onFailure { Log.w("PlaybackService", "screen state receiver unavailable", it) }
     }
 
     /**
@@ -733,6 +794,9 @@ class PlaybackService : MediaLibraryService() {
         // 弱网/断网时不再重下（cache key 由 OfflineKeys 决定，见该文件 KDoc）。
         val mediaSourceFactory =
             DefaultMediaSourceFactory(OfflineAudioCache.dataSourceFactory(this), extractorsFactory)
+                // v4.1.15：瞬时读超时按 1/2/4/8/16/30 s 重试（最多 6 次，覆盖满 buffer 窗口），
+                // 避免一次 10 s 读超时就把整首（连同 30~60 s 缓冲和队列）判死。
+                .setLoadErrorHandlingPolicy(PlaybackLoadPolicy())
 
         player = ExoPlayer.Builder(this, renderersFactory, mediaSourceFactory)
             .setAudioAttributes(
@@ -770,6 +834,7 @@ class PlaybackService : MediaLibraryService() {
         // snapshotFlow 监听会立刻把 trackSelectionParameters 改到目标状态；media3 的
         // RendererConfiguration 随 offload 偏好变化 ⇒ 当前流会被重新选择/配置，PCM tee
         // 当场恢复，不需要重启 Service。监听不是轮询。
+        observeScreenState()
         applyOffloadPolicyForCurrentDemand()
         observePcmDemand()
 
@@ -896,9 +961,17 @@ class PlaybackService : MediaLibraryService() {
                 // 不在这里解除的话，一次 403、一次换号前的会员判定、甚至一次误判，都会把
                 // 这个档位从离线回放里摘掉，直到进程结束或清单被清空。
                 if (isPlaying) {
-                    resetPlaybackRecovery()
+                    // v4.1.15：出声只证明「这一小段是好的」。旧实现这里 `resetPlaybackRecovery()`
+                    // 会把退避阶梯和 30 分钟窗口一起清掉 ⇒ 「播几秒、断十几秒」的链路里退避永远
+                    // 停在第一档，复活退化成每 15 秒一次的换链节拍器（断音更密）。
+                    // 现在只记健康起点；连续 60 s 正常播放后由 onPlayingStopped 统一复位。
+                    onPlaybackConfirmed()
                     player.currentMediaItem?.localConfiguration?.uri?.toString()
                         ?.let { OfflineUrlStore.setPlaybackUsable(it, true) }
+                } else {
+                    if (playbackRecovery.onPlayingStopped(SystemClock.elapsedRealtime())) {
+                        Log.i("PlaybackService", "playback stayed healthy -> reset resurrect backoff")
+                    }
                 }
                 // B：暂停即预约释放封面位图，恢复播放则取消释放并补回封面。
                 if (isPlaying) onPlaybackActive()
@@ -1123,6 +1196,30 @@ class PlaybackService : MediaLibraryService() {
         // 音频输出层故障（听感"哒哒哒"爆鸣，严重时 AudioTrack 死掉、进度照跑但没声）
         // 不会走 onPlayerError, 这里单独接住并交给 ViewModel 的降档重试处理。
         player.addAnalyticsListener(object : AnalyticsListener {
+            /**
+             * v4.1.15：把「loader 正在重试」这件事记下来。
+             *
+             * [PlaybackLoadPolicy] 会在 10 s 读超时之后按 1/2/4/8/16/30 s 继续等，这期间
+             * 播放器是 BUFFERING、位置不动 —— 12 s 卡顿判据**会**判出卡顿并 `stop + prepare`，
+             * 把整条重试链打断。所以判据要先问一句「这是不是正在等网络」。
+             */
+            override fun onLoadError(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData,
+                error: IOException,
+                cancelable: Boolean,
+            ) {
+                lastLoadErrorAtMs = SystemClock.elapsedRealtime()
+                loadErrorsSincePlayback++
+                val retryDelay = PlaybackLoadPolicyRules.delayFor(error, loadErrorsSincePlayback)
+                Log.w(
+                    "PlaybackService",
+                    "load error #$loadErrorsSincePlayback ${error.javaClass.simpleName}: ${error.message} " +
+                        if (retryDelay == C.TIME_UNSET) "-> give up (deterministic failure)" else "-> retry in ${retryDelay}ms",
+                )
+            }
+
             override fun onAudioSinkError(
                 eventTime: AnalyticsListener.EventTime,
                 audioSinkError: Exception
@@ -2858,6 +2955,19 @@ class PlaybackService : MediaLibraryService() {
         if (ownsPlayback) onPlaybackError?.invoke(mediaSongId ?: -1L, failure, failedUri?.toString())
     }
 
+    /**
+     * v4.1.15：确认「真的出声了」时的收尾 —— 清掉失败快照与在飞复活，但**不动**退避阶梯。
+     * 阶梯的清零条件见 [PlaybackRecovery.onPlayingStopped]（连续 60 s 健康播放）。
+     */
+    private fun onPlaybackConfirmed() {
+        playbackRecovery.onPlayingStarted(SystemClock.elapsedRealtime())
+        loadErrorsSincePlayback = 0
+        failedPlayback = null
+        pausedControllerSourceFailure = null
+        playbackRecoveryJob?.cancel()
+        playbackRecoveryJob = null
+    }
+
     private fun resetPlaybackRecovery() {
         playbackRecovery.reset()
         failedPlayback = null
@@ -3974,6 +4084,14 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun handlePlaybackStall(positionMs: Long, bufferedMs: Long, state: Int) {
         val track = playingTrackKey() ?: return
+        // v4.1.15：loader 还在按 [PlaybackLoadPolicy] 重试时不要拆播放器 ——
+        // `stop + prepare` 会做废整条重试链，把「等 30 s 网络回来自动续上」变成「重新取链」。
+        val waitingOnLoader = PlaybackLoadPolicyRules.shouldDeferStallRepair(
+            inLoadRetry = lastLoadErrorAtMs > 0L &&
+                SystemClock.elapsedRealtime() - lastLoadErrorAtMs < PlaybackLoadPolicyRules.LOAD_RETRY_GRACE_MS,
+            buffering = state == Player.STATE_BUFFERING,
+        )
+        if (waitOnLoader(waitingOnLoader, positionMs, bufferedMs, state)) return
         Log.w(
             "PlaybackService",
             "Playback stalled at ${positionMs}ms, buffering=${state == Player.STATE_BUFFERING}, buffered=$bufferedMs",
@@ -3995,6 +4113,21 @@ class PlaybackService : MediaLibraryService() {
                 "delegate=${if (delegate != null) "viewmodel" else "none"}",
         )
         delegate?.invoke(track, positionMs)
+    }
+
+    /** 只负责「打一条日志、别重复刷屏」，判定本身在 [PlaybackLoadPolicyRules.shouldDeferStallRepair]。 */
+    private fun waitOnLoader(waiting: Boolean, positionMs: Long, bufferedMs: Long, state: Int): Boolean {
+        if (!waiting) return false
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastDeferredStallLogAtMs >= STALL_DIAG_INTERVAL_MS) {
+            lastDeferredStallLogAtMs = now
+            Log.i(
+                "PlaybackService",
+                "stall deferred: loader retrying (position=$positionMs buffered=$bufferedMs " +
+                    "state=${playbackStateName(state)} errors=$loadErrorsSincePlayback)",
+            )
+        }
+        return true
     }
 
     private fun playbackStateName(state: Int): String = when (state) {
@@ -4424,6 +4557,8 @@ class PlaybackService : MediaLibraryService() {
         // R2：显式停掉 PCM 需求监听，避免已销毁的服务继续持有 snapshot observer。
         pcmDemandJob?.cancel()
         pcmDemandJob = null
+        screenStateReceiver?.let { runCatching { unregisterReceiver(it) } }
+        screenStateReceiver = null
         scope.cancel()
         // v3.3.0 · 桌面播放卡片：服务退出后桌面上的那张卡片必须跟着「停」下来。
         // 走**落盘状态**而不是 push()：此刻 player 已 release、位图已丢，

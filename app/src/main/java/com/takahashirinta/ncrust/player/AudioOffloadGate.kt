@@ -46,10 +46,24 @@ object AudioOffloadGate {
         val waveformEnabled: Boolean,
         /** 界面动效是否需要音频特征（`MotionEffects.needsAudioFeatures`）。 */
         val motionNeedsAudioFeatures: Boolean,
+        /**
+         * v4.1.15：屏幕是否亮着。熄屏时**一律**不启用 offload。
+         *
+         * 依据（media3 1.9.0 字节码核实，不是文档推断）：offload 睡眠期间
+         * `ExoPlayerImpl.updateWakeAndWifiLock()` 会把 `stayAwake` 置成
+         * `playWhenReady && !isSleepingForOffload()` —— 也就是**主动放掉那把 partial
+         * wake lock**，把「CPU 可以睡」交给硬件解码器。厂商 ROM 在熄屏省电时一旦让
+         * AudioTrack 的 offload 回调迟到，硬件缓冲排空、位置冻结，就落进 12 s 卡顿判据
+         * （见 `PlaybackStallDetector`），表现为「熄屏十几秒后断一下」。
+         *
+         * 熄屏时关掉 offload ⇒ 走软件解码 + 应用侧 PCM 链 ⇒ ExoPlayer 正常持锁，
+         * 这是「熄屏不欠载」的硬前提，代价只是熄屏时多几个百分点的 CPU。
+         */
+        val screenInteractive: Boolean = true,
     ) {
-        /** 只要任一路需要 PCM，offload 就不能开。 */
+        /** 只要任一路需要 PCM，或者屏幕已经熄灭，offload 就不能开。 */
         val requiresPcm: Boolean
-            get() = waveformEnabled || motionNeedsAudioFeatures
+            get() = waveformEnabled || motionNeedsAudioFeatures || !screenInteractive
     }
 
     /** 对播放器 track selection 的下一步动作。 */
