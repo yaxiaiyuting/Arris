@@ -12,8 +12,8 @@
 
 **Arris 是 [GuitaristRin/Ncrust](https://github.com/GuitaristRin/Ncrust) 的 GPLv3 fork（v3.4.8 起改名），由 [yaxiaiyuting](https://github.com/yaxiaiyuting) 维护。上游原始代码以 MIT 许可发布，本 fork 的修改与新增部分以 GPLv3 分发。**
 
-[![Version](https://img.shields.io/badge/version-4.1.14--gpl-brightgreen?style=flat-square)](https://github.com/yaxiaiyuting/Arris/releases)
-[![APK](https://img.shields.io/badge/APK-10.33%20MiB-blue?style=flat-square)](https://github.com/yaxiaiyuting/Arris/releases)
+[![Version](https://img.shields.io/badge/version-4.1.15--gpl-brightgreen?style=flat-square)](https://github.com/yaxiaiyuting/Arris/releases)
+[![APK](https://img.shields.io/badge/APK-10.46%20MiB-blue?style=flat-square)](https://github.com/yaxiaiyuting/Arris/releases)
 [![API](https://img.shields.io/badge/API-29%2B-green?style=flat-square&logo=android)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-purple?style=flat-square&logo=kotlin)](https://kotlinlang.org)
 [![Compose](https://img.shields.io/badge/Compose-BOM%202024.12-blue?style=flat-square&logo=jetpackcompose)](https://developer.android.com/jetpack/compose)
@@ -38,6 +38,7 @@
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| **4.1.15** | 2026-12-11 | 熄屏 + 耳机间歇掉播：一次 10s 读超时不再清空整首（瞬时错误按 1/2/4/8/16/30s 重试，403 立刻重取链）、卡顿自愈不与 loader 抢、出声不再清零复活退避、熄屏强制关 offload 以持续持锁；主线并入源码重构线（车机离线队列 / 换网取链 / 续播断点） |
 | **4.1.14** | 2026-11-27 | 后台复活链路加固：网络恢复后 2 秒内自动重试（实测 1.5s 恢复播放）、退避不再被「重推同一首」清零、播放启停日志带上 reason/suppression |
 | **4.1.13** | 2026-11-25 | 修 4.1.12 搜索页筛选档浮在结果行上（`只看 ncm/qm/B站` 压住第一行）；其余同 4.1.12，**4.1.12 请跳过** |
 | **4.1.12** | 2026-11-25 | 库页表头随拖动收起（听歌识曲/一起听/搜索框/tab 条都能滑走）、单曲本地搜索与「加载更多」、艺人页单曲从 30 首提到最多 200 首、识曲结果点按即播长按搜索、下拉刷新指示器改悬浮层 |

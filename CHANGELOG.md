@@ -3,6 +3,21 @@
 > 本 fork（**Arris**，上游为 [GuitaristRin/Ncrust](https://github.com/GuitaristRin/Ncrust)）的完整版本历史。
 > [README](README.md) 的「版本历史」只列一句话亮点，**逐版本详解在这里**。
 >
+## v4.1.15-gpl — 熄屏 + 耳机间歇掉播：一次读超时不再判死整首歌（2026-12-11）
+
+主线 · Android 10 及以上 · versionCode 249 · 正式版
+
+- **一次 10 s 读超时不再清空整首歌**：media3 默认策略是 3 次重试、间隔 0/1/2 s，配 `MediaHttp` 的 10 s 读超时，约 **10–16 s** 就走 `onPlayerError`，服务随即 `stop() + clearMediaItems()` —— 把还剩 30~60 s 的缓冲、队列和音频焦点一起扔掉。熄屏后 Wi-Fi 省电 / 复用连接被 NAT 静默丢弃正好触发这条链，用户听到的就是「播几秒，十几秒后掉」。新增 `PlaybackLoadPolicy`：瞬时传输错误按 1/2/4/8/16/30 s 继续等（最多 6 次，合计 61 s ≈ 满 buffer 窗口），403/404/416 这类确定性失败仍立刻交回上层去重新取链。
+- **卡顿自愈不再和 loader 抢**：12 s 卡顿判据原本会在 loader 重试期间 `stop → seekTo → prepare`，把整条重试链作废、把「等 30 s 网络回来自动续上」变成「重新取链」。现在判据在「刚报过 load error + 仍 BUFFERING」的 90 s 窗口内让路，只留一条 `stall deferred` 日志。
+- **出声不再清零复活退避**：旧实现 `if (isPlaying) resetPlaybackRecovery()` 把 `attempts` 与 30 分钟窗口一起清掉，「播几秒 → 断十几秒 → 再播几秒」的链路里退避永远停在 15 s 一档，复活退化成每 15 秒一次的换链节拍器。现在出声只记健康起点，**连续健康播放 ≥60 s** 才把下一次故障当成新事件；熄屏没有触摸去重置取链额度时，阶梯终于能累进。
+- **熄屏强制关闭 audio offload**：media3 在 offload 睡眠期间会主动放掉 partial wake lock（`stayAwake = playWhenReady && !isSleepingForOffload()`）。用户关掉「音频可视化 / 界面动效」后 offload 会在运行中打开，熄屏时一旦 offload 回调迟到，硬件缓冲排空、位置冻结，正好落进 12 s 判据。现在熄屏一律走软件解码，ExoPlayer 持续持锁，代价只是熄屏时几个百分点的 CPU。
+- **可观测性**：新增 `onLoadError` 日志（错误类型 / 第几次 / 下一次退避或放弃）与 `screen interactive=...` 日志，下一次真机复现可以一眼分清「在读超时重试」和「已经判死重取链」。
+- **主线并入源码重构线**：`refactor/arris-source` 的 172 个提交合并进 master（车机离线点播 / 追加 / 换源、默认网络交接后的重新取链、服务重建后的续播断点与离线缓存归属），与上面四条播放修复同批出包。
+
+验证：全量 JVM **3812 例 / 0 失败 / 6 跳过**（374 suites）；`lintDebug` 零 error、`compileReleaseKotlin` 与 `assembleRelease` 通过。真机「熄屏 + 耳机」对照**未做**（本轮无可用设备），复现步骤与必看字段见 [docs/verification/v4.1.15/VERIFICATION.md](docs/verification/v4.1.15/VERIFICATION.md)。
+
+[GitHub Release](https://github.com/yaxiaiyuting/Arris/releases/tag/v4.1.15-gpl) · [官网直链](https://arris.de5.net/get/Arris-v4.1.15-gpl.apk)
+
 ## v4.1.14-gpl — 后台播放的复活链路：退避不再被清零、网络恢复立刻重试（2026-11-27）
 
 主线 · Android 10 及以上 · versionCode 248 · 正式版
