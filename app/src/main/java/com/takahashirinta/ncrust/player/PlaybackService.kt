@@ -1204,8 +1204,6 @@ class PlaybackService : MediaLibraryService() {
                 onSongTransitioned?.invoke(auto)
             }
         })
-        // 音频输出层故障（听感"哒哒哒"爆鸣，严重时 AudioTrack 死掉、进度照跑但没声）
-        // 不会走 onPlayerError, 这里单独接住并交给 ViewModel 的降档重试处理。
         player.addAnalyticsListener(object : AnalyticsListener {
             /**
              * v4.1.15：把「loader 正在重试」这件事记下来。
@@ -1235,10 +1233,10 @@ class PlaybackService : MediaLibraryService() {
                 eventTime: AnalyticsListener.EventTime,
                 audioSinkError: Exception
             ) {
-                val failedUri = player.currentMediaItem?.localConfiguration?.uri
-                Log.e("PlaybackService", "AudioSink error: ${audioSinkError.message}", audioSinkError)
-                // v2.2.1 · P0：输出链故障同样先 stop（reset sink + 释放音频焦点）再上报。
-                handleFailedMedia(failureOf(audioSinkError), failedUri)
+                // Media3 can recover from a timestamp discontinuity or recreate an AudioTrack.
+                // Only onPlayerError confirms a fatal failure. A frozen clock has its own watchdog.
+                Log.w("PlaybackService", "AudioSink diagnostic: ${audioSinkError.javaClass.simpleName} " +
+                    "state=${playbackStateName(player.playbackState)} position=${eventTime.currentPlaybackPositionMs}")
             }
         })
         createNotificationChannel()
@@ -2905,18 +2903,6 @@ class PlaybackService : MediaLibraryService() {
             causeClass = root.javaClass.name,
             causeMessage = root.message,
             httpResponseCode = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode,
-        )
-    }
-
-    /** 同上，用于 `onAudioSinkError` 那条路径（拿到的是裸 Exception）。 */
-    private fun failureOf(error: Exception): PlaybackFailure {
-        val root = generateSequence(error as Throwable) { it.cause }
-            .lastOrNull { it.cause == null } ?: error
-        return PlaybackFailure(
-            errorCode = PlaybackException.ERROR_CODE_UNSPECIFIED,
-            errorCodeName = "AUDIO_SINK_ERROR",
-            causeClass = root.javaClass.name,
-            causeMessage = root.message,
         )
     }
 

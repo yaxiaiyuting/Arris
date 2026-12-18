@@ -25,6 +25,7 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.ContentMetadataMutations
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.session.MediaButtonReceiver
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -171,6 +172,37 @@ class BackgroundQueueTest {
                 }
                 val notifications = requireNotNull(app.getSystemService(android.app.NotificationManager::class.java))
                 assertEquals(1, notifications.activeNotifications.count { it.id == 1 })
+            } finally {
+                main { app.playback.stopService() }
+            }
+        }
+    }
+
+    @Test
+    fun recoverableAudioSinkEventInBackgroundKeepsPlayingAndPreloadedItems() {
+        val tracks = prepareTracks(gapless = true)
+        launchQueue(tracks).use { scenario ->
+            try {
+                awaitPlaying(tracks.first().id)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                await("The next item is preloaded") { service.player.mediaItemCount == 2 }
+                switchToSettings(scenario)
+                val position = onMain { service.player.currentPosition }
+                await("Playback advances in the background") { service.player.currentPosition > position + 500 }
+                val before = onMain {
+                    val player = service.player
+                    val items = List(player.mediaItemCount, player::getMediaItemAt)
+                    // A renderer diagnostic can arrive without a fatal Player.Listener error.
+                    player.analyticsCollector.onAudioSinkError(AudioSink.UnexpectedDiscontinuityException(400_000, 0))
+                    items
+                }
+                assertEquals(before, onMain { List(service.player.mediaItemCount, service.player::getMediaItemAt) })
+                await("The same item keeps advancing after the output diagnostic") {
+                    service.player.isPlaying && service.playingTrackKey()?.id == tracks.first().id &&
+                        service.player.currentPosition > position + 1_500
+                }
+                finishCurrentTrack()
+                awaitPlaying(tracks[1].id)
             } finally {
                 main { app.playback.stopService() }
             }

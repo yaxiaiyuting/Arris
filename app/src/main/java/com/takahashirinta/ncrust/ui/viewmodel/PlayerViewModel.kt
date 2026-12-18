@@ -2225,7 +2225,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         qualityRetryGuard.onFailure(now)
 
         // 同一 (歌 @ 档位) 在 1.5s 内的重复错误视为同一次故障 —— ExoPlayer 在拆链时
-        // 可能连报几次（onPlayerError + onAudioSinkError），不能各算一次重试额度。
+        // 可能连报几次致命错误，不能各算一次重试额度。
         val dedupeKey = "$songId@${lastRequestedLevel.ifEmpty { lastPlayedLevel }}"
         if (dedupeKey == lastErrorKey && now - lastErrorHandledAt < 1_500L) return
         lastErrorKey = dedupeKey
