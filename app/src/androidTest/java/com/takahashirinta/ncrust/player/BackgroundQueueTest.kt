@@ -311,6 +311,44 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun screenOffKeepsTheMediaNotificationAndQueueAfterTrim() {
+        // Only the dedicated, unlocked AVD should receive sleep/trim shell commands.
+        org.junit.Assume.assumeTrue(
+            InstrumentationRegistry.getArguments().getString("screenOffAvd") == "true" &&
+                Build.HARDWARE in setOf("ranchu", "goldfish"),
+        )
+        fun shell(command: String) =
+            ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+                .bufferedReader().use { it.readText() }.trim()
+        val power = requireNotNull(app.getSystemService(android.os.PowerManager::class.java))
+        val notifications = requireNotNull(app.getSystemService(android.app.NotificationManager::class.java))
+        val tracks = prepareTracks(gapless = true)
+        launchQueue(tracks).use { scenario ->
+            try {
+                awaitPlaying(tracks.first().id)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                switchToSettings(scenario)
+                shell("input keyevent KEYCODE_SLEEP")
+                await("Screen off") { !power.isInteractive }
+                assertEquals("", shell("am send-trim-memory ${app.packageName} RUNNING_CRITICAL"))
+                repeat(tracks.size * 3) { index ->
+                    awaitPlaying(tracks[(index + 1) % tracks.size].id, timeoutMs = 35_000L)
+                    assertFalse(power.isInteractive)
+                    assertTrue(onMain {
+                        PlaybackService.instance === service && app.playback.showPause.value &&
+                            service.foregroundServiceType == ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    })
+                    assertEquals(1, notifications.activeNotifications.count { it.id == 1 })
+                }
+            } finally {
+                shell("input keyevent KEYCODE_WAKEUP")
+                shell("wm dismiss-keyguard")
+                main { app.playback.stopService() }
+            }
+        }
+    }
+
+    @Test
     fun recoverableAudioSinkEventInBackgroundKeepsPlayingAndPreloadedItems() {
         val tracks = prepareTracks(gapless = true)
         launchQueue(tracks).use { scenario ->
