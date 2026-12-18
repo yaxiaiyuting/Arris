@@ -1289,12 +1289,6 @@ class PlaybackService : MediaLibraryService() {
         getLongExtra("roomGeneration", -1L).takeIf { hasExtra("roomGeneration") }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val result = handleStartCommand(intent, flags, startId)
-        restartArmed = result == START_STICKY
-        return result
-    }
-
-    private fun handleStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // MediaButtonReceiver uses startForegroundService. Media3 dispatches the key
         // asynchronously, so waiting for a URL, a controller or READY can crash the process.
         if (intent?.action == Intent.ACTION_MEDIA_BUTTON && intent.startsPlayback()) {
@@ -1309,10 +1303,17 @@ class PlaybackService : MediaLibraryService() {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     isServiceStarted = false
                 }
+                restartArmed = false
                 return START_NOT_STICKY
             }
         }
         val platformResult = super.onStartCommand(intent, flags, startId)
+        val result = handleStartCommand(intent, startId, platformResult)
+        restartArmed = result == START_STICKY
+        return result
+    }
+
+    private fun handleStartCommand(intent: Intent?, startId: Int, platformResult: Int): Int {
         if (intent == null) return resumeSystemRestart(startId)
         // Public media-session commands remain handled by Media3; custom start extras are private.
         if (!PlaybackCommands.authorized(intent)) {
