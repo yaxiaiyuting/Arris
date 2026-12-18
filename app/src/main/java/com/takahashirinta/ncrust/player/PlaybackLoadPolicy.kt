@@ -15,6 +15,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import java.io.IOException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
@@ -81,13 +82,15 @@ internal object PlaybackLoadPolicyRules {
     fun isTransient(exception: IOException): Boolean = when (exception) {
         is HttpDataSource.InvalidResponseCodeException -> isTransientStatus(exception.responseCode)
 
+        is HttpDataSource.InvalidContentTypeException -> false
         is HttpDataSource.HttpDataSourceException -> true
 
         is SocketTimeoutException,
+        is SocketException,
         is UnknownHostException,
         -> true
 
-        else -> true
+        else -> false
     }
 
     /**
@@ -103,6 +106,41 @@ internal object PlaybackLoadPolicyRules {
     }
 }
 
+/** Main-thread ownership of a retry. Late events for a preload or an old load cannot release it. */
+internal class PlaybackLoadRetry {
+    private var task: Long? = null
+    private var lastErrorMs: Long? = null
+    @Volatile private var routeChangedAtMs = Long.MIN_VALUE
+
+    fun routeChanged(nowMs: Long) {
+        routeChangedAtMs = nowMs
+    }
+
+    // A load can start while Media3 still has a placeholder period. Compare its actual
+    // start time with the route change, even when onLoadStarted could not identify it.
+    fun needsHandover(startedAtMs: Long): Boolean = startedAtMs < routeChangedAtMs
+
+    fun retrying(taskId: Long, nowMs: Long) {
+        task = taskId
+        lastErrorMs = nowMs
+    }
+
+    fun finished(taskId: Long) {
+        if (task == taskId) reset()
+    }
+
+    fun reset() {
+        task = null
+        lastErrorMs = null
+    }
+
+    fun shouldWait(nowMs: Long, buffering: Boolean): Boolean =
+        PlaybackLoadPolicyRules.shouldDeferStallRepair(
+            lastErrorMs?.let { nowMs - it in 0 until PlaybackLoadPolicyRules.LOAD_RETRY_GRACE_MS } == true,
+            buffering,
+        )
+}
+
 /**
  * 把 [PlaybackLoadPolicyRules] 接到 media3 的 loader 上。
  *
@@ -112,6 +150,7 @@ internal object PlaybackLoadPolicyRules {
 @OptIn(UnstableApi::class)
 internal class PlaybackLoadPolicy(
     private val delegate: LoadErrorHandlingPolicy = DefaultLoadErrorHandlingPolicy(),
+    private val needsNetworkRecovery: (Long) -> Boolean = { false },
 ) : LoadErrorHandlingPolicy {
 
     override fun getFallbackSelectionFor(
@@ -124,8 +163,14 @@ internal class PlaybackLoadPolicy(
         loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
     ): Long {
         val exception = loadErrorInfo.exception
-        if (exception !is IOException || !PlaybackLoadPolicyRules.isTransient(exception)) {
+        if (!PlaybackLoadPolicyRules.isTransient(exception)) {
             return delegate.getRetryDelayMsFor(loadErrorInfo)
+        }
+        // Preserve buffered audio. After the buffer runs out and a retry on a lost or
+        // replaced route has failed, let the service recover on the current network.
+        val event = loadErrorInfo.loadEventInfo
+        if (loadErrorInfo.errorCount >= 2 && needsNetworkRecovery(event.elapsedRealtimeMs - event.loadDurationMs)) {
+            return C.TIME_UNSET
         }
         return PlaybackLoadPolicyRules.delayFor(exception, loadErrorInfo.errorCount)
     }

@@ -5116,6 +5116,53 @@ class BackgroundQueueTest {
 
     private fun sendAudioUnavailable(socket: Socket) = sendAudioFailure(socket, "503 Service Unavailable")
 
+    @Test
+    fun backgroundBufferingLetsTheOriginalLoadRetryWithoutReplacingTheSong() {
+        val starter = prepareTracks(gapless = false).first()
+        val id = 963_045L
+        val attempts = AtomicInteger()
+        val lookups = AtomicInteger()
+        val audio = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
+        val original = requireNotNull(SourceRouter.provider(MusicSource.NETEASE))
+        assertTrue(OfflineAudioCache.removeSong(app, id))
+        fun respond(socket: Socket) {
+            if (attempts.incrementAndGet() <= 5) return sendAudioUnavailable(socket)
+            socket.getOutputStream().apply {
+                write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: ${audio.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                write(audio)
+                flush()
+            }
+        }
+        withFailingAudioServer(::respond, ::respond) { port ->
+            withOnlineFixtureQueue(listOf(starter)) { scenario ->
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                val url = OfflineKeys.withKey("http://127.0.0.1:$port/retry.wav", id, "higher")
+                try {
+                    switchToSettings(scenario)
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                lookups.incrementAndGet()
+                                return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                            }
+                        })
+                        assertTrue(service.submitResolvedPlayback(PlaybackCommands.intent(app)
+                            .putExtra("url", url).putExtra("songId", id).putExtra("title", "后台缓冲夹具")))
+                    }
+                    awaitPlaying(id, timeoutMs = 45_000L)
+                    assertEquals("The service must not race Media3's retry", 0, lookups.get())
+                    assertEquals(6, attempts.get())
+                    assertEquals(url, onMain { service.player.currentMediaItem?.localConfiguration?.uri.toString() })
+                } finally {
+                    main {
+                        SourceRouter.register(original)
+                        app.playback.stopService()
+                    }
+                }
+            }
+        }
+    }
+
     private fun sendAudioFailure(socket: Socket, status: String) {
         val response = "HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         socket.getOutputStream().apply {

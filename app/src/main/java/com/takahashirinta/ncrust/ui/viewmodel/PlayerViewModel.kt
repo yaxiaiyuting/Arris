@@ -349,8 +349,10 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             recovery.needsRecovery(isBuffering.value || stalledPositionMs != null) &&
                 it.track == currentTrack && playGate.isCurrent(it.revision) && it.stillOwnsRoom()
         } ?: return
+        // A delayed network callback may run after a fresh load has already begun retrying.
+        // Leave that load in charge until it succeeds or reports a real failure.
         if (stalledPositionMs == null && !recovery.resolving && !recovery.waiting &&
-            service?.isActivelyBuffering() != true
+            (service?.isActivelyBuffering() != true || service.isRetryingBufferedLoad())
         ) return
         if (stalledPositionMs != null &&
             service?.reprepareStalledItem(saved.track, stalledPositionMs) == true

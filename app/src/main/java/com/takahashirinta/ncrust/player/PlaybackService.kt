@@ -249,9 +249,9 @@ class PlaybackService : MediaLibraryService() {
      */
     private val screenInteractive = mutableStateOf(true)
     private var screenStateReceiver: BroadcastReceiver? = null
-    /** 最近一次 loader 层错误的时刻与连续次数；用于把「等网络」与「真卡死」分开。 */
-    private var lastLoadErrorAtMs = 0L
-    private var loadErrorsSincePlayback = 0
+    private val loadRetry = PlaybackLoadRetry()
+    // The load policy runs on ExoPlayer's playback thread. Never query the player from it.
+    @Volatile private var waitingForAudio = false
     private var lastDeferredStallLogAtMs = 0L
     private var isServiceStarted = false
     private var restartArmed = false
@@ -800,7 +800,9 @@ class PlaybackService : MediaLibraryService() {
             DefaultMediaSourceFactory(OfflineAudioCache.dataSourceFactory(this), extractorsFactory)
                 // v4.1.15：瞬时读超时按 1/2/4/8/16/30 s 重试（最多 6 次，覆盖满 buffer 窗口），
                 // 避免一次 10 s 读超时就把整首（连同 30~60 s 缓冲和队列）判死。
-                .setLoadErrorHandlingPolicy(PlaybackLoadPolicy())
+                .setLoadErrorHandlingPolicy(PlaybackLoadPolicy { startedAtMs ->
+                    waitingForAudio && (loadRetry.needsHandover(startedAtMs) || !NetworkAvailability.isOnline(this))
+                })
 
         player = ExoPlayer.Builder(this, renderersFactory, mediaSourceFactory)
             .setAudioAttributes(
@@ -884,6 +886,7 @@ class PlaybackService : MediaLibraryService() {
                 publishStreamBitrate()
             }
             override fun onPlaybackStateChanged(state: Int) {
+                waitingForAudio = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) publishStreamBitrate()
                 if (state == Player.STATE_ENDED) {
                     playingTrackKey()?.id?.let { PlaybackStateManager.clearSongPosition(this@PlaybackService, it) }
@@ -1041,6 +1044,7 @@ class PlaybackService : MediaLibraryService() {
                 mediaItem: androidx.media3.common.MediaItem?,
                 reason: Int
             ) {
+                loadRetry.reset()
                 bitrateFileLength.reset()
                 // 现在**所有**过渡都上报（AUTO / 手动 setMediaItem / 系统媒体控件 / 车机
                 // seek）。只处理 AUTO 会让 UI 的 currentSongId 停在上一首，应用队列索引
@@ -1205,6 +1209,9 @@ class PlaybackService : MediaLibraryService() {
             }
         })
         player.addAnalyticsListener(object : AnalyticsListener {
+            private fun AnalyticsListener.EventTime.isCurrentLoad(): Boolean =
+                windowIndex == currentWindowIndex && mediaPeriodId == currentMediaPeriodId
+
             /**
              * v4.1.15：把「loader 正在重试」这件事记下来。
              *
@@ -1217,16 +1224,26 @@ class PlaybackService : MediaLibraryService() {
                 loadEventInfo: LoadEventInfo,
                 mediaLoadData: MediaLoadData,
                 error: IOException,
-                cancelable: Boolean,
+                wasCanceled: Boolean,
             ) {
-                lastLoadErrorAtMs = SystemClock.elapsedRealtime()
-                loadErrorsSincePlayback++
-                val retryDelay = PlaybackLoadPolicyRules.delayFor(error, loadErrorsSincePlayback)
-                Log.w(
-                    "PlaybackService",
-                    "load error #$loadErrorsSincePlayback ${error.javaClass.simpleName}: ${error.message} " +
-                        if (retryDelay == C.TIME_UNSET) "-> give up (deterministic failure)" else "-> retry in ${retryDelay}ms",
-                )
+                val current = eventTime.isCurrentLoad()
+                val task = loadEventInfo.loadTaskId
+                if (wasCanceled) loadRetry.finished(task)
+                else if (current) loadRetry.retrying(task, SystemClock.elapsedRealtime())
+                Log.w("PlaybackService", "load error task=$task current=$current retrying=${!wasCanceled} " +
+                    "type=${error.javaClass.simpleName} http=${(error as? HttpDataSource.InvalidResponseCodeException)?.responseCode}")
+            }
+
+            override fun onLoadCompleted(
+                eventTime: AnalyticsListener.EventTime, loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData,
+            ) {
+                loadRetry.finished(loadEventInfo.loadTaskId)
+            }
+
+            override fun onLoadCanceled(
+                eventTime: AnalyticsListener.EventTime, loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData,
+            ) {
+                loadRetry.finished(loadEventInfo.loadTaskId)
             }
 
             override fun onAudioSinkError(
@@ -1248,8 +1265,11 @@ class PlaybackService : MediaLibraryService() {
         // 网络恢复后下一次采样可绕过退避，仍受本轮恢复窗口约束。
         scope.launch {
             val routes = DefaultNetworkObserver(this@PlaybackService)
-            PlaybackTransportRefresh.rememberInitialRoute(routes.snapshot())
+            var previousRoute = routes.snapshot()
+            PlaybackTransportRefresh.rememberInitialRoute(previousRoute)
             routes.changes().collect { route ->
+                if (!previousRoute.isSameDefaultRoute(route)) loadRetry.routeChanged(SystemClock.elapsedRealtime())
+                previousRoute = route
                 PlaybackTransportRefresh.refresh(routes)
                 if (route.online) {
                     val previous = playbackRecovery.resetBackoff()
@@ -3017,7 +3037,6 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun onPlaybackConfirmed() {
         playbackRecovery.onPlayingStarted(SystemClock.elapsedRealtime())
-        loadErrorsSincePlayback = 0
         failedPlayback = null
         pausedControllerSourceFailure = null
         playbackRecoveryJob?.cancel()
@@ -3062,6 +3081,7 @@ class PlaybackService : MediaLibraryService() {
     /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
     private fun canRecoverPlayback(nowMs: Long): Boolean {
         if (activeOfflineBrowseSelection() != null) return false
+        if (loadRetry.shouldWait(nowMs, player.playbackState == Player.STATE_BUFFERING)) return false
         if (player.isPlaying || player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return false
         // Media3 can prepare an empty timeline while handling a controller Play command.
         val hasSource = if (player.currentMediaItem == null) failedPlayback != null else player.playbackState != Player.STATE_ENDED
@@ -4033,6 +4053,9 @@ class PlaybackService : MediaLibraryService() {
         player.playbackState == Player.STATE_BUFFERING && hasActivePlaybackIntent() &&
             player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
 
+    internal fun isRetryingBufferedLoad(): Boolean =
+        loadRetry.shouldWait(SystemClock.elapsedRealtime(), player.playbackState == Player.STATE_BUFFERING)
+
     /** One same-item restart when buffered audio or a READY clock has stopped reaching the sink. */
     internal fun reprepareStalledItem(track: TrackKey, positionMs: Long): Boolean {
         val revision = playRequestGeneration.current
@@ -4108,7 +4131,9 @@ class PlaybackService : MediaLibraryService() {
         )
         if (reading.stalled && activeOfflineBrowseSelection() == null) handlePlaybackStall(positionMs, bufferedMs, state)
         val failedSource = failedPlayback?.takeIf { it.sourceRecovery != null }
-        val canRecover = canRecoverPlayback(nowMs)
+        // Slow but advancing buffers are healthy. Neither the 12s repair nor the 15s URL
+        // recovery may preempt the active load or mistake progress for a dead connection.
+        val canRecover = !reading.advanced && canRecoverPlayback(nowMs)
         if (failedSource != null && !NetworkAvailability.isOnline(this)) {
             if (canRecover) launchPlaybackRecovery(nowMs, failedSource)
         } else if (playbackRecovery.isAttemptDue(nowMs, canRecover, confirmedReadFailure = waitingForUncachedAudio)) {
@@ -4152,12 +4177,16 @@ class PlaybackService : MediaLibraryService() {
         val track = playingTrackKey() ?: return
         // v4.1.15：loader 还在按 [PlaybackLoadPolicy] 重试时不要拆播放器 ——
         // `stop + prepare` 会做废整条重试链，把「等 30 s 网络回来自动续上」变成「重新取链」。
-        val waitingOnLoader = PlaybackLoadPolicyRules.shouldDeferStallRepair(
-            inLoadRetry = lastLoadErrorAtMs > 0L &&
-                SystemClock.elapsedRealtime() - lastLoadErrorAtMs < PlaybackLoadPolicyRules.LOAD_RETRY_GRACE_MS,
-            buffering = state == Player.STATE_BUFFERING,
-        )
-        if (waitOnLoader(waitingOnLoader, positionMs, bufferedMs, state)) return
+        val now = SystemClock.elapsedRealtime()
+        if (loadRetry.shouldWait(now, state == Player.STATE_BUFFERING)) {
+            // The detector reports only once per stall. Arm it again for a lost loader callback.
+            stallDetector.reset()
+            if (now - lastDeferredStallLogAtMs >= STALL_DIAG_INTERVAL_MS) {
+                lastDeferredStallLogAtMs = now
+                Log.i("PlaybackService", "stall deferred: loader retrying position=$positionMs buffered=$bufferedMs")
+            }
+            return
+        }
         Log.w(
             "PlaybackService",
             "Playback stalled at ${positionMs}ms, buffering=${state == Player.STATE_BUFFERING}, buffered=$bufferedMs",
@@ -4179,21 +4208,6 @@ class PlaybackService : MediaLibraryService() {
                 "delegate=${if (delegate != null) "viewmodel" else "none"}",
         )
         delegate?.invoke(track, positionMs)
-    }
-
-    /** 只负责「打一条日志、别重复刷屏」，判定本身在 [PlaybackLoadPolicyRules.shouldDeferStallRepair]。 */
-    private fun waitOnLoader(waiting: Boolean, positionMs: Long, bufferedMs: Long, state: Int): Boolean {
-        if (!waiting) return false
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastDeferredStallLogAtMs >= STALL_DIAG_INTERVAL_MS) {
-            lastDeferredStallLogAtMs = now
-            Log.i(
-                "PlaybackService",
-                "stall deferred: loader retrying (position=$positionMs buffered=$bufferedMs " +
-                    "state=${playbackStateName(state)} errors=$loadErrorsSincePlayback)",
-            )
-        }
-        return true
     }
 
     private fun playbackStateName(state: Int): String = when (state) {

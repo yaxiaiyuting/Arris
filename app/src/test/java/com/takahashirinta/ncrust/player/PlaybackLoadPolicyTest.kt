@@ -26,6 +26,40 @@ import java.net.UnknownHostException
  * 这里把「瞬时错误要等、确定性错误要立刻放弃」钉死在纯逻辑层：阈值改动会直接让用例变红。
  */
 class PlaybackLoadPolicyTest {
+    @Test
+    fun onlyTheCurrentRetryCanBlockRepairs() {
+        val retry = PlaybackLoadRetry()
+        assertFalse(retry.shouldWait(0L, buffering = true))
+        retry.retrying(1L, 1L)
+        assertFalse(retry.shouldWait(2L, buffering = false))
+        retry.finished(2L)
+        assertTrue(retry.shouldWait(2L, buffering = true))
+        assertFalse(retry.shouldWait(1L + PlaybackLoadPolicyRules.LOAD_RETRY_GRACE_MS, buffering = true))
+        retry.retrying(1L, 100_000L)
+        retry.finished(1L)
+        assertFalse(retry.shouldWait(100_001L, buffering = true))
+    }
+
+    @Test
+    fun networkHandoverOnlyAppliesToLoadsThatStartedOnThePreviousRoute() {
+        val retry = PlaybackLoadRetry()
+        assertFalse(retry.needsHandover(10L))
+        retry.routeChanged(11L)
+        retry.retrying(1L, 15L)
+        assertTrue(retry.needsHandover(10L))
+        assertFalse(retry.needsHandover(11L))
+        retry.reset()
+        assertFalse(retry.shouldWait(16L, buffering = true))
+        assertFalse(retry.needsHandover(12L))
+    }
+
+    @Test
+    fun localFileAndParsingFailuresDoNotGetTheNetworkRetryLadder() {
+        assertFalse(PlaybackLoadPolicyRules.isTransient(java.io.FileNotFoundException()))
+        assertFalse(PlaybackLoadPolicyRules.isTransient(java.io.IOException("invalid format")))
+        assertTrue(PlaybackLoadPolicyRules.isTransient(java.net.SocketException("reset")))
+    }
+
 
     @Test
     fun `瞬时读超时按一到三十秒递增重试六次`() {
