@@ -3,6 +3,8 @@ package com.takahashirinta.ncrust.auth
 import android.content.Context
 import android.os.SystemClock
 import com.takahashirinta.ncrust.network.RetrofitClient
+import com.takahashirinta.ncrust.network.isNeteaseMusic
+import com.takahashirinta.ncrust.network.neteaseCookiePairs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
@@ -64,16 +66,18 @@ object NeteaseTokenRefresher {
             try {
                 val response = RetrofitClient.refreshNeteaseSession(started.cookie.orEmpty())
                 val candidate = response.use {
+                    if (!it.request.url.isNeteaseMusic()) return@withLock failed(started, now, Result.RETRYABLE)
                     val json = JSONObject(it.body?.string().orEmpty())
                     if (json.optInt("code", -1) == 301) return@withLock failed(started, now, Result.AUTH_EXPIRED)
                     if (json.optInt("code", -1) != 200) return@withLock failed(started, now, Result.RETRYABLE)
-                    val cookies = Cookie.parseAll(it.request.url, it.headers)
-                    if (cookies.any { c -> c.name in NeteaseCookie.REQUIRED_KEYS && (c.value.isEmpty() || c.expiresAt <= System.currentTimeMillis()) })
+                    val valid = it.neteaseCookiePairs()
+                    if (Cookie.parseAll(it.request.url, it.headers).any { c -> c.name in NeteaseCookie.REQUIRED_KEYS && c.name !in valid })
                         return@withLock failed(started, now, Result.AUTH_EXPIRED)
-                    NeteaseCookie.merge(started.cookie, cookies.joinToString("; ") { c -> "${c.name}=${c.value}" })
+                    NeteaseCookie.merge(started.cookie, valid.entries.joinToString("; ") { (k, v) -> "$k=$v" })
                 }
                 // A successful refresh response alone is insufficient: validate the returned ticket.
                 val account = RetrofitClient.eapiPost("/eapi/w/nuser/account/get", emptyMap(), cookieOverride = candidate).use {
+                    if (!it.request.url.isNeteaseMusic()) return@withLock failed(started, now, Result.RETRYABLE)
                     JSONObject(it.body?.string().orEmpty())
                 }
                 if (account.optInt("code", -1) == 301 ||

@@ -130,6 +130,7 @@ object RetrofitClient {
      */
     private val baseClient: OkHttpClient by lazy {
         com.takahashirinta.ncrust.network.AppHttp.builder()
+            .addNetworkInterceptor(NeteaseSessionInterceptor)
             // 保持协议默认协商（HTTP/2 优先）。2026-10-25 的对照实验证明 h2 本身可用：
             // 同样的 client 配置强制 h2 时，取链接口 200 / 300 ms，与 h1 逐字节一致。
             // 之前观察到的 `REFUSED_STREAM` 是**请求风暴限流**（一次点击 6 档阶梯、取消不掉、
@@ -370,7 +371,7 @@ object RetrofitClient {
     internal fun refreshNeteaseSession(cookie: String): Response {
         val header = QrLoginProtocol.pcHeader(pcDeviceId(), System.currentTimeMillis(), (0..999).random()).toMutableMap()
         val saved = cookieValues(cookie)
-        listOf("MUSIC_U", "MUSIC_A", "__csrf").forEach { key -> saved[key]?.let { header[key] = it } }
+        listOf("MUSIC_U", "MUSIC_A", "__csrf", "NMTID").forEach { key -> saved[key]?.let { header[key] = it } }
         return eapiPostWithIdentity(INTERFACE_PC_URL, PC_UA, "/api/login/token/refresh", emptyMap(), header)
     }
 
@@ -395,22 +396,21 @@ object RetrofitClient {
         pinnedCookie: String? = null,
         pinnedGeneration: Long? = null,
     ): Response {
-        if (pinnedGeneration != null) {
-            val now = CookieManager.snapshot()
-            if (now.loginGeneration != pinnedGeneration) {
-                throw IOException("session changed before scrobble $path")
-            }
+        val session = CookieManager.snapshot()
+        if (pinnedGeneration != null && session.loginGeneration != pinnedGeneration) {
+            throw IOException("session changed before scrobble $path")
         }
-        val cookie = cookieValues(pinnedCookie ?: currentCookie)
+        val credential = pinnedCookie ?: session.cookie
+        val cookie = cookieValues(credential)
         val header = osxHeader(
             deviceId = pcDeviceId(),
-            csrf = getCsrfToken(pinnedCookie ?: currentCookie).orEmpty(),
+            csrf = getCsrfToken(credential).orEmpty(),
             musicU = cookie["MUSIC_U"],
             musicA = cookie["MUSIC_A"],
             nowMs = System.currentTimeMillis(),
             requestSuffix = (0..999).random()
         )
-        return eapiPostWithIdentity(CLIENT_LOG_URL, OSX_UA, path, fields, header)
+        return eapiPostWithIdentity(CLIENT_LOG_URL, OSX_UA, path, fields, header, session.takeIf { credential == it.cookie })
     }
 
     /**
@@ -461,12 +461,13 @@ object RetrofitClient {
         ua: String,
         path: String,
         fields: Map<String, Any>,
-        header: Map<String, String>
+        header: Map<String, String>,
+        session: NeteaseSessionSnapshot? = null,
     ): Response {
         val fullUrl = host + "/eapi/" + path.removePrefix("/api/")
         val params = EapiCrypto.encryptParams(fullUrl, QrLoginProtocol.envelope(fields, header))
 
-        val request = Request.Builder()
+        val request = Request.Builder().tag(NeteaseSessionSnapshot::class.java, session)
             .url(fullUrl)
             .post(FormBody.Builder().add("params", params).build())
             .header("User-Agent", ua)
@@ -556,7 +557,7 @@ object RetrofitClient {
 
         val requestBody = FormBody.Builder().add("params", params).build()
 
-        val request = Request.Builder().tag(NeteaseSessionSnapshot::class.java, session)
+        val request = Request.Builder().tag(NeteaseSessionSnapshot::class.java, session.takeIf { effectiveCookie == it.cookie })
             .url(fullUrl)
             .post(requestBody)
             .header("User-Agent", IOS_UA)
@@ -655,7 +656,7 @@ object RetrofitClient {
         cookiePairs["deviceId"] = deviceId
         cookiePairs["sDeviceId"] = deviceId
 
-        val builder = Request.Builder()
+        val builder = Request.Builder().tag(NeteaseSessionSnapshot::class.java, session)
             .url(url)
             .post(body.toRequestBody(FORM_CONTENT_TYPE))
             .header("User-Agent", ANDROID_UA)
@@ -795,12 +796,13 @@ object RetrofitClient {
      * 这条链路不走 eapi/weapi 加密,只做普通表单 POST + csrf_token。
      */
     fun postWeblog(weblogUrl: String, logsJson: String): okhttp3.Response {
-        val request = Request.Builder()
+        val session = CookieManager.snapshot()
+        val request = Request.Builder().tag(NeteaseSessionSnapshot::class.java, session)
             .url(weblogUrl)
             .post(FormBody.Builder().add("logs", logsJson).build())
             .header("User-Agent", UA)
             .header("Referer", "https://music.163.com/")
-            .header("Cookie", currentCookie ?: "")
+            .header("Cookie", session.cookie.orEmpty())
             .build()
         return plainClient.newCall(request).execute()
     }
@@ -824,17 +826,13 @@ object RetrofitClient {
                 else CookieManager.ifSameLogin(pinned) { it }
                     ?: throw NeteaseSessionChangedException("Netease login changed before request")
             val cookie = session.cookie
-            val newRequest = if (!cookie.isNullOrBlank()) {
-                originalRequest.newBuilder()
-                    .tag(NeteaseSessionSnapshot::class.java, session)
-                    .header("Cookie", cookie)
+            val builder = originalRequest.newBuilder().tag(NeteaseSessionSnapshot::class.java, session)
+            if (!cookie.isNullOrBlank()) {
+                builder.header("Cookie", cookie)
                     .header("User-Agent", UA)
                     .header("Referer", "https://music.163.com/")
-                    .build()
-            } else {
-                originalRequest
             }
-            return chain.proceed(newRequest)
+            return chain.proceed(builder.build())
         }
     }
 }

@@ -6,7 +6,13 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
+import com.takahashirinta.ncrust.network.NeteaseSessionInterceptor
 import com.takahashirinta.ncrust.testsupport.MemoryPrefs
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -55,5 +61,79 @@ class NeteaseSessionPersistenceTest {
         SessionMonitor.markExpired(context, login)
         assertNotEquals(SessionState.Expired, SessionMonitor.state.value)
         assertTrue(CookieManager.hasCookie(context))
+    }
+
+    // Stop before the transport. These exercise the real interceptor without any network or account.
+    private fun exchange(
+        url: String,
+        vararg returned: String,
+        login: NeteaseSessionSnapshot? = CookieManager.snapshot(),
+        http: Int = 200,
+    ): Request {
+        val client = OkHttpClient.Builder().addInterceptor(NeteaseSessionInterceptor).addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(http).message("fixture").body("{}".toResponseBody())
+                .apply { returned.forEach { addHeader("Set-Cookie", it) } }.build()
+        }.build()
+        val request = Request.Builder().url(url)
+            .tag(NeteaseSessionSnapshot::class.java, login)
+            .header("Cookie", login?.cookie.orEmpty())
+            .build()
+        return client.newCall(request).execute().use { it.request }
+    }
+
+    @Test fun rotationIsPersistedWithoutSwitchingLoginsOrDelayingExplicitRefresh() {
+        assertTrue(CookieManager.commitRefresh(context, CookieManager.snapshot(), fixture, 12345L))
+        val before = CookieManager.snapshot()
+        val search = exchange("https://music.163.com/api/search/get",
+            "NMTID=rotated; Path=/", "MUSIC_U=next; Secure; HttpOnly", "__csrf=two", "keep=overwritten")
+        val sent = NeteaseCookie.parse(search.header("Cookie"))
+        assertFalse("NMTID" in sent)
+        assertEquals("fixture", sent["MUSIC_U"])
+        val next = CookieManager.snapshot()
+        assertEquals(before.loginGeneration, next.loginGeneration)
+        assertTrue(next.revision > before.revision)
+        assertEquals(12345L, CookieManager.lastRefreshedAt(context))
+        val expected = mapOf("MUSIC_U" to "next", "__csrf" to "two", "NMTID" to "rotated", "keep" to "yes")
+        assertEquals(expected, NeteaseCookie.parse(next.cookie))
+        val account = exchange("https://interface.music.163.com/eapi/w/nuser/account/get",
+            "NMTID=rotated", "MUSIC_U=; Max-Age=0", "__csrf=wrong; Max-Age=0")
+        assertEquals(expected, NeteaseCookie.parse(account.header("Cookie")))
+        assertSame(next, CookieManager.snapshot())
+        app.set(CookieManager, null)
+        assertEquals(expected, NeteaseCookie.parse(CookieManager.getCookie(context)))
+    }
+
+    @Test fun rejectsUntrustedOriginsOverridesAndErrors() {
+        val before = CookieManager.snapshot()
+        for (origin in listOf("https://badmusic.163.com", "https://music.163.com.invalid", "http://music.163.com")) {
+            assertNull(exchange(origin, "MUSIC_U=untrusted").header("Cookie"))
+        }
+        exchange("https://interfacepc.music.163.com/eapi/login/qrcode/client/login", "MUSIC_U=other", login = null)
+        exchange("https://music.163.com/api/search/get", "MUSIC_U=error", http = 500)
+        exchange("https://music.163.com/api/search/get", "MUSIC_U=other; Domain=invalid.com")
+        assertSame(before, CookieManager.snapshot())
+    }
+
+    @Test fun lateResponsesCannotUndoRotationLogoutOrNewLogin() {
+        val old = CookieManager.snapshot()
+        val url = "https://interface3.music.163.com/eapi/song/enhance/player/url/v1"
+        exchange(url, "MUSIC_U=fresh")
+        exchange(url, "MUSIC_U=stale", login = old)
+        assertEquals("fresh", NeteaseCookie.parse(CookieManager.snapshot().cookie)["MUSIC_U"])
+        CookieManager.clearCookie(context)
+        exchange(url, "MUSIC_U=late", "NMTID=late", login = old)
+        assertNull(CookieManager.getCookie(context))
+        CookieManager.saveCookie(context, fixture)
+        exchange(url, "__csrf=stale", login = old)
+        assertEquals(fixture, CookieManager.getCookie(context))
+    }
+
+    @Test fun deviceCookieDoesNotLogInAnAnonymousSession() {
+        CookieManager.clearCookie(context)
+        exchange("https://music.163.com/api/search/get", "NMTID=device", "MUSIC_U=unexpected", "__csrf=value")
+        assertEquals("NMTID=device", CookieManager.getCookie(context))
+        assertFalse(CookieManager.hasCookie(context))
+        assertNull(exchange("https://music.163.com/api/search/get").header("Cookie"))
     }
 }

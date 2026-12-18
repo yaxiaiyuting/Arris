@@ -106,13 +106,19 @@ object SessionMonitor {
                     }
                     val account = PlaylistApi.getAccount()
                     // A read may renew and retry. Re-run under the new generation, never publish an old response.
-                    if (!CookieManager.isCurrent(started)) { refresh(app, true); return@withLock }
+                    // An account response may itself rotate the cookie. Rechecking every
+                    // revision here would keep fetching indefinitely on such responses.
+                    if (CookieManager.snapshot().loginGeneration != started.loginGeneration) {
+                        refresh(app, true)
+                        return@withLock
+                    }
                     when (val derived = deriveSession(true, account)) {
                         is SessionState.Valid -> {
                             val vip = try { PlaylistApi.getVipInfo(derived.userId) }
                                 catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { null }
-                            CookieManager.ifCurrent(started) {
+                            CookieManager.ifSameLogin(started) { current ->
+                                lastRevision = current.revision
                                 _state.value = derived.copy(vip = deriveVip(vip))
                                 lastCheckAt = android.os.SystemClock.elapsedRealtime()
                                 retryAfterAt = 0L

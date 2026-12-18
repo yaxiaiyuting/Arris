@@ -45,6 +45,32 @@ object CookieManager {
         _loginGenerations.value = guard.snapshot().loginGeneration
     }
     fun lastRefreshedAt(context: Context): Long = getPrefs(context).getLong(KEY_REFRESHED_AT, 0L)
+
+    /** Passive rotation is not a login or a validated refresh. It does not reset either clock. */
+    internal fun mergeResponseCookies(started: NeteaseSessionSnapshot, incoming: Map<String, String>) {
+        if (incoming.isEmpty()) return
+        synchronized(guard) {
+            val context = app ?: return
+            if (!guard.isCurrent(started)) return
+            val jar = NeteaseCookie.parse(started.cookie)
+            val oldMusicU = jar[NeteaseCookie.KEY_MUSIC_U]
+            var changed = false
+            for ((name, value) in incoming) {
+                if (name != "NMTID" && !(started.hasCredential && name in NeteaseCookie.REQUIRED_KEYS)) continue
+                if (value.isBlank() || jar[name] == value) continue
+                jar[name] = value
+                changed = true
+            }
+            if (!changed) return
+            val merged = jar.entries.joinToString("; ") { (name, value) -> "$name=$value" }
+            getPrefs(context).edit().putString(KEY_COOKIE, merged).apply()
+            guard.replace(merged, renewal = true)
+            if (jar[NeteaseCookie.KEY_MUSIC_U] != oldMusicU) {
+                com.takahashirinta.ncrust.network.XeapiState.clearSession()
+            }
+        }
+    }
+
     fun commitRefresh(context: Context, started: NeteaseSessionSnapshot, cookie: String, now: Long): Boolean =
         synchronized(guard) {
             if (!guard.isCurrent(started) || !NeteaseCookie.isUsable(cookie)) return@synchronized false
