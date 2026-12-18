@@ -1352,13 +1352,13 @@ class PlaybackService : MediaLibraryService() {
                 if (!playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1)) || isPlayingControllerSelection) {
                     return playbackStartMode()
                 }
-                if (activePhoneServiceRestart() != null) {
-                    if (intent.getBooleanExtra("waitingForNetwork", false)) {
-                        player.pause()
-                        return START_STICKY
-                    }
-                    cancelPlaybackTransition()
+                // A failed URL lookup has no playable item. Keep its selection during
+                // backoff so the notification can cancel the retry even without the UI.
+                if (intent.getBooleanExtra("waitingForNetwork", false) && hasPendingAppSelection()) {
+                    player.pause()
+                    return START_STICKY
                 }
+                if (activePhoneServiceRestart() != null) cancelPlaybackTransition()
                 // A late quality failure may start the service before Android delivers its restart callback.
                 if (hasSavedControllerRestart()) return playbackStartMode()
                 pendingSelection = null
@@ -4731,6 +4731,12 @@ class PlaybackService : MediaLibraryService() {
         return pendingControllerAppends.isNotEmpty() && savedControllerAppends(controllerTimeline()).any { it.index > current }
     }
 
+    internal fun hasPendingAppSelection(): Boolean {
+        val selection = pendingSelection ?: return false
+        return playRequestGeneration.isCurrent(selection.revision) &&
+            (selection.roomGeneration == null || TogetherSession.isCurrentFollow(selection.roomGeneration))
+    }
+
     private fun hasPendingPlayback(): Boolean {
         if (waitingForControllerSuccessor() || activeOfflineBrowseSelection()?.playWhenReady == true) return true
         if (controllerOwnsQueue && player.playWhenReady && player.playbackState == Player.STATE_ENDED &&
@@ -4739,16 +4745,12 @@ class PlaybackService : MediaLibraryService() {
             val slots = controllerAppendSlots()
             if (pendingControllerAppends.any { (controllerAppendIndex(it, slots) ?: -1) > player.currentMediaItemIndex }) return true
         }
-        val selection = pendingSelection
-        if (selection != null && playRequestGeneration.isCurrent(selection.revision) &&
-            (selection.roomGeneration == null ||
-                TogetherSession.isCurrentFollow(selection.roomGeneration))
-        ) return true
+        if (hasPendingAppSelection()) return true
         return onPlaybackEnded != null && pendingCompletion?.let(::ownsCompletion) == true
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (hasActivePlaybackIntent()) {
+        if (hasActivePlaybackIntent() || hasPendingAppSelection()) {
             ensurePlaybackForeground(verifyNotification = true)
             if (isServiceStarted) {
                 Log.i("PlaybackService", "Activity task removed, retaining active media playback")

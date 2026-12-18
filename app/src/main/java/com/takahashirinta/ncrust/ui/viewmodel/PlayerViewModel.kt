@@ -1753,6 +1753,10 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             listeningClock.restartOnNextBegin(songId)
         }
         playbackRetries.cancel()
+        // Check ownership before changing the revision. A retry of an unprepared song
+        // must inherit its pending slot, unlike a quality retry over an audible track.
+        val retryingSelection = origin == PlayOrigin.QUALITY_RETRY &&
+            PlaybackService.instance?.hasPendingAppSelection() == true
         val fetchVersion = playGate.next()
         playJob?.cancel()
         invalidatePreload()
@@ -1803,7 +1807,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         // Tell the UI which song was requested before any IO. Never leave old audio playing
         // beneath a new request, or reuse the old duration/position when that request fails.
         val replacesSelection = origin != PlayOrigin.QUALITY_SWITCH && origin != PlayOrigin.QUALITY_RETRY
-        if (replacesSelection || serviceRecoveryDeadlineMs != null) {
+        if (replacesSelection || retryingSelection || serviceRecoveryDeadlineMs != null) {
             PlaybackService.instance?.waitForPlaybackSelection(fetchVersion, roomGeneration, startPlaying, serviceRecoveryDeadlineMs)
         }
         if (replacesSelection) {

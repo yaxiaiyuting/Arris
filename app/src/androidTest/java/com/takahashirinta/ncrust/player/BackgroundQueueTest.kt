@@ -220,6 +220,80 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun networkBackoffKeepsThePauseActionUntilManualPause() = verifyPendingNetworkWait(pause = true)
+
+    @Test
+    fun pendingNetworkSelectionSurvivesTaskRemovalAndRouteChange() = verifyPendingNetworkWait(pause = false)
+
+    private fun verifyPendingNetworkWait(pause: Boolean) {
+        val warmup = prepareTracks(gapless = false).first()
+        val id = 963_062L
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        val requests = AtomicInteger()
+        val release = CompletableDeferred<Unit>()
+        val manager = requireNotNull(app.getSystemService(android.app.NotificationManager::class.java))
+        fun action() = manager.activeNotifications.firstOrNull {
+            it.id == 1 && it.notification.flags and android.app.Notification.FLAG_FOREGROUND_SERVICE != 0
+        }?.notification?.actions?.getOrNull(1)
+        assertTrue(OfflineAudioCache.removeSong(app, id))
+        withOnlineFixtureQueue(listOf(warmup)) { scenario ->
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            try {
+                SystemClock.sleep(800L)
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome {
+                            if (song.id == id && requests.incrementAndGet() <= 2) {
+                                return ResolveOutcome.failed(ResolveFailureKind.NETWORK, MusicSource.NETEASE)
+                            }
+                            release.await()
+                            return ResolveOutcome.ok(SongUrlResult("asset:///playback-regression-silence.wav", level))
+                        }
+                    })
+                    app.playback.playSong(id, "等待网络的选择")
+                }
+                await("First failed lookup is waiting for a retry") {
+                    requests.get() == 1 && !app.playback.isBuffering.value && !service.hasPlayableItem()
+                }
+                SystemClock.sleep(300L) // Let Android deliver the internal pause command.
+                if (!pause) removeTask(scenario)
+                await("Second failed lookup keeps the selection", 6_000L) {
+                    requests.get() == 2 && !app.playback.isBuffering.value
+                }
+                SystemClock.sleep(300L)
+                assertTrue("UI still offers pause", onMain { app.playback.showPause.value })
+                assertEquals("Waiting must keep the notification's pause action", "暂停", action()?.title)
+                assertTrue(onMain { service === PlaybackService.instance && service.offersPause() })
+                if (pause) {
+                    requireNotNull(action()).actionIntent.send()
+                    await("Pause revokes the scheduled retry") {
+                        !app.playback.showPause.value && action()?.title == "播放"
+                    }
+                }
+                setFixtureWifi(false)
+                setFixtureWifi(true)
+                if (pause) {
+                    SystemClock.sleep(1_000L)
+                    assertEquals("Reconnect must respect manual pause", 2, requests.get())
+                    main { app.playback.togglePlayPause() }
+                }
+                await("Retry uses the restored network") { requests.get() >= 3 }
+                assertEquals("暂停", action()?.title)
+                release.complete(Unit)
+                awaitPlaying(id)
+                assertTrue(onMain { service === PlaybackService.instance })
+            } finally {
+                release.complete(Unit)
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+                OfflineAudioCache.removeSong(app, id)
+            }
+        }
+    }
+
+    @Test
     fun playbackButtonStaysOnPauseAcrossRebuffering() {
         val song = prepareTracks(gapless = false).first()
         launchQueue(listOf(song)).use {
