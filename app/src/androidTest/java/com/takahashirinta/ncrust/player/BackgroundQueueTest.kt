@@ -4,6 +4,10 @@ package com.takahashirinta.ncrust.player
 import android.Manifest
 import android.app.Service
 import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.browse.MediaBrowser as PlatformMediaBrowser
 import android.media.session.MediaController as PlatformMediaController
 import android.net.NetworkCapabilities
@@ -11,6 +15,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.provider.Settings
+import android.view.KeyEvent
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -19,6 +25,7 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.ContentMetadataMutations
+import androidx.media3.session.MediaButtonReceiver
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.test.core.app.ActivityScenario
@@ -93,6 +100,120 @@ class BackgroundQueueTest {
 
     @Test
     fun removalStillAdvancesAtNaturalEndWithoutPreload() = runQueue(gapless = false)
+
+    private fun switchToSettings(scenario: ActivityScenario<MainActivity>) {
+        scenario.onActivity { it.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        val deadline = SystemClock.elapsedRealtime() + 8_000L
+        while (scenario.state != Lifecycle.State.CREATED && SystemClock.elapsedRealtime() < deadline) {
+            SystemClock.sleep(50)
+        }
+        assertEquals("Settings must cover Arris", Lifecycle.State.CREATED, scenario.state)
+    }
+
+    private fun pressPlay() {
+        MediaButtonReceiver().onReceive(app, Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+            putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+        })
+    }
+
+    @Test
+    fun mediaButtonAfterServiceDeathRestoresTheSavedTrackAndPosition() {
+        val tracks = prepareTracks(gapless = false)
+        launchQueue(tracks, startIndex = 1).use { scenario ->
+            try {
+                awaitPlaying(tracks[1].id)
+                main {
+                    val original = requireNotNull(PlaybackService.instance)
+                    original.player.seekTo(8_000L)
+                    original.stopSelf()
+                }
+                await("The original service stopped") { PlaybackService.instance == null }
+                assertEquals(tracks[1].id, PlaybackStateManager.serviceResumeState(app)?.songId)
+                scenario.onActivity { pressPlay() }
+                await("Play after service death must foreground the resumed service") {
+                    PlaybackService.instance?.foregroundServiceType == ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                }
+                awaitPlaying(tracks[1].id)
+                assertTrue(onMain { requireNotNull(PlaybackService.instance).player.currentPosition >= 8_000L })
+            } finally {
+                main { app.playback.stopService() }
+            }
+        }
+    }
+
+    @Test
+    fun mediaButtonWithNoSavedTrackDoesNotLeaveAPendingForegroundStart() {
+        PlaybackStateManager.clearState(app)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { pressPlay() }
+            SystemClock.sleep(1_500L)
+            await("No empty service left waiting for startForeground", 2_000L) {
+                PlaybackService.instance == null
+            }
+        }
+    }
+
+    @Test
+    fun switchingAppsAfterServiceDemotionRestoresMediaForegroundPriority() {
+        val song = prepareTracks(gapless = false).first()
+        launchQueue(listOf(song)).use { scenario ->
+            try {
+                awaitPlaying(song.id)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                main {
+                    service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+                    assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE, service.foregroundServiceType)
+                }
+                switchToSettings(scenario)
+                await("Re-enter foreground before leaving the activity", 3_000L) {
+                    service.foregroundServiceType == ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK &&
+                        service.player.isPlaying
+                }
+                val notifications = requireNotNull(app.getSystemService(android.app.NotificationManager::class.java))
+                assertEquals(1, notifications.activeNotifications.count { it.id == 1 })
+            } finally {
+                main { app.playback.stopService() }
+            }
+        }
+    }
+
+    @Test
+    fun transientFocusInAnotherActivityResumesUnlessTheListenerPaused() {
+        val song = prepareTracks(gapless = false).first()
+        val manager = requireNotNull(app.getSystemService(AudioManager::class.java))
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setOnAudioFocusChangeListener { }.build()
+        launchQueue(listOf(song)).use { scenario ->
+            try {
+                awaitPlaying(song.id)
+                switchToSettings(scenario)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                fun interrupt() {
+                    assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(focus))
+                    await("The player waits for audio focus") {
+                        service.player.playWhenReady && !service.player.isPlaying &&
+                            service.player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+                    }
+                }
+                interrupt()
+                val position = onMain { service.player.currentPosition }
+                manager.abandonAudioFocusRequest(focus)
+                awaitPlaying(song.id)
+                await("Position continues after focus returns") { service.player.currentPosition > position + 500 }
+                interrupt()
+                withController { controller ->
+                    main { controller.pause() }
+                    await("Pause revokes the suppressed play request") { !service.player.playWhenReady }
+                    manager.abandonAudioFocusRequest(focus)
+                    SystemClock.sleep(750)
+                    assertFalse(onMain { service.player.playWhenReady })
+                }
+            } finally {
+                manager.abandonAudioFocusRequest(focus)
+                main { app.playback.stopService() }
+            }
+        }
+    }
 
     @Test
     fun removingTaskWhileWaitingForRecoveryKeepsThePlaybackServiceAlive() {

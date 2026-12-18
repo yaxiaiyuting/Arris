@@ -33,6 +33,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.os.Handler
@@ -41,11 +42,13 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -251,6 +254,7 @@ class PlaybackService : MediaLibraryService() {
     private var loadErrorsSincePlayback = 0
     private var lastDeferredStallLogAtMs = 0L
     private var isServiceStarted = false
+    private var restartArmed = false
     private var playbackTransitionJob: Job? = null
     private data class ServiceRestart(
         val saved: PlaybackStateManager.SavedState,
@@ -979,7 +983,14 @@ class PlaybackService : MediaLibraryService() {
                 onIsPlayingChanged?.invoke(isPlaying)
                 PlaybackStateManager.updatePlayingState(this@PlaybackService, isPlaying)
                 updatePlaybackState()
+                if (isPlaying) reconcilePlaybackForeground()
                 updateNotify()
+                // A controller can resume a bound or previously non-sticky service without
+                // delivering another start command. Re-arm Android's restart policy once.
+                if (isPlaying && !restartArmed && isServiceStarted && canPersistServiceResume) {
+                    runCatching { startService(PlaybackCommands.intent(this@PlaybackService)) }
+                        .onFailure { Log.w("PlaybackService", "Unable to arm playback restart", it) }
+                }
                 // ticker 只在播放时存在：暂停后不再每 0.5s 唤醒一次（熄屏暂停时设备能真正
                 // 进入深空闲）。停下前补发一次最终位置，免得进度条停在上一个 tick 的旧值。
                 if (isPlaying) {
@@ -1280,11 +1291,34 @@ class PlaybackService : MediaLibraryService() {
         getLongExtra("roomGeneration", -1L).takeIf { hasExtra("roomGeneration") }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val result = handleStartCommand(intent, flags, startId)
+        restartArmed = result == START_STICKY
+        return result
+    }
+
+    private fun handleStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // MediaButtonReceiver uses startForegroundService. Media3 dispatches the key
+        // asynchronously, so waiting for a URL, a controller or READY can crash the process.
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON && intent.startsPlayback()) {
+            ensurePlaybackForeground()
+            if (!hasPlayableItem() && !hasPendingPlayback() && playbackTransitionJob?.isActive != true &&
+                activeOfflineBrowseSelection() == null && failedPlayback == null &&
+                PlaybackStateManager.getState(this) == null
+            ) {
+                // Satisfy the foreground contract even for a stale headset button, then
+                // release only this start. A later selection may already be queued.
+                if (stopSelfResult(startId)) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    isServiceStarted = false
+                }
+                return START_NOT_STICKY
+            }
+        }
         val platformResult = super.onStartCommand(intent, flags, startId)
         if (intent == null) return resumeSystemRestart(startId)
         // Public media-session commands remain handled by Media3; custom start extras are private.
         if (!PlaybackCommands.authorized(intent)) {
-            return if (intent.action == Intent.ACTION_MEDIA_BUTTON) platformResult else START_NOT_STICKY
+            return if (intent.action == Intent.ACTION_MEDIA_BUTTON) platformResult else playbackStartMode()
         }
         Log.d("PlaybackService", "onStartCommand action=${intent.getStringExtra("action")}")
 
@@ -1362,6 +1396,15 @@ class PlaybackService : MediaLibraryService() {
         return playbackStartMode()
     }
 
+    private fun Intent.startsPlayback(): Boolean {
+        val key = IntentCompat.getParcelableExtra(this, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) ?: return false
+        if (key.action != KeyEvent.ACTION_DOWN || key.repeatCount != 0) return false
+        return when (key.keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> true
+            else -> false
+        }
+    }
+
     private fun playbackStartMode(): Int =
         if (hasActivePlaybackIntent() || hasPendingPlayback() || playbackTransitionJob?.isActive == true ||
             remainingSourceRecoveryMs() > 0L
@@ -1393,6 +1436,7 @@ class PlaybackService : MediaLibraryService() {
         if (saved.resumeNetworkDeadlineMs == null) PlaybackStateManager.saveServiceResumeIntent(this, false)
         mediaTitle = saved.songName
         mediaArtist = saved.songArtist
+        reconcilePlaybackForeground()
         updateNotify()
         if (!isServiceStarted) {
             PlaybackStateManager.saveServiceResumeIntent(this, false)
@@ -2145,6 +2189,7 @@ class PlaybackService : MediaLibraryService() {
         } else requestedPosition
         if (!startPlaying) resetPlaybackRecovery()
         persistPlaybackState(startPlaying, position.coerceAtLeast(0L), content?.variant.orEmpty())
+        if (startPlaying) ensurePlaybackForeground()
         playUrl(url, position, startPlaying, controllerPlaylist, content)
         persistServiceResumeIntent()
         if (!isServiceStarted) updateNotify()
@@ -2249,6 +2294,30 @@ class PlaybackService : MediaLibraryService() {
      * 车机点播时把 song:<id> 解析成可播放 URL。
      */
     private fun libraryCallback() = object : MediaLibrarySession.Callback {
+        override fun onPlaybackResumption(
+            mediaSession: M3MediaSession,
+            controller: M3MediaSession.ControllerInfo,
+            isForPlayback: Boolean,
+        ): ListenableFuture<M3MediaSession.MediaItemsWithStartPosition> {
+            if (isForPlayback) {
+                // QueueSessionPlayer consumes this marker without placing it on the timeline.
+                // Its Play handler restores the owned queue, account and checkpoint exactly once.
+                return Futures.immediateFuture(M3MediaSession.MediaItemsWithStartPosition(
+                    QueueSessionPlayer.deferredSelection, C.INDEX_UNSET, C.TIME_UNSET,
+                ))
+            }
+            // System UI also queries recent media without asking to start playback.
+            val saved = PlaybackStateManager.getState(this@PlaybackService)?.takeIf { it.songId > 0 }
+                ?: return Futures.immediateFailedFuture(IllegalStateException("No recent media"))
+            val track = TrackKey.of(PlaybackStateManager.getSourceKey(this@PlaybackService), saved.songId)
+            val item = MediaItem.Builder()
+                .setMediaId(SourceIds.mediaId(track.source, track.id) ?: "song:${track.id}")
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(saved.songName).setArtist(saved.songArtist)
+                    .setIsPlayable(true).setIsBrowsable(false).build())
+                .build()
+            return Futures.immediateFuture(M3MediaSession.MediaItemsWithStartPosition(listOf(item), 0, C.TIME_UNSET))
+        }
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: M3MediaSession.ControllerInfo,
@@ -3887,7 +3956,7 @@ class PlaybackService : MediaLibraryService() {
             return true
         }
         if (!controllerOwnsQueue && !hasPlayableItem() && !hasPendingPlayback()) {
-            val saved = PlaybackStateManager.serviceResumeState(this, manual = true)
+            val saved = savedForExplicitPlay()
             if (saved != null && beginSavedServiceRestart(saved.forExplicitResume(), startId)) {
                 if (startId == 0) runCatching { startService(PlaybackCommands.intent(this)) }
                 return true
@@ -3903,6 +3972,15 @@ class PlaybackService : MediaLibraryService() {
             skipControllerTrial(skip.playlist)
         }
         return true
+    }
+
+    /** Only a real Play command can reopen a paused track after process death. */
+    private fun savedForExplicitPlay(): PlaybackStateManager.SavedState? {
+        PlaybackStateManager.serviceResumeState(this, manual = true)?.let { return it }
+        if (failedPlayback != null || awaitingAppSelection) return null
+        PlaybackStateManager.serviceResumeState(this)?.let { return it }
+        // If the phone already owns a selection, let its resume callback decide.
+        return if (onPlaybackResumeRequested == null) PlaybackStateManager.getState(this) else null
     }
 
     private fun PlaybackStateManager.SavedState.forExplicitResume(): PlaybackStateManager.SavedState =
@@ -3935,6 +4013,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val adoptsCurrentItem = awaitingAppSelection
         awaitingAppSelection = false
+        ensurePlaybackForeground()
         if (PlaybackQueueLogic.needsRestartBeforePlay(
                 player.playbackState, player.currentMediaItem != null,
             )
@@ -3954,7 +4033,7 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun onUiBackgrounding() {
         if (!hasActivePlaybackIntent() && !hasPendingPlayback()) return
-        if (!isServiceStarted) updateNotify()
+        ensurePlaybackForeground()
         savePlaybackCheckpoint(player.currentPosition, player.duration, explicit = true)
         Log.d(
             "PlaybackService",
@@ -4309,6 +4388,20 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
+    // The service may still exist after Android drops its media foreground type.
+    // Check at handoffs, not on every lyric notification or progress tick.
+    private fun reconcilePlaybackForeground() {
+        if (isServiceStarted && foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK == 0) {
+            Log.i("PlaybackService", "Media foreground service was demoted")
+            isServiceStarted = false
+        }
+    }
+
+    private fun ensurePlaybackForeground() {
+        reconcilePlaybackForeground()
+        if (!isServiceStarted) updateNotify()
+    }
+
     private fun updateNotify() {
         // v4.1.8：诊断计数 —— 卡顿 tick 日志里会报「这一档（15 s）重建了几次通知」，
         // 用来在真机上量 OEM 通知重建频率（改前 ~2.5 s 一条，改后应 ≤ 5 s 一条）。
@@ -4616,7 +4709,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (hasActivePlaybackIntent()) {
-            if (!isServiceStarted) updateNotify()
+            ensurePlaybackForeground()
             if (isServiceStarted) {
                 Log.i("PlaybackService", "Activity task removed, retaining active media playback")
                 return
