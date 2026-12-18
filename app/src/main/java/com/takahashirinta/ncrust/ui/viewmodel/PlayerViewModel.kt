@@ -1660,7 +1660,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     fun setQualityPreference(index: Int) {
         if (index !in qualityApiLevels.indices) return
-        playbackRetries.cancel()
+        // playSong cancels the old retry only if the effective level changes.
         // v2.2.1 · P0：用户手动选档位 = 重新试探 ⇒ 清掉本曲的降级上限与重试计数。
         qualityCeiling.clear(currentTrack?.toString() ?: "")
         qualityRetryGuard.resetAll()
@@ -1754,9 +1754,10 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             listeningClock.restartOnNextBegin(songId)
         }
         playbackRetries.cancel()
-        // Check ownership before changing the revision. A retry of an unprepared song
-        // must inherit its pending slot, unlike a quality retry over an audible track.
-        val retryingSelection = origin == PlayOrigin.QUALITY_RETRY &&
+        // Before changing the revision, check if a retry or quality switch must
+        // inherit the pending selection. Never clear a track that is still audible.
+        val replacesSelection = origin != PlayOrigin.QUALITY_SWITCH && origin != PlayOrigin.QUALITY_RETRY
+        val waitForSelection = replacesSelection || serviceRecoveryDeadlineMs != null ||
             PlaybackService.instance?.hasPendingAppSelection() == true
         val fetchVersion = playGate.next()
         playJob?.cancel()
@@ -1807,8 +1808,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         showPause.value = startPlaying
         // Tell the UI which song was requested before any IO. Never leave old audio playing
         // beneath a new request, or reuse the old duration/position when that request fails.
-        val replacesSelection = origin != PlayOrigin.QUALITY_SWITCH && origin != PlayOrigin.QUALITY_RETRY
-        if (replacesSelection || retryingSelection || serviceRecoveryDeadlineMs != null) {
+        if (waitForSelection) {
             PlaybackService.instance?.waitForPlaybackSelection(fetchVersion, roomGeneration, startPlaying, serviceRecoveryDeadlineMs)
         }
         if (replacesSelection) {

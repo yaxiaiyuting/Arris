@@ -219,13 +219,22 @@ class BackgroundQueueTest {
         }
     }
 
-    @Test
-    fun networkBackoffKeepsThePauseActionUntilManualPause() = verifyPendingNetworkWait(pause = true)
+    private enum class WhileWaiting { PAUSE, REMOVE_TASK, SAME_QUALITY, CHANGE_QUALITY }
 
     @Test
-    fun pendingNetworkSelectionSurvivesTaskRemovalAndRouteChange() = verifyPendingNetworkWait(pause = false)
+    fun networkBackoffKeepsThePauseActionUntilManualPause() = verifyPendingNetworkWait(WhileWaiting.PAUSE)
 
-    private fun verifyPendingNetworkWait(pause: Boolean) {
+    @Test
+    fun pendingNetworkSelectionSurvivesTaskRemovalAndRouteChange() = verifyPendingNetworkWait(WhileWaiting.REMOVE_TASK)
+
+    @Test
+    fun reselectingTheSameQualityKeepsTheScheduledNetworkRetry() = verifyPendingNetworkWait(WhileWaiting.SAME_QUALITY)
+
+    @Test
+    fun switchingQualityDuringBackoffKeepsThePendingSelection() = verifyPendingNetworkWait(WhileWaiting.CHANGE_QUALITY)
+
+    private fun verifyPendingNetworkWait(duringWait: WhileWaiting) {
+        val pause = duringWait == WhileWaiting.PAUSE
         val warmup = prepareTracks(gapless = false).first()
         val id = 963_062L
         val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
@@ -238,8 +247,11 @@ class BackgroundQueueTest {
         assertTrue(OfflineAudioCache.removeSong(app, id))
         withOnlineFixtureQueue(listOf(warmup)) { scenario ->
             val service = onMain { requireNotNull(PlaybackService.instance) }
+            val settings = app.getSharedPreferences(QualityLadder.PREFS, 0)
+            val old = onMain { app.playback.currentQualityPreferenceIndex() }
             try {
-                SystemClock.sleep(800L)
+                // Allow Wi-Fi validation callbacks to finish before measuring a timer-only retry.
+                SystemClock.sleep(if (duringWait == WhileWaiting.SAME_QUALITY) 4_000L else 800L)
                 main {
                     SourceRouter.register(object : MusicSourceProvider by original {
                         override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome {
@@ -256,6 +268,11 @@ class BackgroundQueueTest {
                     requests.get() == 1 && !app.playback.isBuffering.value && !service.hasPlayableItem()
                 }
                 SystemClock.sleep(300L) // Let Android deliver the internal pause command.
+                when (duringWait) {
+                    WhileWaiting.SAME_QUALITY -> main { app.playback.setQualityPreference(old) }
+                    WhileWaiting.CHANGE_QUALITY -> main { app.playback.setQualityPreference(if (old == 0) 2 else 0) }
+                    else -> Unit
+                }
                 if (!pause) removeTask(scenario)
                 await("Second failed lookup keeps the selection", 6_000L) {
                     requests.get() == 2 && !app.playback.isBuffering.value
@@ -288,6 +305,7 @@ class BackgroundQueueTest {
                     SourceRouter.register(original)
                     app.playback.stopService()
                 }
+                settings.edit().putInt(QualityLadder.KEY_WIFI, old).apply()
                 OfflineAudioCache.removeSong(app, id)
             }
         }
