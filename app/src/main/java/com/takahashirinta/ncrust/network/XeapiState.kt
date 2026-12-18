@@ -33,9 +33,6 @@ object XeapiState {
     private const val KEY_SK = "xeapi_sk"
     private const val KEY_NEXT_UPDATE = "xeapi_next_update_time"
 
-    /** 公钥接口的 `appVersion`（官方 9.5.61，xeapi.md §2）。 */
-    private const val KEY_APP_VERSION = "9.5.61"
-
     /** 响应没给 `nextUpdateTime`（或已过期）时的兜底有效期，避免每次请求都打公钥接口。 */
     private const val FALLBACK_KEY_TTL_MS = 12 * 60 * 60 * 1000L
 
@@ -122,12 +119,12 @@ object XeapiState {
         val timestamp = System.currentTimeMillis().toString()
         val body = XeapiCrypto.formEncode(
             listOf(
-                "appVersion" to KEY_APP_VERSION,
+                "appVersion" to XeapiIdentity.APP_VERSION,
                 // 带旧 version：服务端据此决定是否换发新公钥。
                 "currentKeyVersion" to (cachedKeyState?.version ?: ""),
                 "deviceId" to currentDeviceId,
                 "nonce" to nonce,
-                "os" to "android",
+                "os" to XeapiIdentity.OS,
                 "requestType" to "active",
                 "signature" to XeapiCrypto.sign(timestamp, nonce),
                 "t1" to "",

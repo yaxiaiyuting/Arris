@@ -19,6 +19,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -84,6 +85,45 @@ class PlaylistWriteSessionPinTest {
             valueField.set(delegate, original)
             client.dispatcher.executorService.shutdown()
         }
+    }
+
+    @Test
+    fun like524FallsBackUsingTheSameLoginsRotatedTicket() {
+        val started = CookieManager.snapshot()
+        val calls = mutableListOf<String>()
+        assertTrue(PlaylistApi.likeWithFallback(
+            started,
+            xeapi = {
+                calls += "xeapi"
+                CookieManager.mergeResponseCookies(started, mapOf("MUSIC_U" to "next"))
+                524
+            },
+            weapi = {
+                calls += "weapi"
+                assertTrue(it.cookie.orEmpty().contains("MUSIC_U=next"))
+                CookieManager.mergeResponseCookies(it, mapOf("__csrf" to "new"))
+                403
+            },
+            eapi = {
+                calls += "eapi"
+                assertEquals("new", RetrofitClient.getCsrfToken(it.cookie))
+                200
+            },
+        ))
+        assertEquals(listOf("xeapi", "weapi", "eapi"), calls)
+    }
+
+    @Test
+    fun like524CannotFallBackOnAnotherAccount() {
+        assertFalse(PlaylistApi.likeWithFallback(
+            CookieManager.snapshot(),
+            xeapi = {
+                CookieManager.saveCookie(ctx, "MUSIC_U=fixture-B; __csrf=b")
+                524
+            },
+            weapi = { error("unexpected fallback") },
+            eapi = { error("unexpected fallback") },
+        ))
     }
 
     @Test

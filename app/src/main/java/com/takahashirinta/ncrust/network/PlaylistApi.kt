@@ -21,6 +21,7 @@ import com.takahashirinta.ncrust.account.SongPrivilege
 import com.takahashirinta.ncrust.account.VipInfoResponse
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.auth.NeteaseSessionChangedException
+import com.takahashirinta.ncrust.auth.NeteaseSessionSnapshot
 import com.takahashirinta.ncrust.auth.QrLoginProtocol
 import com.takahashirinta.ncrust.network.crypto.EapiCrypto
 import com.takahashirinta.ncrust.network.model.AlbumItem
@@ -1088,24 +1089,30 @@ object PlaylistApi {
         songId: Long,
         like: Boolean,
         /** 排任务时钉住的会话（S18）：切账号后不再用新凭据重发这个旧操作。 */
-        pinned: com.takahashirinta.ncrust.auth.NeteaseSessionSnapshot? = null,
+        pinned: NeteaseSessionSnapshot = CookieManager.snapshot(),
     ): Boolean = withContext(Dispatchers.IO) {
-        // 每个通道发之前都复核：A 会话的动作绝不能落到 B 的凭据上。
-        if (pinned != null && !sameAccount(pinned)) {
-            Log.w("PlaylistApi", "likeSong aborted: session changed id=$songId like=$like")
-            return@withContext false
-        }
-        if (isLikeWriteAccepted(tryXeapiLike(songId, like, pinned?.loginGeneration))) return@withContext true
-        if (pinned != null && !sameAccount(pinned)) {
-            Log.w("PlaylistApi", "likeSong aborted before weapi: session changed id=$songId")
-            return@withContext false
-        }
-        if (tryWeapiLike(songId, like, pinned?.cookie) == 200) return@withContext true
-        if (pinned != null && !sameAccount(pinned)) {
-            Log.w("PlaylistApi", "likeSong aborted before eapi: session changed id=$songId")
-            return@withContext false
-        }
-        tryEapiLike(songId, like, pinned?.cookie, pinned?.loginGeneration) == 200
+        likeWithFallback(
+            pinned,
+            xeapi = { tryXeapiLike(songId, like, pinned.loginGeneration) },
+            weapi = { tryWeapiLike(songId, like, it.cookie) },
+            eapi = { tryEapiLike(songId, like, it.cookie, it.loginGeneration) },
+        )
+    }
+
+    // A rejected request can rotate the cookie. Re-read the ticket for each fallback,
+    // but never transfer a user's action to another login.
+    internal fun likeWithFallback(
+        pinned: NeteaseSessionSnapshot,
+        xeapi: () -> Int,
+        weapi: (NeteaseSessionSnapshot) -> Int,
+        eapi: (NeteaseSessionSnapshot) -> Int,
+    ): Boolean {
+        if (!pinned.hasCredential || !sameAccount(pinned)) return false
+        if (isLikeWriteAccepted(xeapi())) return true
+        val web = CookieManager.ifSameLogin(pinned) { it } ?: return false
+        if (weapi(web) == 200) return true
+        val client = CookieManager.ifSameLogin(pinned) { it } ?: return false
+        return eapi(client) == 200
     }
 
     /**
@@ -1161,16 +1168,14 @@ object PlaylistApi {
                 pinnedGeneration = pinnedGeneration,
             )
             val code = JSONObject(text).optInt("code", -1)
-            Log.i(
-                "PlaylistApi",
-                "likeSong(xeapi) id=$songId like=$like code=$code elapsedMs=${System.currentTimeMillis() - startedAt}"
-            )
+            val detail = "likeSong(xeapi) code=$code elapsedMs=${System.currentTimeMillis() - startedAt}"
+            if (code == 524) Log.w("PlaylistApi", "$detail rejected, checking login before fallback")
+            else Log.i("PlaylistApi", detail)
             code
         } catch (e: Throwable) {
             Log.w(
                 "PlaylistApi",
-                "likeSong(xeapi) req failed id=$songId like=$like " +
-                    "elapsedMs=${System.currentTimeMillis() - startedAt}: ${e.message}"
+                "likeSong(xeapi) req failed elapsedMs=${System.currentTimeMillis() - startedAt} ${e.javaClass.simpleName}"
             )
             -1
         }
@@ -1211,7 +1216,7 @@ object PlaylistApi {
             "like" to like.toString(),
             "time" to "3",
             "e_r" to "TRUE",
-            "csrf_token" to (RetrofitClient.getCsrfToken().orEmpty())
+            "csrf_token" to RetrofitClient.getCsrfToken(pinnedCookie).orEmpty()
         )
         val startedAt = System.currentTimeMillis()
         val http = try {

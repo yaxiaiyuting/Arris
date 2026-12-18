@@ -42,11 +42,6 @@ object RetrofitClient {
     private const val CLIENT_LOG_URL = "https://clientlog.music.163.com"
     // os=osx 身份专用的 Mac Chrome UA：参考实现的 eapi 分支里 `cookie.os === 'osx'` 时才用它。
     private const val OSX_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    // 官方 Android 9.5.61 的 UA 与设备字段，xeapi 的公钥请求与业务请求共用同一套指纹。
-    private const val ANDROID_UA = "NeteaseMusic/9.5.61.260802021928(9005061);Dalvik/2.1.0 (Linux; U; Android 12; HBN-AL00 Build/cd737a2.0)"
-    private const val XEAPI_OS = "android"
-    private const val XEAPI_OSVER = "16"
-    private const val XEAPI_APPVER = "9.1.65"
     private const val ANTI_CHEAT_URL = "https://ac.dun.163yun.com/v3/b?pn=YD00000558929251"
     private val FORM_CONTENT_TYPE = "application/x-www-form-urlencoded;charset=utf-8".toMediaType()
 
@@ -577,7 +572,7 @@ object RetrofitClient {
         val request = Request.Builder()
             .url("$API_URL/api/bsr/sk/get")
             .post(formBody.toRequestBody(FORM_CONTENT_TYPE))
-            .header("User-Agent", ANDROID_UA)
+            .header("User-Agent", XeapiIdentity.current.userAgent)
             .header("Cookie", "deviceId=$deviceId")
             .build()
         return plainClient.newCall(request).execute()
@@ -636,7 +631,7 @@ object RetrofitClient {
         val body = XeapiCrypto.encryptRequest(
             pairs = pairs,
             keyState = keyState,
-            os = XEAPI_OS,
+            os = XeapiIdentity.OS,
             session = XeapiState.session(),
             rng = XeapiState.newRng()
         ).body
@@ -649,9 +644,6 @@ object RetrofitClient {
             if (sep > 0) cookiePairs[part.substring(0, sep).trim()] = part.substring(sep + 1).trim()
         }
         val musicU = cookiePairs["MUSIC_U"]
-        cookiePairs["os"] = XEAPI_OS
-        cookiePairs["osver"] = XEAPI_OSVER
-        cookiePairs["appver"] = XEAPI_APPVER
         cookiePairs["buildver"] = buildver
         cookiePairs["deviceId"] = deviceId
         cookiePairs["sDeviceId"] = deviceId
@@ -659,14 +651,11 @@ object RetrofitClient {
         val builder = Request.Builder().tag(NeteaseSessionSnapshot::class.java, session)
             .url(url)
             .post(body.toRequestBody(FORM_CONTENT_TYPE))
-            .header("User-Agent", ANDROID_UA)
+            .also { XeapiIdentity.current.applyTo(it, cookiePairs) }
             .header("X-Client-Enc-State", "ENCRYPTED")
             .header("x-aeapi", "true")
             .header("x-deviceid", deviceId)
             .header("x-sdeviceid", deviceId)
-            .header("x-os", XEAPI_OS)
-            .header("x-osver", XEAPI_OSVER)
-            .header("x-appver", XEAPI_APPVER)
             .header("x-buildver", buildver)
             .header("Cookie", cookiePairs.entries.joinToString("; ") { "${it.key}=${it.value}" })
         // 已登录时 x-music-u 与 Cookie 里的 MUSIC_U 同值（xeapi.md §3.3）。
@@ -680,7 +669,7 @@ object RetrofitClient {
             }
             val raw = response.body?.bytes() ?: ByteArray(0)
             // 脱敏日志：只记路径、HTTP 码与长度，不记 cookie / 易盾 token / 加密体。
-            Log.i(TAG, "xeapi $url http=${response.code} bytes=${raw.size}")
+            Log.i(TAG, "xeapi $url http=${response.code} bytes=${raw.size} checkTokenPresent=${!antiCheatToken.isNullOrEmpty()}")
             raw
         }
     }
@@ -705,7 +694,7 @@ object RetrofitClient {
      */
     private fun fetchAntiCheatToken(): String {
         return try {
-            val request = Request.Builder().url(ANTI_CHEAT_URL).header("User-Agent", ANDROID_UA).build()
+            val request = Request.Builder().url(ANTI_CHEAT_URL).header("User-Agent", XeapiIdentity.current.userAgent).build()
             antiCheatClient.newCall(request).execute().use { response ->
                 val match = ANTI_CHEAT_RE.find(response.body?.string().orEmpty())
                 when {
