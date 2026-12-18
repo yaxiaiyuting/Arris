@@ -46,6 +46,8 @@ import com.takahashirinta.ncrust.BuildConfig
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.auth.NeteaseCookie
+import com.takahashirinta.ncrust.auth.NeteaseSessionSnapshot
+import com.takahashirinta.ncrust.auth.NeteaseTokenRefresher
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.RetrofitClient
 import com.takahashirinta.ncrust.qq.QqAuthStore
@@ -70,7 +72,14 @@ import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
 import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
 import io.github.takahashirinta.kanesumi.core.theme.MetroText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+// A successful profile response can itself rotate the ticket. A rejection only
+// applies to the exact ticket used for that request.
+internal fun acceptsAccountProfile(started: NeteaseSessionSnapshot, userId: Long): Boolean =
+    if (userId > 0L) CookieManager.ifSameLogin(started) { it.hasCredential } == true
+    else started.hasCredential && CookieManager.isCurrent(started)
 
 /**
  * 「账号与登录」二级页。
@@ -118,51 +127,36 @@ internal fun SettingsAccountPage(
     var showQrLogin by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
 
-    var hasCookie by remember { mutableStateOf(CookieManager.hasCookie(context)) }
-    var userProfile by remember { mutableStateOf<PlaylistApi.UserProfile?>(null) }
-    var isLoadingProfile by remember { mutableStateOf(false) }
+    val loginGeneration by CookieManager.loginGenerations.collectAsState()
+    var hasCookie by remember(loginGeneration) { mutableStateOf(CookieManager.hasCookie(context)) }
+    var userProfile by remember(loginGeneration) { mutableStateOf<PlaylistApi.UserProfile?>(null) }
+    var isLoadingProfile by remember(loginGeneration) { mutableStateOf(false) }
     // 扫码登录为平板 / 大屏独占：手机端未登录点头像仍直接进 WebView 官方登录页。
     val isWideLayout = LocalConfiguration.current.screenWidthDp >= 600
 
-    fun loadProfile() {
-        if (!CookieManager.hasCookie(context)) {
-            userProfile = null
-            hasCookie = false
-            return
-        }
-        coroutineScope.launch {
-            isLoadingProfile = true
-            com.takahashirinta.ncrust.auth.NeteaseTokenRefresher.refreshIfNeeded()
+    LaunchedEffect(loginGeneration, cookieRefreshTrigger) {
+        if (!CookieManager.hasCookie(context)) return@LaunchedEffect
+        isLoadingProfile = true
+        try {
+            NeteaseTokenRefresher.refreshIfNeeded()
             val started = CookieManager.snapshot()
-            try {
-                val profile = PlaylistApi.getUserProfile()
-                // 服务端对失效 cookie 会返回空 account/profile → userId=0。
-                // 此时判定为已过期，主动清除本地 cookie，避免 UI 卡在 "UID: 0"。
-                if (!CookieManager.isCurrent(started)) {
-                    if (CookieManager.hasCookie(context)) loadProfile()
-                    return@launch
-                }
-                if (profile.userId == 0L) {
-                    SessionMonitor.reportApiCode(301, started)
-                    hasCookie = false
-                    userProfile = null
-                } else {
-                    userProfile = profile
-                    hasCookie = true
-                }
-            } catch (_: Exception) {
+            if (started.loginGeneration != loginGeneration || !started.hasCredential) return@LaunchedEffect
+            val profile = PlaylistApi.getUserProfile()
+            if (!acceptsAccountProfile(started, profile.userId)) return@LaunchedEffect
+            if (profile.userId <= 0L) {
+                SessionMonitor.reportApiCode(301, started)
+                hasCookie = false
                 userProfile = null
-            } finally {
-                isLoadingProfile = false
+            } else {
+                userProfile = profile
+                hasCookie = true
             }
-        }
-    }
-
-    LaunchedEffect(Unit) { loadProfile() }
-    LaunchedEffect(cookieRefreshTrigger) {
-        if (cookieRefreshTrigger > 0) {
-            hasCookie = CookieManager.hasCookie(context)
-            loadProfile()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            userProfile = null
+        } finally {
+            isLoadingProfile = false
         }
     }
     // v2.1.4：登录态变化后重查一次会员状态（它决定聚合搜索的排序）。
@@ -328,7 +322,6 @@ internal fun SettingsAccountPage(
                     SessionMonitor.onLoginSucceeded(context)
                     hasCookie = true
                     showQrLogin = false
-                    loadProfile()
                     true
                 } else {
                     Log.w(

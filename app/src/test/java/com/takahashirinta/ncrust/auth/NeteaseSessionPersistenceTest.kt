@@ -8,6 +8,7 @@ import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
 import com.takahashirinta.ncrust.network.NeteaseSessionInterceptor
 import com.takahashirinta.ncrust.testsupport.MemoryPrefs
+import com.takahashirinta.ncrust.ui.screen.acceptsAccountProfile
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -135,5 +136,26 @@ class NeteaseSessionPersistenceTest {
         assertEquals("NMTID=device", CookieManager.getCookie(context))
         assertFalse(CookieManager.hasCookie(context))
         assertNull(exchange("https://music.163.com/api/search/get").header("Cookie"))
+    }
+
+    @Test fun aProfileResponseThatRotatesItsOwnTicketNeedsNoReload() {
+        val url = "https://interface.music.163.com/eapi/w/nuser/account/get"
+        repeat(3) { n ->
+            val login = CookieManager.snapshot()
+            exchange(url, "NMTID=device-$n", "MUSIC_U=ticket-$n", "__csrf=csrf-$n")
+            assertFalse(CookieManager.isCurrent(login))
+            assertTrue("A valid profile is still for this login", acceptsAccountProfile(login, 123L))
+            assertFalse("A stale rejection cannot hide the new ticket", acceptsAccountProfile(login, 0L))
+        }
+    }
+
+    @Test fun lateProfileCannotAppearAfterLogoutOrEvenAnIdenticalRelogin() {
+        val login = CookieManager.snapshot()
+        assertTrue(acceptsAccountProfile(login, 0L))
+        CookieManager.clearCookie(context)
+        assertFalse(acceptsAccountProfile(login, 123L))
+        CookieManager.saveCookie(context, fixture)
+        assertFalse(acceptsAccountProfile(login, 123L))
+        assertFalse(acceptsAccountProfile(login, 0L))
     }
 }
