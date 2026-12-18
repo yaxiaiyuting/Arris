@@ -293,16 +293,19 @@ class BackgroundQueueTest {
             try {
                 awaitPlaying(song.id)
                 val service = onMain { requireNotNull(PlaybackService.instance) }
-                main {
-                    service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
-                    assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE, service.foregroundServiceType)
+                val notifications = requireNotNull(app.getSystemService(android.app.NotificationManager::class.java))
+                fun foregroundNotification() = notifications.activeNotifications.any {
+                    it.id == 1 && it.notification.flags and android.app.Notification.FLAG_FOREGROUND_SERVICE != 0
                 }
+                await("Primary foreground notification before demotion") { foregroundNotification() }
+                main { service.stopForeground(Service.STOP_FOREGROUND_REMOVE) }
+                // Android 13 can keep reporting the previous media type after stopForeground.
+                await("Primary notification removed by stopForeground") { !foregroundNotification() }
                 switchToSettings(scenario)
                 await("Re-enter foreground before leaving the activity", 3_000L) {
                     service.foregroundServiceType == ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK &&
-                        service.player.isPlaying
+                        service.player.isPlaying && foregroundNotification()
                 }
-                val notifications = requireNotNull(app.getSystemService(android.app.NotificationManager::class.java))
                 assertEquals(1, notifications.activeNotifications.count { it.id == 1 })
             } finally {
                 main { app.playback.stopService() }

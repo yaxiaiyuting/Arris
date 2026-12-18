@@ -4063,7 +4063,7 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun onUiBackgrounding() {
         if (!hasActivePlaybackIntent() && !hasPendingPlayback()) return
-        ensurePlaybackForeground()
+        ensurePlaybackForeground(verifyNotification = true)
         savePlaybackCheckpoint(player.currentPosition, player.duration, explicit = true)
         Log.d(
             "PlaybackService",
@@ -4421,8 +4421,21 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun ensurePlaybackForeground() {
+    private fun ensurePlaybackForeground(verifyNotification: Boolean = false) {
         reconcilePlaybackForeground()
+        // Android 13 may retain MEDIA_PLAYBACK after stopForeground(REMOVE).
+        // Only inspect our notification at UI/task handoff, never on lyric or audio ticks.
+        if (verifyNotification && isServiceStarted) {
+            val missing = runCatching {
+                getSystemService(NotificationManager::class.java)?.activeNotifications?.none {
+                    it.id == 1 && it.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0
+                }
+            }.getOrNull()
+            if (missing == true) {
+                Log.i("PlaybackService", "Restoring missing foreground media notification")
+                isServiceStarted = false
+            }
+        }
         if (!isServiceStarted) updateNotify()
     }
 
@@ -4736,7 +4749,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (hasActivePlaybackIntent()) {
-            ensurePlaybackForeground()
+            ensurePlaybackForeground(verifyNotification = true)
             if (isServiceStarted) {
                 Log.i("PlaybackService", "Activity task removed, retaining active media playback")
                 return
