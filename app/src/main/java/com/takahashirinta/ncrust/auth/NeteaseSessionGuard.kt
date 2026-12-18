@@ -9,6 +9,7 @@ class NeteaseSessionSnapshot internal constructor(
     val cookie: String?,
     val loginGeneration: Long,
 ) {
+    internal val hasCredential: Boolean by lazy { NeteaseCookie.hasSession(cookie) }
     internal val usable: Boolean by lazy { NeteaseCookie.isUsable(cookie) }
 
     /** 与已落盘的首页归属键保持相同口径。 */

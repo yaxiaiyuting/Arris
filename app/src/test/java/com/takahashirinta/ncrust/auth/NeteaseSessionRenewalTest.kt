@@ -5,6 +5,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NeteaseSessionRenewalTest {
+    @Test fun deviceCookieAndEmptyTicketAreAnonymous() {
+        val guard = NeteaseSessionGuard()
+        for (cookie in listOf("NMTID=device", "MUSIC_U= ; __csrf=x", "XMUSIC_U=x")) {
+            guard.replace(cookie)
+            assertFalse(guard.snapshot().hasCredential)
+        }
+        guard.replace("NMTID=device; MUSIC_U=ticket")
+        assertTrue(guard.snapshot().hasCredential)
+        assertFalse(guard.snapshot().usable)
+    }
+
     @Test fun oldSuccessAndOldRejectionCannotCommitAfterAccountSwitch() {
         val g=NeteaseSessionGuard();g.replace("A");val a=g.snapshot();g.replace("B")
         var writes=0

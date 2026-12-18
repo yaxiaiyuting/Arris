@@ -3274,7 +3274,7 @@ private fun MainScreen(
                 songCount = pendingSongs().size,
                 onDismiss = { showCreatePlaylist = false },
                 onCreate = { name, privacy ->
-                    if (CookieManager.getCookie(context).isNullOrBlank()) {
+                    if (!CookieManager.hasCookie(context)) {
                         PlaylistCreateOutcome.FAILED
                     } else {
                         // 钉住当前会话：对话框可能挂着，期间切了账号，旧操作不能落到新账号。

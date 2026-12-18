@@ -60,7 +60,7 @@ object SessionMonitor {
     }
     /** No implicit current-snapshot default: an old 301 must always carry its request identity. */
     fun reportApiCode(code: Int?, started: NeteaseSessionSnapshot) {
-        if (code != 301 || started.cookie.isNullOrBlank()) return
+        if (code != 301 || !started.hasCredential) return
         val app = appContext ?: return
         scope.launch {
             when (NeteaseTokenRefresher.refreshAfterRejection(started)) {
@@ -71,8 +71,10 @@ object SessionMonitor {
         }
     }
     fun markExpired(context: Context, started: NeteaseSessionSnapshot) {
+        if (!started.hasCredential) return
         CookieManager.ifCurrent(started) {
-            CookieManager.clearCookie(context)
+            // A rejected ticket can still rotate or pass the next account check.
+            // Only explicit logout removes the local credentials.
             prefs(context).edit().putBoolean(KEY_WAS_LOGGED_IN, true).apply()
             _state.value = SessionState.Expired
             Log.w(TAG, "会话已失效，本地收藏缓存保留")
@@ -94,7 +96,7 @@ object SessionMonitor {
                     NeteaseTokenRefresher.refreshIfNeeded()
                     started = CookieManager.snapshot()
                     lastRevision = started.revision
-                    if (started.cookie.isNullOrBlank()) {
+                    if (!started.hasCredential) {
                         CookieManager.ifCurrent(started) {
                             _state.value = if (prefs(app).getBoolean(KEY_WAS_LOGGED_IN, false)) SessionState.Expired else SessionState.LoggedOut
                             lastCheckAt = now

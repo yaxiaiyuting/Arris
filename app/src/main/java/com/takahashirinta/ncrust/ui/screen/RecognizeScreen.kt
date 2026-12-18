@@ -153,7 +153,7 @@ fun RecognizeScreen(
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         ) return
         val startingSession = CookieManager.snapshot()
-        if (startingSession.cookie.isNullOrBlank()) {
+        if (!startingSession.hasCredential) {
             status = "请先登录网易云音乐，再开始识别。"
             return
         }

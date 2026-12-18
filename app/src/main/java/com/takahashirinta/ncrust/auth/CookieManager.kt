@@ -117,14 +117,13 @@ object CookieManager {
 
     fun getCookie(context: Context): String? = initializedSnapshot(context).cookie
 
-    fun hasCookie(context: Context): Boolean {
-        return !getCookie(context).isNullOrBlank()
-    }
+    /** Device cookies alone are not a login. Writes additionally require __csrf. */
+    fun hasCookie(context: Context): Boolean = initializedSnapshot(context).hasCredential
 
     /**
      * v3.3.0：这是一份**可用**的登录态吗（`MUSIC_U` **与** `__csrf` 都要有）。
      *
-     * 与 [hasCookie] 的区别是刻意的：[hasCookie] 只说明「存了点东西」，
+     * [hasCookie] 只说明持有非空 MUSIC_U，
      * 而只带 `MUSIC_U` 的半截会话会让界面显示「已登录」但**所有写操作 403**
      * （收藏、歌单增删改）—— 一个看起来成功、用起来失败的状态。
      *

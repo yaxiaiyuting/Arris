@@ -38,9 +38,9 @@ object NeteaseSourceProvider : MusicSourceProvider {
 
     override val source: MusicSource = MusicSource.NETEASE
 
-    /** cookie 非空即视为已登录 —— 与 v2.0.2 的判据一致（不做真实校验请求）。 */
+    /** 与本地登录入口共用凭据判据，无需额外请求。 */
     override val isLoggedIn: Boolean
-        get() = !RetrofitClient.getCookie().isNullOrBlank()
+        get() = com.takahashirinta.ncrust.auth.CookieManager.snapshot().hasCredential
 
     /**
      * 搜索单曲。`page` **1 起**，转成接口要的 `offset`（v3.4.11）。

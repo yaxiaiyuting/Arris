@@ -57,9 +57,7 @@ data class ProfileInfo(
 /**
  * 判定会话状态。
  *
- * @param hasCookie 本地是否持有凭证——**包含「曾登录」标记**：转入 `Expired` 时会清掉
- *   cookie 但保留该标记，之后必须一直判成 `Expired`（横幅据此说「登录已失效」而不是
- *   「未登录」），而 `LoggedOut` 只留给从没登录过的设备。
+ * @param hasCookie 本地是否持有非空 MUSIC_U。确认失效后保留凭据供后续复核，主动退出时清除。
  * @param accountGet `account/get` 的响应；null = 网络失败。
  * @param otherApiCode 本次判定期间任一需登录接口返回的业务码（301 即未登录）。
  */

@@ -223,7 +223,7 @@ object LibraryManager {
         enabled: Boolean,
         started: NeteaseSessionSnapshot,
     ) {
-        if (started.cookie.isNullOrBlank()) return
+        if (!started.hasCredential) return
         val key = FavoriteKey(target, id)
         val startWorker = synchronized(favoriteWrites) {
             if (CookieManager.loginGenerations.value != started.loginGeneration) return
@@ -472,7 +472,7 @@ object LibraryManager {
     suspend fun refreshFromCloud(context: Context): Boolean = withContext(Dispatchers.IO) {
         CookieManager.init(context)
         val session = CookieManager.snapshot()
-        if (session.cookie.isNullOrBlank()) return@withContext false
+        if (!session.hasCredential) return@withContext false
         val sequence = cloudRefreshSequence.incrementAndGet()
         val uid = try {
             PlaylistApi.getCurrentUserId()

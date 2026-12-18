@@ -104,7 +104,8 @@ fun QrAuthorizeScreen(
         val cookie = CookieManager.getCookie(context)
         when {
             unikey == null -> status = ScanStatus.Failed(strings.scanFailed)
-            cookie.isNullOrBlank() -> status = ScanStatus.Failed(strings.scanNoCookie)
+            cookie == null || !com.takahashirinta.ncrust.auth.NeteaseCookie.hasSession(cookie) ->
+                status = ScanStatus.Failed(strings.scanNoCookie)
             else -> {
                 status = ScanStatus.Connecting
                 scope.launch {
