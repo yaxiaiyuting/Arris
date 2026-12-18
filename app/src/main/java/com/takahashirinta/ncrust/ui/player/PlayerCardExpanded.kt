@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.Coil
 import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
@@ -327,7 +328,7 @@ internal fun ColumnScope.PlayerCardExpanded(
                     }
                 ) {
                 FullPlayerControls(
-                    isPlaying = isPlaying,
+                    isPlaying = playerViewModel.showPause.collectAsStateWithLifecycle().value,
                     showLyrics = ui.showLyrics,
                     showQueue = ui.showQueue,
                     progressFlow = progressFlow,
@@ -561,7 +562,7 @@ internal fun ColumnScope.PlayerCardExpanded(
                     ui = ui,
                     strings = strings,
                     progress = progress,
-                    isPlaying = isPlaying,
+                    isPlaying = playerViewModel.showPause.collectAsStateWithLifecycle().value,
                     tiny = tinyPlayer,
                     panelToggles = panelToggles,
                     gestureNavLiftDp = gestureNavLiftDp,

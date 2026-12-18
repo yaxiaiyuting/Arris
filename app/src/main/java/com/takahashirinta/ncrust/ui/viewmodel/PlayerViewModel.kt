@@ -136,6 +136,8 @@ import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
 
 class PlayerViewModel internal constructor(application: Application) : AndroidViewModel(application) {
     val isPlaying = MutableStateFlow(false)
+    // Playback intent can remain active through a URL lookup or many short rebuffers.
+    internal val showPause = MutableStateFlow(false)
     val currentPosition = MutableStateFlow(0L)
     val duration = MutableStateFlow(0L)
     val progress = MutableStateFlow(0f)
@@ -396,10 +398,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         if (request?.revision == revision && request.serviceRecoveryDeadlineMs != null) {
             latestRetryRequest = request.copy(serviceRecoveryDeadlineMs = null)
         }
-        isPlaying.value = startPlaying
+        showPause.value = startPlaying
     }
 
     private fun invalidatePlaybackIntent() {
+        showPause.value = false
         recovery.cancel()
         networkWait.reset()
         isBuffering.value = false
@@ -904,6 +907,9 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             if (entitlement != null) applyPlayableEntitlement(track.id, entitlement, result.actualLevel)
             else restoreTrialState(track.id, OfflineUrlStore.contentForUrl(getApplication(), result.url))
         }
+        PlaybackService.onPauseAvailable = { available ->
+            showPause.value = available || (recovery.wanted && (recovery.resolving || recovery.waiting))
+        }
         PlaybackService.onIsPlayingChanged = { playing ->
             listeningClock.setPlaying(playing)
             isPlaying.value = playing
@@ -1086,6 +1092,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 runCatching {
                     val p = svc.player
                     isPlaying.value = p.isPlaying
+                    showPause.value = svc.offersPause()
                     isBuffering.value = p.playbackState == androidx.media3.common.Player.STATE_BUFFERING
                     svc.publishStreamBitrate()
                     val livePos = p.currentPosition
@@ -1792,6 +1799,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         // v2.1.5：只此一处写 [currentTrack]，三个音源字段都是它的只读派生值。
         currentTrack = track
         recovery.begin(wanted = startPlaying)
+        showPause.value = startPlaying
         // Tell the UI which song was requested before any IO. Never leave old audio playing
         // beneath a new request, or reuse the old duration/position when that request fails.
         val replacesSelection = origin != PlayOrigin.QUALITY_SWITCH && origin != PlayOrigin.QUALITY_RETRY
@@ -2306,7 +2314,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             "quality pipeline gave up for songId=$songId: $reason — pausing for user action",
         )
         isBuffering.value = false
-        if (!recovery.waiting) recovery.failed(false)
+        recovery.failed(false)
+        showPause.value = false
         isPlaying.value = false
         qualityStatus.value = QualityStatus.DOWNGRADED
         // 已经没有任何文件在播（这条链彻底放弃），码率随之作废 —— 挂着一个「刚失败那条链」
@@ -3003,22 +3012,17 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     fun togglePlayPause() {
         queue.cancelPendingSelection()
-        if (!isPlaying.value) {
-            val service = PlaybackService.instance
-            if (service?.resumePendingServicePlayback() == true) return
-            val app = getApplication<Application>()
-            if (service == null && PlaybackStateManager.serviceResumeState(app, manual = true) != null) {
-                app.startService(PlaybackCommands.intent(app).putExtra("action", "resume"))
-                return
-            }
-            if (resumeUnpreparedSelection()) return
+        val service = PlaybackService.instance
+        if (showPause.value) {
+            // Invalidate the lookup synchronously, before an already queued result can start.
+            if (service != null) service.pauseByUser() else invalidatePlaybackIntent()
+            return
         }
-        isPlaying.value = !isPlaying.value
-        if (!isPlaying.value) invalidatePlaybackIntent()
-        val intent = com.takahashirinta.ncrust.player.PlaybackCommands.intent(getApplication()).apply {
-            putExtra("action", if (isPlaying.value) "resume" else "pause")
-        }
-        getApplication<Application>().startService(intent)
+        if (service?.resumePendingServicePlayback() == true) return
+        val app = getApplication<Application>()
+        val saved = service == null && PlaybackStateManager.serviceResumeState(app, manual = true) != null
+        if (!saved && resumeUnpreparedSelection()) return
+        app.startService(PlaybackCommands.intent(app).putExtra("action", "resume"))
     }
 
     internal fun replayCurrent() {
@@ -3091,6 +3095,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         PlaybackService.onPlaybackInterrupted = null
         PlaybackService.onBrowsePlaybackIntentClaimed = null
         PlaybackService.onPlaybackResumeRequested = null
+        PlaybackService.onPauseAvailable = null
         PlaybackService.onPlaybackRecoveryResolved = null
         PlaybackService.onIsPlayingChanged = null
         PlaybackService.onSongTransitioned = null

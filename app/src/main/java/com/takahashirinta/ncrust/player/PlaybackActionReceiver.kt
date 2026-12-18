@@ -12,13 +12,17 @@ class PlaybackActionReceiver : BroadcastReceiver() {
         val action = intent?.getStringExtra("action") ?: return
         if (action !in setOf("resume","pause","previous","next")) return
         val service = PlaybackService.instance
+        if (action == "pause") {
+            service?.pauseByUser()
+            return
+        }
         if (service == null || !service.hasPlayableItem()) {
-            if (action != "pause") openPlayer(context, resume = action == "resume")
+            openPlayer(context, resume = action == "resume")
             return
         }
         runCatching {
             context.startService(PlaybackCommands.intent(context).putExtra("action",action))
-        }.onFailure { if (action != "pause") openPlayer(context, resume = action == "resume") }
+        }.onFailure { openPlayer(context, resume = action == "resume") }
     }
     private fun openPlayer(context: Context, resume: Boolean) {
         runCatching {

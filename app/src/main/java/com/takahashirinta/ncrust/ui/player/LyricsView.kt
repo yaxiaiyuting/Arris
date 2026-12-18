@@ -447,7 +447,8 @@ internal fun LyricsView(
                     forcedScrollTrigger = forcedLocateTrigger, onUserScrolled = onUserScrolled, tools = lyricTools)
             } else {
                 KaraokeScreen(karaoke, panelLines, karaokeTranslations, cue, { displayPosition.longValue },
-                    seek, isPlaying, isLoading, wordByWordEnabled, wordAnimationMode, sweepConfig, fontScale,
+                    seek, playerViewModel.showPause.collectAsStateWithLifecycle().value, isLoading,
+                    wordByWordEnabled, wordAnimationMode, sweepConfig, fontScale,
                     interactive = enabled && isVisible)
             }
         }

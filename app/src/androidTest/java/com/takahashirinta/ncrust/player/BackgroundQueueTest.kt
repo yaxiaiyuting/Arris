@@ -118,6 +118,138 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun pauseInAppWhileFirstLinkIsPendingDoesNotStartIt() = verifyPendingPause {
+        main { app.playback.togglePlayPause() }
+    }
+
+    @Test
+    fun widgetPauseCanRevokeTheFirstLinkBeforeAnItemExists() = verifyPendingPause {
+        main { PlaybackActionReceiver().onReceive(app, Intent().putExtra("action", "pause")) }
+    }
+
+    @Test
+    fun mediaSessionPauseWhileFirstLinkIsPendingDoesNotStartIt() = verifyPendingPause {
+        withController { controller -> main { controller.pause() } }
+    }
+
+    @Test
+    fun notificationPauseRevokesFirstLinkWithoutAnAudioItem() = verifyPendingPause {
+        val manager = requireNotNull(app.getSystemService(android.app.NotificationManager::class.java))
+        fun toggle() = manager.activeNotifications.firstOrNull { it.id == 1 }?.notification?.actions?.getOrNull(1)
+        await("The primary notification can cancel the lookup") { toggle()?.title == "暂停" }
+        requireNotNull(toggle()).actionIntent.send()
+        await("The cancelled lookup no longer offers pause") { toggle()?.title == "播放" }
+    }
+
+    @Test
+    fun platformPauseWhileFirstLinkIsPendingDoesNotStartIt() = verifyPendingPause {
+        val connected = CountDownLatch(1)
+        val browser = onMain {
+            PlatformMediaBrowser(app, ComponentName(app, PlaybackService::class.java),
+                object : PlatformMediaBrowser.ConnectionCallback() {
+                    override fun onConnected() = connected.countDown()
+                }, null,
+            ).apply { connect() }
+        }
+        try {
+            assertTrue(connected.await(8, TimeUnit.SECONDS))
+            main {
+                val controller = PlatformMediaController(app, browser.sessionToken)
+                for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                    controller.dispatchMediaButtonEvent(KeyEvent(action, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                }
+            }
+        } finally {
+            main { browser.disconnect() }
+        }
+    }
+
+    private fun verifyPendingPause(pause: () -> Unit) {
+        val first = prepareTracks(gapless = false).first()
+        val id = 963_061L
+        val requested = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        val calls = AtomicInteger()
+        assertTrue(OfflineAudioCache.removeSong(app, id))
+        withOnlineFixtureQueue(listOf(first)) {
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            try {
+                // Allow the initial network callback to finish before selecting the uncached song.
+                SystemClock.sleep(800)
+                main {
+                    service.onStartCommand(PlaybackCommands.intent(app).putExtra("action", "pause"), 0, 0)
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome {
+                            if (song.id == id) {
+                                calls.incrementAndGet()
+                                requested.complete(Unit)
+                                release.await()
+                            }
+                            return ResolveOutcome.ok(SongUrlResult("asset:///playback-regression-silence.wav", level))
+                        }
+                    })
+                    app.playback.playSong(id, "取链暂停夹具")
+                }
+                await("The selected song has no media item yet") {
+                    requested.isCompleted && app.playback.isBuffering.value && !service.hasPlayableItem()
+                }
+                assertTrue(onMain { app.playback.showPause.value })
+                pause()
+                SystemClock.sleep(450L)
+                release.complete(Unit)
+                SystemClock.sleep(800L)
+                main {
+                    assertFalse("A late URL must not start the cancelled song", service.hasPlayableItem())
+                    assertFalse(app.playback.isBuffering.value)
+                    assertFalse(app.playback.showPause.value)
+                    assertEquals("Pause must not start a second lookup", 1, calls.get())
+                    assertEquals(null, PlaybackStateManager.serviceResumeState(app))
+                    app.playback.togglePlayPause()
+                }
+                awaitPlaying(id)
+            } finally {
+                release.complete(Unit)
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+                OfflineAudioCache.removeSong(app, id)
+            }
+        }
+    }
+
+    @Test
+    fun playbackButtonStaysOnPauseAcrossRebuffering() {
+        val song = prepareTracks(gapless = false).first()
+        launchQueue(listOf(song)).use {
+            try {
+                awaitPlaying(song.id)
+                val player = onMain { requireNotNull(PlaybackService.instance).player }
+                repeat(4) { index ->
+                    main {
+                        player.seekTo((index + 1) * 3_000L)
+                        assertEquals(Player.STATE_BUFFERING, player.playbackState)
+                        assertTrue(player.playWhenReady)
+                        assertTrue("A buffering player must offer pause", app.playback.showPause.value)
+                        assertFalse("Buffering should not count as listening", app.playback.isPlaying.value)
+                    }
+                    awaitPlaying(song.id)
+                }
+                main {
+                    player.seekTo(1_000L)
+                    app.playback.togglePlayPause()
+                }
+                await("Pause while buffering cancels autoplay") { !player.playWhenReady }
+                SystemClock.sleep(500L)
+                assertFalse(onMain { player.isPlaying })
+            } finally {
+                main { app.playback.stopService() }
+            }
+        }
+    }
+
+    @Test
     fun mediaButtonAfterServiceDeathRestoresTheSavedTrackAndPosition() {
         val tracks = prepareTracks(gapless = false)
         launchQueue(tracks, startIndex = 1).use { scenario ->

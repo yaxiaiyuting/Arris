@@ -643,7 +643,7 @@ internal fun PlayerCard(
         PlayerCardOverlayLayers(
             song = song,
             hasSong = hasSong,
-            isPlaying = isPlaying,
+            isPlaying = playerViewModel.showPause.collectAsStateWithLifecycle().value,
             progress = progress,
             motion = motion,
             strings = strings,

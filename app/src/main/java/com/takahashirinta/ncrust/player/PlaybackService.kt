@@ -385,6 +385,7 @@ class PlaybackService : MediaLibraryService() {
         internal var onBrowsePlaybackIntentClaimed: (() -> Unit)? = null
         internal var onPlaybackRecoveryResolved: ((PlaybackRecoveryResult) -> Unit)? = null
         var onIsPlayingChanged: ((Boolean) -> Unit)? = null
+        internal var onPauseAvailable: ((Boolean) -> Unit)? = null
         // Fired on the main thread when ExoPlayer reports a playback error (decode/source
         // failure). Carries the song id ExoPlayer was on; the ViewModel downgrades quality
         // and retries, so a device that can't decode e.g. 24-bit FLAC still gets sound.
@@ -946,6 +947,7 @@ class PlaybackService : MediaLibraryService() {
                 ) {
                     persistServiceResumeIntent()
                     restartStallObservation()
+                    publishPauseAvailability()
                 }
                 // v4.1.14：抑制原因（焦点 / 路由 / scrub）变化单独记一条 ——
                 // 焦点被抢时 playWhenReady 可能压根不翻（例如瞬时丢失后自动恢复），
@@ -1367,12 +1369,10 @@ class PlaybackService : MediaLibraryService() {
                     return START_STICKY
                 }
                 PlaybackStateManager.saveServiceResumeIntent(this, false)
+                publishPauseAvailability()
                 return START_NOT_STICKY
             }
-            "pause" -> {
-                interruptPlayback(rememberForResume = true)
-                player.pause()
-            }
+            "pause" -> pauseByUser()
             "resume" -> { resumePlayback(startId) }
             "stop" -> {
                 interruptPlayback()
@@ -2061,6 +2061,7 @@ class PlaybackService : MediaLibraryService() {
         }
         player.stop()
         player.clearMediaItems()
+        publishPauseAvailability()
     }
 
     private fun activePhoneServiceRestart(): ServiceRestart? =
@@ -3076,6 +3077,7 @@ class PlaybackService : MediaLibraryService() {
         if (rememberRestart || failedSource != null || skip != null) {
             PlaybackStateManager.saveManualServiceResumeIntent(this, true)
         }
+        if (rememberUnprepared) publishPauseAvailability()
     }
 
     /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
@@ -4038,6 +4040,27 @@ class PlaybackService : MediaLibraryService() {
         player.playWhenReady, player.playbackState, player.currentMediaItem != null,
     )
 
+    // Only transport controls use this. Listening statistics, lyrics and visualizers still
+    // follow actual playback. A pause must also be possible before the first audio byte.
+    internal fun offersPause(): Boolean =
+        hasActivePlaybackIntent() || hasPendingPlayback() || remainingSourceRecoveryMs() > 0L ||
+            (pendingServiceRestart != null && playbackTransitionJob?.isActive == true)
+
+    private var postedPause: Boolean? = null
+
+    private fun publishPauseAvailability() {
+        val available = offersPause()
+        onPauseAvailable?.invoke(available)
+        // Pausing in BUFFERING or while resolving a URL does not change isPlaying.
+        if (isServiceStarted && postedPause != available) updateNotify()
+    }
+
+    internal fun pauseByUser() {
+        interruptPlayback(rememberForResume = true)
+        player.pause()
+        publishPauseAvailability()
+    }
+
     internal fun onUiBackgrounding() {
         if (!hasActivePlaybackIntent() && !hasPendingPlayback()) return
         ensurePlaybackForeground()
@@ -4421,6 +4444,7 @@ class PlaybackService : MediaLibraryService() {
             // [LyricNotifyGate] 的两个输入。必须放在真的发出去之后（buildNotification
             // 抛异常时不能记账，否则会被误判成"已经显示了这一行"而永久跳过）。
             lastPostedLyricLine = mediaLyricFrame.notificationKey
+            postedPause = offersPause()
             lastLyricNotifyAt = SystemClock.elapsedRealtime()
         } catch (e: Exception) {
             Log.e("PlaybackService", "Failed to update notification", e)
@@ -4491,7 +4515,7 @@ class PlaybackService : MediaLibraryService() {
                 songId = mediaSongId ?: -1L,
                 title = mediaTitle,
                 artist = mediaArtist,
-                isPlaying = player.isPlaying,
+                isPlaying = offersPause(),
                 positionMs = positionMs.coerceAtLeast(0L),
                 // player.duration 在时长未知时是 C.TIME_UNSET（Long.MIN_VALUE）⇒ 一律夹到 0，
                 // 由 WidgetProgressSpec 判成「这一档不画进度条」。
@@ -4503,7 +4527,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun buildNotification(): Notification {
-        val isPlaying = player.isPlaying
+        val isPlaying = offersPause()
         // v1.6.0（用户反馈修正）：通知与系统媒体面板共用同一份两行文案 —— 否则会出现
         // 「面板第一行是歌词、通知第一行是歌名」的不一致。规则见 MediaDisplayLines。
         val display = currentMediaDisplay()
@@ -4636,6 +4660,7 @@ class PlaybackService : MediaLibraryService() {
         LiveUpdateNotifier.cancel(this, LiveUpdateKind.PLAYBACK)
         if (activePhoneServiceRestart() != null) onPlaybackInterrupted?.invoke()
         instance = null
+        onPauseAvailable?.invoke(false)
         isServiceStarted = false
         progressJob?.cancel()
         stallJob?.cancel()
