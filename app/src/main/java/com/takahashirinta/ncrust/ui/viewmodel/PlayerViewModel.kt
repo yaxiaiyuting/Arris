@@ -1573,6 +1573,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         preferredQualityIndex.value = qualityApiLevels.indexOf(newLevel).coerceAtLeast(0)
         refreshQualityVerdict()
 
+        if (!showPause.value) return
         val sid = currentSongId.value ?: return
         if (sid <= 0L) return
         if (newLevel == lastRequestedLevel) return

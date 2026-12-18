@@ -930,7 +930,9 @@ class PlaybackService : MediaLibraryService() {
                     if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
                         reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
                     ) {
-                        resetPlaybackRecovery()
+                        // A pending link or quality switch must not take focus back. Transient
+                        // suppression leaves playWhenReady true and can still resume normally.
+                        interruptPlayback(rememberForResume = true)
                     }
                     savePlaybackCheckpoint(player.currentPosition, player.duration, explicit = true)
                     scheduleArtworkIdleRelease()

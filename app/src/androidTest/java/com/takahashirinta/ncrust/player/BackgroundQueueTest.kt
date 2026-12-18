@@ -457,6 +457,79 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun permanentFocusLossCancelsTheDelayedQualitySwitch() {
+        val song = prepareTracks(gapless = false).first()
+        val manager = requireNotNull(app.getSystemService(AudioManager::class.java))
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setOnAudioFocusChangeListener { }.build()
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        val requested = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        withOnlineFixtureQueue(listOf(song)) { scenario ->
+            val service = onMain { requireNotNull(PlaybackService.instance) }
+            try {
+                SystemClock.sleep(1_200L)
+                main {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome {
+                            requested.complete(Unit)
+                            release.await()
+                            return ResolveOutcome.ok(SongUrlResult("asset:///playback-regression-silence.wav", level))
+                        }
+                    })
+                    app.playback.playSong(song.id, song.name, quality = "standard", origin = PlayOrigin.QUALITY_SWITCH)
+                }
+                await("The old file continues while the new link is pending") {
+                    requested.isCompleted && service.player.isPlaying
+                }
+                switchToSettings(scenario)
+                assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(focus))
+                await("Permanent loss stops playback") { !service.player.playWhenReady }
+                release.complete(Unit)
+                SystemClock.sleep(900L)
+                assertFalse("New quality must not take audio focus back", onMain { service.player.playWhenReady })
+                assertFalse(onMain { app.playback.showPause.value })
+                assertEquals(null, PlaybackStateManager.serviceResumeState(app))
+                manager.abandonAudioFocusRequest(focus)
+                main { app.playback.togglePlayPause() }
+                awaitPlaying(song.id)
+            } finally {
+                manager.abandonAudioFocusRequest(focus)
+                release.complete(Unit)
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun changingQualityWhilePausedKeepsThePlayersPaused() {
+        val song = prepareTracks(gapless = false).first()
+        launchQueue(listOf(song)).use {
+            val old = onMain { app.playback.currentQualityPreferenceIndex() }
+            try {
+                awaitPlaying(song.id)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                main { app.playback.togglePlayPause() }
+                await("User paused") { !service.player.playWhenReady }
+                main { app.playback.setQualityPreference(if (old == 0) 2 else 0) }
+                await("The new quality has settled") { !app.playback.isBuffering.value }
+                SystemClock.sleep(400)
+                assertFalse("Changing a setting must not resume playback", onMain { service.player.playWhenReady })
+                assertFalse(onMain { app.playback.showPause.value })
+                assertEquals(null, PlaybackStateManager.serviceResumeState(app))
+                main { app.playback.togglePlayPause() }
+                awaitPlaying(song.id)
+            } finally {
+                main { app.playback.stopService() }
+                app.getSharedPreferences("ncrust_settings", 0).edit().putInt("mobile_quality", old).apply()
+            }
+        }
+    }
+
+    @Test
     fun transientFocusInAnotherActivityResumesUnlessTheListenerPaused() {
         val song = prepareTracks(gapless = false).first()
         val manager = requireNotNull(app.getSystemService(AudioManager::class.java))
