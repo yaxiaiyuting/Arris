@@ -104,6 +104,7 @@ data class SongUrlResult(
 object SongUrlFetcher {
     private const val TAG = "SongUrlFetcher"
     private const val SONG_URL_PATH = "/eapi/song/enhance/player/url/v1"
+    internal const val ENDPOINT_404 = "endpoint_404"
     private const val SONG_DETAIL_PATH = "/eapi/v3/song/detail"
 
     private val FLAC_TIERS = setOf("lossless", "hires", "jyeffect", "jymaster")
@@ -279,7 +280,8 @@ object SongUrlFetcher {
         // 拆成函数是为了让"传输失败"和"档位不可用"走两条不同的路 —— 以前它们被同一个
         // catch 吞掉，于是连接一断就会把整条阶梯跑完，把 1 次故障放大成 6 次请求。
         val observed = mutableMapOf<String, QualityStatus>()
-        suspend fun attempt(tryLevel: String): SongUrlResult? {
+        var track404 = false
+        suspend fun attempt(tryLevel: String): ResolveOutcome? {
             val payload = buildPayload(songId, tryLevel)
             // A1：服务端按 **Cookie 里的客户端身份** 判定音质上限。只带 MUSIC_U/__csrf 时，
             // 请求 hires 会被静默封顶成 lossless（code 仍是 200）；追加 os/appver 后同一请求
@@ -292,13 +294,18 @@ object SongUrlFetcher {
                     pinnedSession = current,
                 )
             }
-            val body = response.body?.string() ?: return null
+            val body = response.use { if (it.code == 404) "" else it.body?.string().orEmpty() }
             // 不再打印响应体：里面带签名的 URL 不该进 logcat（移植 981e9b3）。
             Log.d(TAG, "eapi response level=$tryLevel len=${body.length}")
-            val json = JSONObject(body)
-            val data = json.optJSONArray("data") ?: return null
-            if (data.length() <= 0) return null
-            val obj = data.getJSONObject(0)
+            val json = body.takeIf { it.isNotBlank() }?.let { JSONObject(it) }
+            val obj = json?.optJSONArray("data")?.optJSONObject(0)
+            // An HTTP or envelope 404 without a track is independent of quality.
+            // Don't exhaust the ladder or count it against this account's entitlement.
+            if (obj == null && (response.code == 404 || json?.optInt("code") == 404)) {
+                Log.w(TAG, "url/v1 endpoint_404 http=${response.code} level=$tryLevel")
+                return ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, MusicSource.NETEASE, 404, ENDPOINT_404)
+            }
+            if (obj == null) return null
             val item = parseItem(obj)
             val code = item.code ?: 200
             val url = item.url
@@ -311,7 +318,10 @@ object SongUrlFetcher {
             // There is no point accepting such an entry, so advance down the ladder.
             if (code != 200 || url.isNullOrEmpty()) {
                 logAttempt(tryLevel, actualLevel, br, type, code, accepted = false)
-                // Ambiguous 404, missing links and malformed responses are per-track failures.
+                if (item.code == 404) {
+                    track404 = true
+                    Log.i(TAG, "url/v1 track_404 level=$tryLevel")
+                }
                 if (item.code == 403) {
                     observed[tryLevel] = QualityStatus.NO_ENTITLEMENT
                     noteLevelRejected(tryLevel, songId, session)
@@ -335,13 +345,13 @@ object SongUrlFetcher {
             // v1.6.0 · D1：给播放 URL 挂上离线缓存的 key（query 参数是装饰，
             // CDN 只认路径里的签名，实测删改 query 仍 206）。挂上之后 CacheDataSource
             // 才能把「同一首歌 + 同一档位」的所有轮换 URL 认成同一份缓存。
-            return SongUrlResult(
+            return ResolveOutcome.ok(SongUrlResult(
                 OfflineKeys.withContentKey(url, songId, actualLevel, com.takahashirinta.ncrust.cache.OfflineContent.from(item)),
                 actualLevel, br, type, capability?.songMaxLevel,
                 playbackItem = item,
                 requestedLevel = requestedLevel,
                 qualityAccess = qualityAccess,
-            )
+            ))
         }
 
         var retriedTransport = false
@@ -370,9 +380,10 @@ object SongUrlFetcher {
                     val hit = attempt(tryLevel)
                     val attemptMs = android.os.SystemClock.elapsedRealtime() - attemptStarted
                     if (hit != null) {
+                        if (!hit.isOk) return hit
                         Log.i(TAG, "level=$tryLevel ok in ${attemptMs}ms songId=$songId")
                         noteLevelAccepted(tryLevel, session)
-                        return ResolveOutcome.ok(hit)
+                        return hit
                     }
                     Log.i(TAG, "level=$tryLevel rejected in ${attemptMs}ms songId=$songId — next tier")
                     break // A business rejection may still permit a lower tier.
@@ -426,6 +437,7 @@ object SongUrlFetcher {
         }
 
         Log.e(TAG, "no playable url for songId=$songId at any level")
+        if (track404) return ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, MusicSource.NETEASE, 404, "track_404")
         return ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, MusicSource.NETEASE)
     }
 

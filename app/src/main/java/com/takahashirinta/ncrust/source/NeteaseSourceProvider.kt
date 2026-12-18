@@ -96,7 +96,8 @@ object NeteaseSourceProvider : MusicSourceProvider {
      */
     override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome {
         val attempt = SongUrlFetcher.fetchOutcome(song.id, level)
-        if (attempt.result != null) return attempt
+        // A missing API route says nothing about this song's fee or copyright.
+        if (attempt.result != null || attempt.failure?.rawMessage == SongUrlFetcher.ENDPOINT_404) return attempt
         val kind = when {
             // ⓪ 这次是死在传输层（拒流/超时/断网）—— 与这首歌、这个账号都无关，
             //    必须走「有界重试」而不是「结构性不可播 ⇒ 跳歌」。
@@ -113,7 +114,10 @@ object NeteaseSourceProvider : MusicSourceProvider {
             "resolve failed id=${song.id} level=$level -> $kind " +
                 "(fee=${song.fee} noCopyright=${song.noCopyright != null})",
         )
-        return ResolveOutcome.failed(kind, MusicSource.NETEASE, rawCode = song.fee)
+        return ResolveOutcome.failed(
+            kind, MusicSource.NETEASE,
+            rawCode = attempt.failure?.rawCode ?: song.fee, rawMessage = attempt.failure?.rawMessage,
+        )
     }
 
     /**

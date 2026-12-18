@@ -25,6 +25,7 @@ class SongUrlTransportRetryTest {
     private fun intercept(
         answer: (Int) -> String,
         observeCall: (Call) -> Unit = {},
+        httpCode: Int = 200,
         block: suspend (AtomicInteger, () -> Long) -> Unit,
     ) = runBlocking {
         val delegate = field(RetrofitClient, "plainClient\$delegate").get(RetrofitClient) as Lazy<*>
@@ -34,7 +35,7 @@ class SongUrlTransportRetryTest {
         val count = AtomicInteger()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             observeCall(chain.call())
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(httpCode).message("fixture")
                 .body(answer(count.incrementAndGet()).toResponseBody()).build()
         }.build()
         SongUrlFetcher.onNetworkRouteChanged(); value.set(delegate, client)
@@ -45,6 +46,39 @@ class SongUrlTransportRetryTest {
             client.dispatcher.executorService.shutdown()
         }
     }
+    @Test fun missingEndpointStopsAfterOneRequestWithoutCooldown() =
+        intercept({ """{"code":"404","message":"接口未找到"}""" }) { count, cooldown ->
+            val failure = SourceRouter.resolveUrlOutcome(song.copy(fee = 1), "exhigh").failure
+            assertEquals(ResolveFailureKind.UNKNOWN, failure?.kind)
+            assertEquals(404, failure?.rawCode)
+            assertEquals("endpoint_404", failure?.rawMessage)
+            assertEquals(1, count.get())
+            assertEquals(0L, cooldown())
+        }
+
+    @Test fun nonJsonHttp404IsAnEndpointFailure() =
+        intercept({ "<html>not found</html>" }, httpCode = 404) { count, _ ->
+            val failure = SongUrlFetcher.fetchOutcome(song.id, "exhigh").failure
+            assertEquals("endpoint_404", failure?.rawMessage)
+            assertEquals(1, count.get())
+        }
+
+    @Test fun track404StillTriesTheLowerQuality() {
+        val links = AtomicInteger()
+        intercept(
+            answer = { n -> when (n) {
+                1 -> """{"code":200,"data":[{"id":987654321,"code":404}]}"""
+                2 -> """{"code":200,"data":[{"id":987654321,"code":200,"url":"https://fixture.invalid/song.mp3","br":192000,"level":"higher","type":"mp3"}]}"""
+                else -> """{"privileges":[]}"""
+            } },
+            // A downgrade can also request the song's quality limits.
+            observeCall = { if (it.request().url.encodedPath.endsWith("/player/url/v1")) links.incrementAndGet() },
+        ) { _, _ ->
+            assertTrue(SongUrlFetcher.fetchOutcome(song.id, "exhigh").isOk)
+            assertEquals(2, links.get())
+        }
+    }
+
     @Test fun `second IOException remains NETWORK and subsequent attempt is cooled down`() =
         intercept({ throw IOException("fixture offline") }) { count, cooldown ->
             val result = SourceRouter.resolveUrlOutcome(song, "standard")
@@ -141,6 +175,7 @@ class SongUrlTransportRetryTest {
         }) { count, cooldown ->
             val result = SourceRouter.resolveUrlOutcome(song, "standard")
             assertEquals(ResolveFailureKind.UNKNOWN, result.failure?.kind)
+            assertEquals("track_404", result.failure?.rawMessage)
             assertEquals(0L, cooldown())
             assertEquals(2, count.get())
         }
