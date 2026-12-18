@@ -66,6 +66,7 @@ data class WidgetPushKey(
      * 封面从无到有（或从有到无）是**内容真的变了**，与切歌同级，必须推。
      */
     val hasArtwork: Boolean,
+    val showPause: Boolean = isPlaying,
 )
 
 object WidgetPushGate {
@@ -99,6 +100,7 @@ object WidgetPushGate {
         if (previous.hasContent != next.hasContent) return true
         if (previous.songId != next.songId) return true
         if (previous.isPlaying != next.isPlaying) return true
+        if (previous.showPause != next.showPause) return true
         if (previous.size != next.size) return true
         // 封面来迟/被释放后回来：与切歌同级的内容变化，暂停时也要推。
         if (previous.hasArtwork != next.hasArtwork) return true

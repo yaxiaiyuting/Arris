@@ -41,6 +41,17 @@ class WidgetPushGateTest {
     // ---------------------------------------------------------------- 四种该推的时机
 
     @Test
+    fun bufferingStopsTheClockButKeepsThePauseButtonUntilCanceled() {
+        val playing = key()
+        val buffering = playing.copy(isPlaying = false, showPause = true)
+        val canceled = buffering.copy(showPause = false)
+        assertTrue(WidgetPushGate.shouldPush(playing, buffering))
+        assertFalse(WidgetPushGate.shouldPush(buffering, buffering))
+        assertTrue(WidgetPushGate.shouldPush(buffering, canceled))
+        assertTrue(WidgetPushGate.shouldPush(buffering, playing))
+    }
+
+    @Test
     fun `本进程第一次推送——没有上一次指纹，必推`() {
         assertTrue(WidgetPushGate.shouldPush(previous = null, next = key()))
     }

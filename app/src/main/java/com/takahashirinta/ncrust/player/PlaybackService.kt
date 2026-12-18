@@ -4515,7 +4515,8 @@ class PlaybackService : MediaLibraryService() {
                 songId = mediaSongId ?: -1L,
                 title = mediaTitle,
                 artist = mediaArtist,
-                isPlaying = offersPause(),
+                isPlaying = player.isPlaying,
+                showPause = offersPause(),
                 positionMs = positionMs.coerceAtLeast(0L),
                 // player.duration 在时长未知时是 C.TIME_UNSET（Long.MIN_VALUE）⇒ 一律夹到 0，
                 // 由 WidgetProgressSpec 判成「这一档不画进度条」。
@@ -4527,7 +4528,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun buildNotification(): Notification {
-        val isPlaying = offersPause()
+        val showPause = offersPause()
         // v1.6.0（用户反馈修正）：通知与系统媒体面板共用同一份两行文案 —— 否则会出现
         // 「面板第一行是歌词、通知第一行是歌名」的不一致。规则见 MediaDisplayLines。
         val display = currentMediaDisplay()
@@ -4551,9 +4552,9 @@ class PlaybackService : MediaLibraryService() {
             )
             .addAction(android.R.drawable.ic_media_previous, "上一首", buildPI("previous"))
             .addAction(
-                if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                if (isPlaying) "暂停" else "播放",
-                buildPI(if (isPlaying) "pause" else "resume")
+                if (showPause) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (showPause) "暂停" else "播放",
+                buildPI(if (showPause) "pause" else "resume")
             )
             .addAction(android.R.drawable.ic_media_next, "下一首", buildPI("next"))
             .setStyle(

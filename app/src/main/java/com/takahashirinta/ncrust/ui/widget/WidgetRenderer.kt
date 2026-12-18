@@ -138,19 +138,19 @@ internal object WidgetRenderer {
         rv.setOnClickPendingIntent(R.id.widget_root, WidgetIntents.openApp(context))
         rv.setContentDescription(R.id.widget_root, strings.widgetOpenApp)
 
-        // ④ 播放/暂停：同一个按钮，图标与动作都跟着 isPlaying 走。
-        val playing = snapshot.isPlaying
+        // 缓冲时保留暂停按钮，下面的计时器仍随实际播放启停。
+        val showPause = snapshot.showPause
         rv.setImageViewResource(
             R.id.widget_play,
-            if (playing) R.drawable.widget_ic_pause else R.drawable.widget_ic_play,
+            if (showPause) R.drawable.widget_ic_pause else R.drawable.widget_ic_play,
         )
         rv.setContentDescription(
             R.id.widget_play,
-            if (playing) strings.widgetPause else strings.widgetPlay,
+            if (showPause) strings.widgetPause else strings.widgetPlay,
         )
         rv.setOnClickPendingIntent(
             R.id.widget_play,
-            WidgetIntents.service(context, if (playing) "pause" else "resume"),
+            WidgetIntents.service(context, if (showPause) "pause" else "resume"),
         )
 
         // ⑤ 上一首 / 下一首：只有中/大档有。
