@@ -114,7 +114,7 @@ fun QrLoginDialog(
                 ticks++
                 // 单次轮询失败(网络抖动)不能让整个轮询协程死掉——否则扫码确认后
                 // 永远等不到 803, 表现为"授权了还是没登进去"。
-                val st = runCatching { PlaylistApi.checkLoginQr(key.unikey) }.getOrNull()
+                val st = runCatching { PlaylistApi.checkLoginQr(key) }.getOrNull()
                 if (st == null) {
                     Log.w(TAG, "poll failed (transient), retry")
                     continue

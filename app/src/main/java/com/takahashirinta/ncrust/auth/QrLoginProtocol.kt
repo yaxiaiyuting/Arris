@@ -83,6 +83,23 @@ object QrLoginProtocol {
     /** 轮询的业务字段。 */
     fun clientLoginFields(unikey: String): Map<String, Any> = linkedMapOf("key" to unikey, "type" to UNIKEY_TYPE)
 
+    /** Owned by one QR key. Even simultaneous login dialogs must not share a device cookie. */
+    class Session(initial: Map<String, String>) {
+        private var nmtid = initial["NMTID"]?.takeIf(String::isNotBlank)
+
+        fun attachTo(header: MutableMap<String, String>) {
+            nmtid?.let { header["NMTID"] = it }
+        }
+
+        fun accept(code: Int, pairs: Map<String, String>): String? {
+            pairs["NMTID"]?.takeIf(String::isNotBlank)?.let { nmtid = it }
+            if (code != 803) return null
+            val result = LinkedHashMap(pairs)
+            attachTo(result)
+            return sessionCookie(result)
+        }
+    }
+
     /**
      * 二维码内容：PC 形态，**不带** `chainId` —— 那是 web 登录会话的绑定字段，PC 身份不用它。
      * 局域网交接（`QrPair`）只从 `codekey` 取 unikey，因此这份内容照旧可用。
@@ -106,7 +123,11 @@ object QrLoginProtocol {
             if (value.isEmpty()) continue
             jar[pair.substring(0, eq).trim()] = value
         }
-        if (jar["MUSIC_U"].isNullOrEmpty()) return null
+        return sessionCookie(jar)
+    }
+
+    private fun sessionCookie(jar: Map<String, String>): String? {
+        if (jar["MUSIC_U"].isNullOrBlank()) return null
         return jar.entries.joinToString("; ") { (name, value) -> "$name=$value" }
     }
 

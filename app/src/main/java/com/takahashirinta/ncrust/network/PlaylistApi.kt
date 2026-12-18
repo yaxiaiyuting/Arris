@@ -809,10 +809,11 @@ object PlaylistApi {
 
     // ==================== 原生扫码登录（平板 / 大屏） ====================
 
-    data class LoginQrKey(
+    class LoginQrKey(
         val unikey: String,
         val qrurl: String,
-        val qrimg: String?
+        val qrimg: String?,
+        internal val session: QrLoginProtocol.Session,
     )
 
     /**
@@ -832,11 +833,12 @@ object PlaylistApi {
         LoginQrKey(
             unikey = unikey,
             qrurl = QrLoginProtocol.qrContent(unikey),
-            qrimg = json.optString("qrimg", "").takeIf { it.isNotEmpty() }
+            qrimg = json.optString("qrimg", "").takeIf { it.isNotEmpty() },
+            session = QrLoginProtocol.Session(response.neteaseCookiePairs()),
         )
     }
 
-    data class LoginQrStatus(val code: Int, val cookie: String?)
+    class LoginQrStatus(val code: Int, val cookie: String?)
 
     /**
      * 轮询二维码状态。code: 800=过期, 801=待扫码, 802=已扫码待确认, 803=成功。
@@ -845,20 +847,15 @@ object PlaylistApi {
      * 拼出完整 cookie 串交上层走 CookieManager/RetrofitClient 的既有保存路径。
      * 这次登录**还没落盘**，所以下面的校验必须显式带这份 cookie。
      */
-    suspend fun checkLoginQr(key: String): LoginQrStatus = withContext(Dispatchers.IO) {
+    suspend fun checkLoginQr(key: LoginQrKey): LoginQrStatus = withContext(Dispatchers.IO) {
         val response = RetrofitClient.eapiPostPc(
             QrLoginProtocol.CLIENT_LOGIN_PATH,
-            QrLoginProtocol.clientLoginFields(key)
+            QrLoginProtocol.clientLoginFields(key.unikey),
+            key.session,
         )
         val body = response.body?.string() ?: return@withContext LoginQrStatus(-1, null)
         val code = runCatching { JSONObject(body).optInt("code", -1) }.getOrDefault(-1)
-        if (code == 803) {
-            val setCookies = response.headers("Set-Cookie")
-            // 日志只记业务码与 Set-Cookie 条数：cookie 内容一律不进日志。
-            Log.d("PlaylistApi", "qr803 setCookie=${setCookies.size}")
-            return@withContext LoginQrStatus(code, QrLoginProtocol.sessionCookie(setCookies))
-        }
-        LoginQrStatus(code, null)
+        LoginQrStatus(code, key.session.accept(code, response.neteaseCookiePairs()))
     }
 
     /** 会话校验结果：Invalid = 服务端明确说没登录；Unknown = 网络 / 解析失败，判不了。 */

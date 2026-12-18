@@ -21,6 +21,27 @@ import org.junit.Test
  * （`QrLoginClientTests.DecryptParams` 解真请求体）覆盖。
  */
 class QrLoginProtocolTest {
+    @Test
+    fun qrPollingUsesOnlyThisKeysNmtidAndMergesTheConfirmedSession() {
+        val first = QrLoginProtocol.Session(mapOf("NMTID" to "first", "MUSIC_U" to "ignored"))
+        val other = QrLoginProtocol.Session(mapOf("NMTID" to "second"))
+        fun header(session: QrLoginProtocol.Session) =
+            QrLoginProtocol.pcHeader("device", 1000L, 1).also(session::attachTo)
+
+        assertEquals("first", header(first)["NMTID"])
+        assertFalse(header(first).containsKey("MUSIC_U"))
+        assertNull(first.accept(801, mapOf("NMTID" to "rotated", "MUSIC_U" to "ignored")))
+        assertNull(first.accept(802, emptyMap()))
+        assertTrue(QrLoginProtocol.cookieHeader(header(first)).contains("NMTID=rotated"))
+        assertEquals("second", header(other)["NMTID"])
+        assertNull(first.accept(803, mapOf("__csrf" to "token")))
+        assertEquals("MUSIC_U=ticket; __csrf=x; NMTID=rotated",
+            first.accept(803, linkedMapOf("MUSIC_U" to "ticket", "__csrf" to "x")))
+        assertEquals("MUSIC_U=ticket; NMTID=final",
+            other.accept(803, linkedMapOf("MUSIC_U" to "ticket", "NMTID" to "final")))
+        assertFalse(header(QrLoginProtocol.Session(emptyMap())).containsKey("NMTID"))
+    }
+
 
     private val deviceId = "0123456789abcdef0123456789abcdef"
 

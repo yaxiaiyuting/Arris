@@ -356,12 +356,13 @@ object RetrofitClient {
      * @param path `/api/…` 形态，内部改写成 `/eapi/…`。
      * @param fields 业务字段，值必须给原生类型（`type` 是数值）。
      */
-    fun eapiPostPc(path: String, fields: Map<String, Any>): Response {
+    fun eapiPostPc(path: String, fields: Map<String, Any>, qrSession: QrLoginProtocol.Session? = null): Response {
         val header = QrLoginProtocol.pcHeader(
             deviceId = pcDeviceId(),
             nowMs = System.currentTimeMillis(),
             requestSuffix = (0..999).random()
         )
+        qrSession?.attachTo(header)
         return eapiPostWithIdentity(INTERFACE_PC_URL, PC_UA, path, fields, header)
     }
 
