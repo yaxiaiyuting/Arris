@@ -2316,6 +2316,23 @@ class PlaybackService : MediaLibraryService() {
      * 车机点播时把 song:<id> 解析成可播放 URL。
      */
     private fun libraryCallback() = object : MediaLibrarySession.Callback {
+        override fun onMediaButtonEvent(
+            session: M3MediaSession,
+            controllerInfo: M3MediaSession.ControllerInfo,
+            intent: Intent,
+        ): Boolean {
+            // Media3 treats an empty timeline as Play, even while a link is pending.
+            // Leave the normal player, explicit Play/Pause and navigation to Media3.
+            if (hasPlayableItem() || !offersPause()) return false
+            val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                ?: return false
+            if (key.keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE && key.keyCode != KeyEvent.KEYCODE_HEADSETHOOK) {
+                return false
+            }
+            if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) pauseByUser()
+            return true
+        }
+
         override fun onPlaybackResumption(
             mediaSession: M3MediaSession,
             controller: M3MediaSession.ControllerInfo,

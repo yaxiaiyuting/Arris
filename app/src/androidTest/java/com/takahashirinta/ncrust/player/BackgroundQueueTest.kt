@@ -143,6 +143,20 @@ class BackgroundQueueTest {
 
     @Test
     fun platformPauseWhileFirstLinkIsPendingDoesNotStartIt() = verifyPendingPause {
+        dispatchPlatformKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+    }
+
+    @Test
+    fun platformToggleCancelsThePendingLink() = verifyPendingPause {
+        dispatchPlatformKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+    }
+
+    @Test
+    fun headsetHookCancelsThePendingLink() = verifyPendingPause {
+        dispatchPlatformKey(KeyEvent.KEYCODE_HEADSETHOOK)
+    }
+
+    private fun dispatchPlatformKey(key: Int) {
         val connected = CountDownLatch(1)
         val browser = onMain {
             PlatformMediaBrowser(app, ComponentName(app, PlaybackService::class.java),
@@ -156,7 +170,7 @@ class BackgroundQueueTest {
             main {
                 val controller = PlatformMediaController(app, browser.sessionToken)
                 for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-                    controller.dispatchMediaButtonEvent(KeyEvent(action, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                    controller.dispatchMediaButtonEvent(KeyEvent(action, key))
                 }
             }
         } finally {
