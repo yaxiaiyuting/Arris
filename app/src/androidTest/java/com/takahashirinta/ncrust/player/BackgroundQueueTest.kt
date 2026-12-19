@@ -381,6 +381,95 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun mediaButtonOfflineRestartOffersPauseUntilTheSourceIsReady() =
+        verifyOfflineMediaKey(RestartNotification.NORMAL)
+
+    @Test
+    fun switchingAppsRestoresTheMissingNotificationDuringOfflineRestart() =
+        verifyOfflineMediaKey(RestartNotification.REMOVED)
+
+    @Test
+    fun switchingAppsCorrectsAStalePlayActionDuringOfflineRestart() =
+        verifyOfflineMediaKey(RestartNotification.STALE)
+
+    private enum class RestartNotification { NORMAL, REMOVED, STALE }
+
+    private fun verifyOfflineMediaKey(notification: RestartNotification) {
+        val song = prepareTracks(gapless = false)[1]
+        val manager = requireNotNull(app.getSystemService(android.app.NotificationManager::class.java))
+        fun primary() = manager.activeNotifications.singleOrNull {
+            it.id == 1 && it.notification.flags and android.app.Notification.FLAG_FOREGROUND_SERVICE != 0
+        }?.notification
+        fun action() = primary()?.actions?.getOrNull(1)
+        launchQueue(listOf(song)).use { scenario ->
+            try {
+                awaitPlaying(song.id)
+                main {
+                    val original = requireNotNull(PlaybackService.instance)
+                    original.player.seekTo(8_000L)
+                    original.stopSelf()
+                }
+                await("The service is gone, but the checkpoint survived") {
+                    PlaybackService.instance == null && PlaybackStateManager.serviceResumeState(app)?.songId == song.id
+                }
+                assertTrue(OfflineAudioCache.removeSong(app, song.id))
+                scenario.onActivity { pressPlay() }
+                await("The media key starts foreground playback before a source exists") {
+                    PlaybackService.instance?.offersPause() == true && action() != null
+                }
+                val restarted = onMain { requireNotNull(PlaybackService.instance) }
+                when (notification) {
+                    RestartNotification.NORMAL -> Unit
+                    RestartNotification.REMOVED -> {
+                        main { restarted.stopForeground(Service.STOP_FOREGROUND_REMOVE) }
+                        await("Android removed the primary foreground notification") { primary() == null }
+                    }
+                    RestartNotification.STALE -> {
+                        // Reproduce a retained earlier Play action after Android drops an update.
+                        SystemClock.sleep(1_000L)
+                        val stale = requireNotNull(primary()).clone()
+                        val resume = android.app.PendingIntent.getService(
+                            app, "resume".hashCode(), PlaybackCommands.intent(app).putExtra("action", "resume"),
+                            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+                        )
+                        stale.actions[1] = android.app.Notification.Action.Builder(
+                            android.graphics.drawable.Icon.createWithResource(app, android.R.drawable.ic_media_play),
+                            "播放", resume,
+                        ).build()
+                        manager.notify(1, stale)
+                        await("The previous Play action is visible") { action()?.title == "播放" }
+                    }
+                }
+                switchToSettings(scenario)
+                if (notification == RestartNotification.NORMAL) {
+                    // Keep the source unavailable through the foreground start timeout.
+                    SystemClock.sleep(11_000L)
+                } else {
+                    await("The offline restart has a foreground Pause action after leaving", 3_000L) {
+                        action()?.title == "暂停"
+                    }
+                }
+                assertTrue(onMain { PlaybackService.instance === restarted && restarted.offersPause() })
+                assertEquals("The offline restart must remain cancellable", "暂停", action()?.title)
+                assertTrue(onMain { app.playback.showPause.value })
+                requireNotNull(action()).actionIntent.send()
+                await("Notification pause cancels the wait") {
+                    !restarted.offersPause() && !app.playback.showPause.value && action()?.title == "播放"
+                }
+                cacheSilence(song.id)
+                SystemClock.sleep(900L)
+                assertFalse(onMain { restarted.hasPlayableItem() })
+                main { app.playback.togglePlayPause() }
+                awaitPlaying(song.id)
+                assertTrue(onMain { restarted.player.currentPosition in 8_000L..12_000L })
+            } finally {
+                main { app.playback.stopService() }
+                cacheSilence(song.id)
+            }
+        }
+    }
+
+    @Test
     fun mediaButtonWithNoSavedTrackDoesNotLeaveAPendingForegroundStart() {
         PlaybackStateManager.clearState(app)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

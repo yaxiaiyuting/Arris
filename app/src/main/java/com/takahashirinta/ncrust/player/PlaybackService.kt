@@ -1457,8 +1457,9 @@ class PlaybackService : MediaLibraryService() {
         if (saved.resumeNetworkDeadlineMs == null) PlaybackStateManager.saveServiceResumeIntent(this, false)
         mediaTitle = saved.songName
         mediaArtist = saved.songArtist
-        reconcilePlaybackForeground()
-        updateNotify()
+        // A media key may have foregrounded the service already. Avoid publishing
+        // another Play action just before launchServiceRestart publishes Pause.
+        ensurePlaybackForeground()
         if (!isServiceStarted) {
             PlaybackStateManager.saveServiceResumeIntent(this, false)
             return false
@@ -1489,7 +1490,23 @@ class PlaybackService : MediaLibraryService() {
                     stopSelfResult(startId)
                 }
             } finally {
-                if (pendingServiceRestart === restart) pendingServiceRestart = null
+                if (pendingServiceRestart === restart) {
+                    pendingServiceRestart = null
+                    // Destroying the service also cancels this job, after releasing the player.
+                    if (isServiceStarted) publishPauseAvailability()
+                }
+            }
+        }
+        // Waiting for connectivity or a cached file has no ExoPlayer event.
+        publishPauseAvailability()
+        // A foreground start and its first update can still be queued when the UI
+        // leaves. Recheck once after the burst, only for the same outstanding wait.
+        scope.launch {
+            delay(1_000L)
+            if (isServiceStarted && pendingServiceRestart === restart &&
+                waitingForServiceRestart() && ownsServiceRestart(restart.revision)
+            ) {
+                ensurePlaybackForeground(verifyNotification = true)
             }
         }
     }
@@ -4059,13 +4076,17 @@ class PlaybackService : MediaLibraryService() {
         player.playWhenReady, player.playbackState, player.currentMediaItem != null,
     )
 
+    private fun waitingForServiceRestart(): Boolean =
+        pendingServiceRestart != null && playbackTransitionJob?.isActive == true
+
     // Only transport controls use this. Listening statistics, lyrics and visualizers still
     // follow actual playback. A pause must also be possible before the first audio byte.
     internal fun offersPause(): Boolean =
         hasActivePlaybackIntent() || hasPendingPlayback() || remainingSourceRecoveryMs() > 0L ||
-            (pendingServiceRestart != null && playbackTransitionJob?.isActive == true)
+            waitingForServiceRestart()
 
     private var postedPause: Boolean? = null
+    private var postedToggle: PendingIntent? = null
 
     private fun publishPauseAvailability() {
         val available = offersPause()
@@ -4081,7 +4102,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun onUiBackgrounding() {
-        if (!hasActivePlaybackIntent() && !hasPendingPlayback()) return
+        if (!hasActivePlaybackIntent() && !hasPendingPlayback() && !waitingForServiceRestart()) return
         ensurePlaybackForeground(verifyNotification = true)
         savePlaybackCheckpoint(player.currentPosition, player.duration, explicit = true)
         Log.d(
@@ -4443,16 +4464,22 @@ class PlaybackService : MediaLibraryService() {
     private fun ensurePlaybackForeground(verifyNotification: Boolean = false) {
         reconcilePlaybackForeground()
         // Android 13 may retain MEDIA_PLAYBACK after stopForeground(REMOVE).
-        // Only inspect our notification at UI/task handoff, never on lyric or audio ticks.
+        // Inspect only at handoff or once during a slow restart, never on lyric or audio ticks.
         if (verifyNotification && isServiceStarted) {
-            val missing = runCatching {
-                getSystemService(NotificationManager::class.java)?.activeNotifications?.none {
-                    it.id == 1 && it.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0
-                }
+            val active = runCatching {
+                getSystemService(NotificationManager::class.java)?.activeNotifications
             }.getOrNull()
-            if (missing == true) {
-                Log.i("PlaybackService", "Restoring missing foreground media notification")
-                isServiceStarted = false
+            if (active != null) {
+                val primary = active.firstOrNull { it.id == 1 }?.notification
+                if (primary == null || primary.flags and Notification.FLAG_FOREGROUND_SERVICE == 0) {
+                    Log.i("PlaybackService", "Restoring missing foreground media notification")
+                    isServiceStarted = false
+                } else if (offersPause() &&
+                    (postedPause != true || primary.actions?.getOrNull(1)?.actionIntent != postedToggle)
+                ) {
+                    // Android can keep an older action when it rate-limits notify().
+                    updateNotify()
+                }
             }
         }
         if (!isServiceStarted) updateNotify()
@@ -4477,6 +4504,7 @@ class PlaybackService : MediaLibraryService() {
             // 抛异常时不能记账，否则会被误判成"已经显示了这一行"而永久跳过）。
             lastPostedLyricLine = mediaLyricFrame.notificationKey
             postedPause = offersPause()
+            postedToggle = n.actions?.getOrNull(1)?.actionIntent
             lastLyricNotifyAt = SystemClock.elapsedRealtime()
         } catch (e: Exception) {
             Log.e("PlaybackService", "Failed to update notification", e)
@@ -4769,7 +4797,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (hasActivePlaybackIntent() || hasPendingAppSelection()) {
+        if (hasActivePlaybackIntent() || hasPendingAppSelection() || waitingForServiceRestart()) {
             ensurePlaybackForeground(verifyNotification = true)
             if (isServiceStarted) {
                 Log.i("PlaybackService", "Activity task removed, retaining active media playback")
