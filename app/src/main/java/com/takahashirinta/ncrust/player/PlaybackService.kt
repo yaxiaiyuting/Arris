@@ -1346,6 +1346,22 @@ class PlaybackService : MediaLibraryService() {
         Log.d("PlaybackService", "onStartCommand action=${intent.getStringExtra("action")}")
 
         when (intent.getStringExtra("action")) {
+            "wait_for_url" -> {
+                // Only claim an empty service. A newer selection, a controller or a
+                // resolved URL may already have taken ownership before delivery.
+                if (!isServiceStarted && !hasPlayableItem() && playbackStartMode() == START_NOT_STICKY) {
+                    waitForPlaybackSelection(intent.getIntExtra("playRevision", -1), intent.playbackRoom())
+                    if (hasPendingAppSelection()) {
+                        deferServiceResumeForAppSelection()
+                        mediaTitle = intent.getStringExtra("title").orEmpty()
+                        mediaArtist = intent.getStringExtra("artist").orEmpty()
+                        ensurePlaybackForeground()
+                    } else {
+                        stopSelfResult(startId)
+                    }
+                }
+                return playbackStartMode()
+            }
             "preload_next" -> {
                 enqueuePreload(intent)
                 return playbackStartMode()

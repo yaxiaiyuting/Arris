@@ -13,7 +13,9 @@ class PlaybackActionReceiver : BroadcastReceiver() {
         if (action !in setOf("resume","pause","previous","next")) return
         val service = PlaybackService.instance
         if (action == "pause") {
-            service?.pauseByUser()
+            // The first lookup may already be running while Android is still
+            // dispatching the service start. Invalidate that request synchronously.
+            if (service != null) service.pauseByUser() else PlaybackService.onPlaybackInterrupted?.invoke()
             return
         }
         if (service == null || !service.hasPlayableItem()) {

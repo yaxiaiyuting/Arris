@@ -1950,6 +1950,23 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             return
         }
 
+        // A first lookup can outlive the visible activity. Give the service the selection
+        // while the user can still start it, without waiting for a playable URL.
+        if (startPlaying && PlaybackService.instance == null) {
+            val pending = PlaybackCommands.intent(app).apply {
+                putExtra("action", "wait_for_url")
+                putExtra("playRevision", fetchVersion)
+                roomGeneration?.let { putExtra("roomGeneration", it) }
+                putExtra("title", title)
+                putExtra("artist", artist)
+            }
+            // A revoked request must be able to exit without posting a notification.
+            try {
+                app.startService(pending)
+            } catch (e: IllegalStateException) {
+                Log.w(TAG_TRACK, "Cannot start lookup service in background", e)
+            }
+        }
         val account = track.source.playbackAccountRevision()
         fun ownsSelection() = playGate.isCurrent(fetchVersion) && roomStillOwnsRequest() && withinServiceRecoveryWindow()
         fun restartWithCurrentAccount(): Boolean {

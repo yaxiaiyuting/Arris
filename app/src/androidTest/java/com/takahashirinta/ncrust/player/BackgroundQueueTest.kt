@@ -233,6 +233,118 @@ class BackgroundQueueTest {
         }
     }
 
+    private enum class ColdLookup { SWITCH_APP, WIDGET_PAUSE, NOTIFICATION_PAUSE, REPLACE_AND_REMOVE }
+
+    @Test
+    fun firstSlowLookupKeepsForegroundWhenSwitchingApps() = verifyColdLookup(ColdLookup.SWITCH_APP)
+
+    @Test
+    fun widgetPauseBeforeFirstServiceItemCancelsSlowLookup() = verifyColdLookup(ColdLookup.WIDGET_PAUSE)
+
+    @Test
+    fun notificationPauseDuringColdLookupCancelsLatePlayback() = verifyColdLookup(ColdLookup.NOTIFICATION_PAUSE)
+
+    @Test
+    fun replacingFirstLookupBeforeServiceCreationKeepsNewSelectionOnTaskRemoval() =
+        verifyColdLookup(ColdLookup.REPLACE_AND_REMOVE)
+
+    @Test
+    fun widgetPauseBeforeServiceCreationRevokesTheQueuedStart() {
+        val song = prepareTracks(gapless = false).first()
+        PlaybackStateManager.clearState(app)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            try {
+                await("The service must start cold") { PlaybackService.instance == null }
+                scenario.onActivity {
+                    app.playback.playSong(song.id, song.name)
+                    // Deliver Pause on the main thread before Android can run onCreate.
+                    assertEquals(null, PlaybackService.instance)
+                    PlaybackActionReceiver().onReceive(app, Intent().putExtra("action", "pause"))
+                }
+                SystemClock.sleep(1_000L)
+                main {
+                    assertFalse("Pause must revoke the queued start", app.playback.showPause.value)
+                    assertFalse(app.playback.isBuffering.value)
+                    assertEquals(null, PlaybackService.instance)
+                    app.playback.togglePlayPause()
+                }
+                awaitPlaying(song.id)
+            } finally {
+                main { app.playback.stopService() }
+            }
+        }
+    }
+
+    private fun verifyColdLookup(duringLookup: ColdLookup) {
+        prepareTracks(gapless = false)
+        PlaybackStateManager.clearState(app)
+        val id = 963_065L
+        assertTrue(OfflineAudioCache.removeSong(app, id))
+        val original = onMain { requireNotNull(SourceRouter.provider(MusicSource.NETEASE)) }
+        val requested = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val notifications = requireNotNull(app.getSystemService(android.app.NotificationManager::class.java))
+        fun primary() = notifications.activeNotifications.singleOrNull {
+            it.id == 1 && it.notification.flags and android.app.Notification.FLAG_FOREGROUND_SERVICE != 0
+        }?.notification
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            try {
+                setFixtureWifi(true)
+                SystemClock.sleep(1_000L)
+                await("No playback service before the first selection") { PlaybackService.instance == null }
+                scenario.onActivity {
+                    SourceRouter.register(object : MusicSourceProvider by original {
+                        override suspend fun resolveUrlOutcome(song: SongItem, level: String): ResolveOutcome {
+                            if (song.id == id) requested.complete(Unit)
+                            release.await()
+                            return ResolveOutcome.ok(SongUrlResult("asset:///playback-regression-silence.wav", level))
+                        }
+                    })
+                    if (duringLookup == ColdLookup.REPLACE_AND_REMOVE) {
+                        app.playback.playSong(963_066L, "已替换的选曲")
+                    }
+                    app.playback.playSong(id, "冷启动取链夹具")
+                }
+                await("First URL is pending") { requested.isCompleted && app.playback.isBuffering.value }
+                if (duringLookup == ColdLookup.REPLACE_AND_REMOVE) removeTask(scenario) else switchToSettings(scenario)
+                if (duringLookup == ColdLookup.WIDGET_PAUSE || duringLookup == ColdLookup.NOTIFICATION_PAUSE) {
+                    if (duringLookup == ColdLookup.WIDGET_PAUSE) {
+                        main { PlaybackActionReceiver().onReceive(app, Intent().putExtra("action", "pause")) }
+                    } else {
+                        await("The user can pause the cold lookup") { primary()?.actions?.getOrNull(1)?.title == "暂停" }
+                        requireNotNull(primary()).actions[1].actionIntent.send()
+                        await("Notification acknowledges pause") { primary()?.actions?.getOrNull(1)?.title == "播放" }
+                    }
+                    release.complete(Unit)
+                    SystemClock.sleep(1_000L)
+                    main {
+                        assertFalse("Pause must cancel the first pending URL", app.playback.showPause.value)
+                        assertFalse(app.playback.isBuffering.value)
+                        assertFalse(PlaybackService.instance?.hasPlayableItem() == true)
+                        app.playback.togglePlayPause()
+                    }
+                } else {
+                    SystemClock.sleep(if (duringLookup == ColdLookup.SWITCH_APP) 10_000L else 1_000L)
+                    val notification = primary()
+                    assertEquals("The first lookup needs a foreground Pause action while covered",
+                        "暂停", notification?.actions?.getOrNull(1)?.title)
+                    assertEquals("冷启动取链夹具", notification?.extras?.getCharSequence(android.app.Notification.EXTRA_TITLE))
+                    assertTrue(onMain { PlaybackService.instance?.hasPendingAppSelection() == true })
+                    release.complete(Unit)
+                }
+                awaitPlaying(id)
+            } finally {
+                release.complete(Unit)
+                main {
+                    SourceRouter.register(original)
+                    app.playback.stopService()
+                }
+                setFixtureWifi(false)
+                OfflineAudioCache.removeSong(app, id)
+            }
+        }
+    }
+
     private enum class WhileWaiting { PAUSE, REMOVE_TASK, SAME_QUALITY, CHANGE_QUALITY }
 
     @Test
