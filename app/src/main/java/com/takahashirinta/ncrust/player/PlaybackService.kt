@@ -4124,7 +4124,8 @@ class PlaybackService : MediaLibraryService() {
         Log.d(
             "PlaybackService",
             "UI leaving playback state=${player.playbackState} foreground=$isServiceStarted " +
-                "suppression=${player.playbackSuppressionReason}",
+                "suppression=${player.playbackSuppressionReason} " +
+                "backgroundRestricted=${getSystemService(ActivityManager::class.java)?.isBackgroundRestricted}",
         )
     }
 
@@ -4737,6 +4738,10 @@ class PlaybackService : MediaLibraryService() {
         LiveUpdateNotifier.cancel(this, LiveUpdateKind.PLAYBACK)
         if (activePhoneServiceRestart() != null) onPlaybackInterrupted?.invoke()
         instance = null
+        // The process and listening clock can outlive the service. release() may not
+        // dispatch the final player events. Keep the saved resume intent intact.
+        onIsPlayingChanged?.invoke(false)
+        onBufferingChanged?.invoke(false)
         onPauseAvailable?.invoke(false)
         isServiceStarted = false
         progressJob?.cancel()

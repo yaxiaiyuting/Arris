@@ -468,17 +468,33 @@ class BackgroundQueueTest {
     }
 
     @Test
-    fun mediaButtonAfterServiceDeathRestoresTheSavedTrackAndPosition() {
+    fun mediaButtonAfterServiceDeathRestoresTheSavedTrackAndPosition() = verifyServiceStop(buffering = false)
+
+    @Test
+    fun serviceDeathDuringSeekClearsBufferingAndKeepsTheCheckpoint() = verifyServiceStop(buffering = true)
+
+    private fun verifyServiceStop(buffering: Boolean) {
         val tracks = prepareTracks(gapless = false)
         launchQueue(tracks, startIndex = 1).use { scenario ->
             try {
                 awaitPlaying(tracks[1].id)
+                if (!buffering) {
+                    main { requireNotNull(PlaybackService.instance).player.seekTo(8_000L) }
+                    awaitPlaying(tracks[1].id)
+                }
                 main {
                     val original = requireNotNull(PlaybackService.instance)
-                    original.player.seekTo(8_000L)
+                    assertTrue(app.playback.isPlaying.value)
+                    if (buffering) {
+                        original.player.seekTo(8_000L)
+                        assertTrue(app.playback.isBuffering.value)
+                    }
                     original.stopSelf()
                 }
                 await("The original service stopped") { PlaybackService.instance == null }
+                assertFalse("Playback stopped even though the app process survived", onMain { app.playback.isPlaying.value })
+                assertFalse(onMain { app.playback.isBuffering.value })
+                assertFalse(onMain { app.playback.showPause.value })
                 assertEquals(tracks[1].id, PlaybackStateManager.serviceResumeState(app)?.songId)
                 scenario.onActivity { pressPlay() }
                 await("Play after service death must foreground the resumed service") {
