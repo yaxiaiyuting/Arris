@@ -76,10 +76,8 @@ import io.github.takahashirinta.kanesumi.core.theme.MetroText
  *
  * ## 三块内容各自的作用
  *
- * 1. **状态区**：AOSP 层的电池优化白名单。这是唯一有系统 API 可读的状态
- *    （`PowerManager.isIgnoringBatteryOptimizations`），所以它必须显示**真实状态**，
- *    而不是一个不带反馈的按钮 —— 已在白名单时点授权框会让系统页启动即 finish，
- *    屏幕上什么都不发生，用户只能判定「点了没反应」。
+ * 1. **状态区**：先检查系统是否限制本应用的后台活动，再看电池优化白名单。
+ *    前者需要进入应用详情调整，后者可直接请求豁免。
  * 2. **厂商区**：按 [OemBackgroundActions.currentProfile] 识别出的档位给三步说明 + 深链。
  *    识别与候选表都在 `power/OemBackgroundGuide.kt`（纯函数 + 数据表，单测覆盖）。
  * 3. **最近任务**：系统「一键清理」会连最近任务卡片一起清掉，锁卡是**唯一**能挡住它的
@@ -99,13 +97,14 @@ internal fun BackgroundGuideOverlay(onDismiss: () -> Unit) {
 
     val profile = remember { OemBackgroundActions.currentProfile() }
     val guide = remember(profile, texts) { OemBackgroundGuide.guideOf(profile, texts) }
-    var unrestricted by remember { mutableStateOf(BackgroundActivity.isUnrestricted(context)) }
+    var access by remember { mutableStateOf(BackgroundActivity.access(context)) }
+    val unrestricted = access == BackgroundActivity.Access.UNRESTRICTED
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                unrestricted = BackgroundActivity.isUnrestricted(context)
+                access = BackgroundActivity.access(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -171,7 +170,7 @@ internal fun BackgroundGuideOverlay(onDismiss: () -> Unit) {
                     if (!unrestricted) {
                         Spacer(Modifier.height(12.dp))
                         ArrisButton(
-                            text = texts.requestOptimize,
+                            text = if (access == BackgroundActivity.Access.RESTRICTED) texts.stepBattery else texts.requestOptimize,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 val launched = OemBackgroundActions.openBatteryOptimizationSettings(context)
