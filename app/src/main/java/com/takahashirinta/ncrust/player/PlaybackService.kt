@@ -265,6 +265,7 @@ class PlaybackService : MediaLibraryService() {
         val track: TrackKey,
         val revision: Int,
         val startId: Int,
+        val skipForward: Boolean? = null,
     )
     private var pendingServiceRestart: ServiceRestart? = null
     private var controllerTrialSkip: ControllerTrialSkip? = null
@@ -1351,6 +1352,33 @@ class PlaybackService : MediaLibraryService() {
         }
         Log.d("PlaybackService", "onStartCommand action=${intent.getStringExtra("action")}")
 
+        if (intent.hasExtra(PlaybackActionReceiver.WIDGET_REVISION)) {
+            val revision = intent.getIntExtra(PlaybackActionReceiver.WIDGET_REVISION, -1)
+            val action = intent.getStringExtra("action")
+            // A launcher tap can be the first entry into this process. Fulfil the foreground
+            // start even if a newer selection or Pause overtook it before delivery.
+            val saved = PlaybackStateManager.getState(this)
+            if (!isServiceStarted && !hasPlayableItem() && saved != null) {
+                mediaTitle = saved.songName
+                mediaArtist = saved.songArtist
+            }
+            ensurePlaybackForeground()
+            if (!isServiceStarted || !playRequestGeneration.isCurrent(revision)) {
+                if (!hasPlayableItem() && playbackStartMode() == START_NOT_STICKY) stopSelfResult(startId)
+                return playbackStartMode()
+            }
+            if (!hasPlayableItem() && !hasPendingAppSelection() && activeOfflineBrowseSelection() == null &&
+                (action == "next" || action == "previous")
+            ) {
+                if (saved != null && ownsServiceRestart(revision)) {
+                    cancelPlaybackTransition()
+                    if (beginSavedServiceRestart(saved, startId, skipForward = action == "next")) return START_STICKY
+                }
+                if (playbackStartMode() == START_NOT_STICKY) stopSelfResult(startId)
+                return playbackStartMode()
+            }
+        }
+
         when (intent.getStringExtra("action")) {
             "wait_for_url" -> {
                 // Only claim an empty service. A newer selection, a controller or a
@@ -1472,7 +1500,9 @@ class PlaybackService : MediaLibraryService() {
         return PlaybackStateManager.controllerQueueForResume(this, track) != null
     }
 
-    private fun beginSavedServiceRestart(saved: PlaybackStateManager.SavedState, startId: Int): Boolean {
+    private fun beginSavedServiceRestart(
+        saved: PlaybackStateManager.SavedState, startId: Int, skipForward: Boolean? = null,
+    ): Boolean {
         val revision = playRequestGeneration.current
         if (!ownsServiceRestart(revision)) return false
         // A routine restart gets one lookup. A network recovery can keep its original deadline.
@@ -1491,7 +1521,7 @@ class PlaybackService : MediaLibraryService() {
         NeteaseTokenRefresher.init(this)
         QqMusicSourceProvider.registerForPlayback(this)
         val savedTrack = TrackKey.of(PlaybackStateManager.getSourceKey(this), saved.songId)
-        launchServiceRestart(ServiceRestart(saved, savedTrack, revision, startId))
+        launchServiceRestart(ServiceRestart(saved, savedTrack, revision, startId, skipForward))
         return true
     }
 
@@ -1537,6 +1567,24 @@ class PlaybackService : MediaLibraryService() {
         val (saved, savedTrack, revision) = restart
         val controller = withContext(Dispatchers.IO) {
             PlaybackStateManager.controllerQueueForResume(this@PlaybackService, savedTrack)
+        }
+        // Do not wait for the old song's URL or briefly play it on a cold skip.
+        restart.skipForward?.let { forward ->
+            if (!ownsServiceRestart(revision)) return false
+            if (controller != null) {
+                val target = controller.index + if (forward) 1 else -1
+                if (target !in controller.tracks.indices) return false
+                return resumeControllerPlaylist(
+                    controller.copy(index = target, content = null, advanceAfterCurrent = false), revision, 0L,
+                )
+            }
+            val queue = (application as NcrustApplication).playback.queue
+            queue.awaitRestored()
+            if (!ownsServiceRestart(revision) || queue.songs.getOrNull(queue.index)?.let(QueueKeys::keyOf) != savedTrack) {
+                return false
+            }
+            queue.skip(forward)
+            return true
         }
         if (!ownsServiceRestart(revision) || !awaitSavedRecoverySource(saved, revision)) return false
         return if (controller != null) resumeControllerPlaylist(controller, revision, saved.resumePositionMs)

@@ -101,14 +101,6 @@ internal class PlaybackQueueController(
         restoreJob?.join()
     }
 
-    suspend fun resumeSavedSelection() {
-        val epoch = playRequestGeneration.current
-        awaitRestored()
-        if (playRequestGeneration.isCurrent(epoch) && PlaybackService.instance?.hasPlayableItem() != true) {
-            playAt(index)
-        }
-    }
-
     fun saveQueue(replan: Boolean = true) {
         pendingRound = null
         PlaybackStateManager.saveQueue(context, songs, index, snapshotShuffle())

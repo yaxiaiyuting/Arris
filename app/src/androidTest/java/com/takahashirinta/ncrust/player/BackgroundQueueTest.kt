@@ -47,6 +47,7 @@ import com.takahashirinta.ncrust.lyric.LrcLine
 import com.takahashirinta.ncrust.lyric.LrcWord
 import com.takahashirinta.ncrust.lyric.LyricsWordAnimationMode
 import com.takahashirinta.ncrust.ui.widget.NcrustWidgetProvider
+import com.takahashirinta.ncrust.ui.widget.WidgetIntents
 import com.takahashirinta.ncrust.ui.widget.WidgetStateStore
 import com.takahashirinta.ncrust.QueueModes
 import com.takahashirinta.ncrust.account.FreeTrialInfo
@@ -484,6 +485,64 @@ class BackgroundQueueTest {
                 await("The pause action must still update immediately") { service.probeNotifyBuilds > after }
                 SystemClock.sleep(500L)
                 assertFalse(onMain { player.isPlaying })
+            } finally {
+                main { app.playback.stopService() }
+            }
+        }
+    }
+
+    @Test
+    fun widgetPauseBeforeColdResumeDeliveryKeepsTheCheckpointPaused() {
+        val song = prepareTracks(gapless = false).first()
+        launchQueue(listOf(song)).use { scenario ->
+            try {
+                awaitPlaying(song.id)
+                main { requireNotNull(PlaybackService.instance).stopSelf() }
+                await("The service is gone") { PlaybackService.instance == null }
+                scenario.onActivity {
+                    val receiver = PlaybackActionReceiver()
+                    receiver.onReceive(app, Intent().putExtra("action", "resume"))
+                    assertEquals(null, PlaybackService.instance)
+                    receiver.onReceive(app, Intent().putExtra("action", "pause"))
+                }
+                SystemClock.sleep(1_000)
+                await("Cancelled start was released") { PlaybackService.instance == null }
+                assertEquals(song.id, PlaybackStateManager.getState(app)?.songId)
+                assertFalse(onMain { app.playback.showPause.value })
+                WidgetIntents.service(app, "resume").send()
+                awaitPlaying(song.id)
+            } finally {
+                main { app.playback.stopService() }
+            }
+        }
+    }
+
+    @Test
+    fun widgetResumesAndSkipsAfterServiceDeathWithoutOpeningThePlayer() {
+        val tracks = prepareTracks(gapless = false)
+        launchQueue(tracks, startIndex = 1).use { scenario ->
+            try {
+                awaitPlaying(tracks[1].id)
+                switchToSettings(scenario)
+                for ((action, index) in listOf("resume" to 1, "next" to 2, "previous" to 1)) {
+                    main {
+                        val service = requireNotNull(PlaybackService.instance)
+                        service.player.seekTo(8_000L)
+                        service.stopSelf()
+                    }
+                    await("Stop before widget $action") { PlaybackService.instance == null }
+                    WidgetIntents.service(app, action).send()
+                    awaitPlaying(tracks[index].id)
+                    assertEquals("Widget $action must leave Settings in front", Lifecycle.State.CREATED, scenario.state)
+                    if (action == "resume") {
+                        assertTrue(onMain { requireNotNull(PlaybackService.instance).player.currentPosition >= 8_000L })
+                    }
+                    await("Primary foreground notification for $action") {
+                        app.getSystemService(android.app.NotificationManager::class.java).activeNotifications.any {
+                            it.id == 1 && it.notification.flags and android.app.Notification.FLAG_FOREGROUND_SERVICE != 0
+                        }
+                    }
+                }
             } finally {
                 main { app.playback.stopService() }
             }

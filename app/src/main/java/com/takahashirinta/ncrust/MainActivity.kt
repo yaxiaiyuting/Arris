@@ -114,7 +114,6 @@ import com.takahashirinta.ncrust.source.musicSource
 import com.takahashirinta.ncrust.source.trackKey
 import com.takahashirinta.ncrust.player.PlaybackQueueLogic
 import com.takahashirinta.ncrust.player.PlaybackStateManager
-import com.takahashirinta.ncrust.player.PlaybackActionReceiver
 import com.takahashirinta.ncrust.player.songParams
 import com.takahashirinta.ncrust.player.QueueKeys
 import com.takahashirinta.ncrust.power.BackgroundActivity
@@ -1365,14 +1364,6 @@ private fun MainScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
-    LaunchedEffect(playerViewModel) {
-        val activity = context as? android.app.Activity
-        if (activity?.intent?.action == PlaybackActionReceiver.ACTION_RESUME) {
-            activity.intent.action = Intent.ACTION_MAIN
-            queue.resumeSavedSelection()
-        }
-    }
-
 
     // v2.5.1 · F：页面切换动效开关（默认**开**）。
     //
