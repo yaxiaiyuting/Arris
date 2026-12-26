@@ -24,10 +24,21 @@ import com.google.gson.GsonBuilder
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.auth.NeteaseSessionSnapshot
 import com.takahashirinta.ncrust.network.RetrofitClient
-import kotlin.concurrent.thread
+import com.google.gson.JsonParser
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 object PlayReporter {
     private const val TAG = "PlayReporter"
+
+    // Serialize start and completion even across a gapless transition. Never wait on the
+    // player thread, retain a backlog on disk, or replay a potentially accepted request.
+    private val sender = ThreadPoolExecutor(0, 1, 15L, TimeUnit.SECONDS,
+        ArrayBlockingQueue(32), java.util.concurrent.ThreadFactory { task ->
+            Thread(task, "arris-play-report").apply { isDaemon = true }
+        })
 
     /** 业务路径按 `/api/…` 形态书写（请求走 `/eapi/…`，签名用这个）。 */
     const val WEBLOG_PATH = "/api/feedback/weblog"
@@ -88,22 +99,12 @@ object PlayReporter {
             )
         )
 
-    /** 开始播放一首歌：发 startplay。每首一次的判定在调用方（`PlayerViewModel`）。 */
-    fun reportStart(songId: Long, sourceId: String = "") {
-        send(songId, startplayLogs(songId, sourceId))
-    }
+    /** Return the login generation only if an authenticated start was queued. */
+    internal fun reportStart(songId: Long): Long? = send(songId, startplayLogs(songId))
 
-    /**
-     * 听完一首歌：发 play。触发时机（实际收听 ≥ 80%，含自然结束时结算）与每首一次的判定都在调用方
-     * （`PlayerViewModel`）。
-     */
-    fun reportPlay(
-        songId: Long,
-        playedMs: Long,
-        isWifi: Boolean = false,
-        sourceId: String = "",
-    ) {
-        send(songId, playLogs(songId, playedMs, sourceId, isWifi))
+    internal fun reportPlay(songId: Long, playedMs: Long, generation: Long, isWifi: Boolean) {
+        if (playedMs < 1_000L) return
+        send(songId, playLogs(songId, playedMs, isWifi = isWifi), generation)
     }
 
     /** 是否已达到"听完"阈值。 */
@@ -118,70 +119,59 @@ object PlayReporter {
     private fun encode(action: String, fields: Map<String, Any>): String =
         gson.toJson(listOf(linkedMapOf("action" to action, "json" to fields)))
 
-    /**
-     * 发出一次上报：单独一条线程 + 立刻返回，**不阻塞播放**，失败只记日志（尽力而为）。
-     *
-     * ## 闸门必须在这里
-     *
-     * 调用点会变多（开始播放 / 80% / 自然结束），而「出口」只有一个 —— 判据挂在不会漏的那一层。
-     * 被拦下的次数只做一次内存自增（不碰 IO、不碰网络），落盘在 `MainActivity.onStop`
-     * 与诊断入口（铁律 4：非核心组件不得破坏核心播放链路）。
-     *
-     * ## v3.7.9 · H03：会话快照在**产生上报时**捕获
-     *
-     * 旧实现在这里只用 cookie 判断「有没有登录」，真正的凭据是后台线程里
-     * `RetrofitClient.eapiPostOsx` 重新读的当前账号 —— 排队期间只要换过号，
-     * A 的收听记录就会发给 B。现在把快照（cookie + 登录代次）钉在这里，
-     * 线程里只认这份快照：代次变了就丢弃，绝不改投新账号。
-     */
-    private fun send(songId: Long, logs: String) {
-        val gateReason = ReportGate.blockReason(ReportGate.Target.NETEASE_WEBLOG, songId)
-        if (gateReason != null) {
+    // Bind both messages to the login generation that owned the playback start.
+    // A same-account credential renewal is fine. Never send an old event to a new user.
+    private fun send(songId: Long, logs: String, expectedGeneration: Long? = null): Long? {
+        if (ReportGate.blockReason(ReportGate.Target.NETEASE_WEBLOG, songId) != null) {
             ReportGateStats.counter.onBlocked(ReportGate.Target.NETEASE_WEBLOG, songId)
-            Log.i(TAG, "scrobble blocked: songId=$songId reason=$gateReason")
-            return
+            return null
         }
-
-        // 没登录（Cookie 里没有 MUSIC_U）直接不发：这条通道的身份就是登录态，匿名请求没有意义。
-        val pinned = CookieManager.snapshot()
-        if (pinned.cookie?.contains("MUSIC_U") != true) return
-
-        thread(name = "ncrust-scrobble") {
-            dispatchReport(pinned, logs)
+        val session = CookieManager.snapshot()
+        val generation = session.loginGeneration
+        if (!session.hasCredential || (expectedGeneration != null && generation != expectedGeneration)) return null
+        return try {
+            sender.execute {
+                val live = CookieManager.snapshot()
+                if (live.loginGeneration == generation) dispatchReport(live, logs)
+            }
+            generation
+        } catch (_: RejectedExecutionException) {
+            Log.w(TAG, "Report queue full, skipping event")
+            null
         }
     }
 
-    /**
-     * 上报线程的发送入口（H03）：**只发属于 [pinned] 这个登录代次的那一条**。
-     *
-     * 抽成 internal 是为了让 JVM 单测能直接驱动「换号 / 续期」两条分支 ——
-     * 线程本身没有可注入的调度点，把它留在单测里靠 sleep 猜时序没有意义。
-     *
-     * @param pinned 产生这条上报时的会话快照（`send` 在调用线程上取的）。
-     * @return 是否真的发出去了；换号丢弃与网络异常都是 false。
-     */
+    /** A server acknowledgement is not proof of an increment in account statistics. */
+    internal fun acknowledged(httpCode: Int, response: String): Boolean =
+        httpCode in 200..299 && runCatching {
+            val code = JsonParser.parseString(response).asJsonObject.get("code").asJsonPrimitive
+            (code.isNumber || code.isString) && code.asString == "200"
+        }.getOrDefault(false)
+
+    /** Also checked by the HTTP client just before submission. */
     internal fun dispatchReport(pinned: NeteaseSessionSnapshot, logs: String): Boolean {
         // 排队期间换号/登出：这条记录属于上一个账号，一个字节都不该发。
         // 判据用登录代次而不是 cookie 字节 —— 同账号续期只换票，仍然算同一个账号。
         val live = CookieManager.snapshot()
-        if (live.loginGeneration != pinned.loginGeneration) {
+        if (!live.hasCredential || live.loginGeneration != pinned.loginGeneration) {
             Log.i(TAG, "scrobble dropped: session changed before send bytes=${logs.length}")
             return false
         }
         return try {
             ReportGateStats.counter.onReported()
-            val resp = RetrofitClient.eapiPostOsx(
+            RetrofitClient.eapiPostOsx(
                 WEBLOG_PATH,
                 linkedMapOf<String, Any>("logs" to logs),
                 // 凭据用这里的快照，不让传输层再读一次当前账号；续期后取到的是同一账号的新票。
                 pinnedCookie = live.cookie ?: pinned.cookie,
                 pinnedGeneration = pinned.loginGeneration,
-            )
-            Log.d(TAG, "scrobble resp: ${resp.code} bytes=${logs.length}")
-            resp.close()
-            true
+            ).use { response ->
+                val ok = acknowledged(response.code, response.peekBody(16_384).string())
+                if (!ok) Log.w(TAG, "Playback report unconfirmed (HTTP ${response.code})")
+                ok
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "scrobble report failed", e)
+            Log.w(TAG, "Playback report failed (${e.javaClass.simpleName})")
             false
         }
     }

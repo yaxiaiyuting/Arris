@@ -268,11 +268,11 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     private var playJob: Job? = null
     private var preloadJob: Job? = null
 
-    // 防止同一首歌重复上报播放行为。
-    private var lastReportedSongId = -1L
-    private val listeningClock = com.takahashirinta.ncrust.player.ListeningClock(android.os.SystemClock::elapsedRealtime)
-    // 同理防止同一首歌重复上报「开始播放」（startplay）。
-    private var lastStartReportedSongId = -1L
+    private val listening = com.takahashirinta.ncrust.player.ListeningReports(
+        android.os.SystemClock::elapsedRealtime, PlayReporter::reportStart,
+    ) { id, playedMs, generation ->
+        PlayReporter.reportPlay(id, playedMs, generation, runCatching { isOnWifi() }.getOrDefault(false))
+    }
 
     /** B4：本次起播的续播位置（0 = 从 0 分 0 秒开始）。 */
     val resumedFromMs = MutableStateFlow(0L)
@@ -856,7 +856,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 QqProbeCounters.onPlaybackTick(currentSongId.value ?: -1L, currentTrack?.sourceId)
             }
 
-            reportCompletionIfListened(dur)
+            listening.duration(PlaybackService.instance?.playingTrackKey()?.id, dur)
 
             if (gaplessEnabled && dur > 0 && pos > 1_000L && !needsPreload) {
                 val remaining = dur - pos
@@ -868,7 +868,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         }
         PlaybackService.onPlaybackEnded = ended@{
             if (recovery.resolving || recovery.waiting) return@ended
-            reportCompletionIfListened(duration.value)
+            listening.finish()
             queue.onPlaybackEnded()
         }
         PlaybackService.onPlaybackPrevious = { queue.skip(forward = false) }
@@ -920,7 +920,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             showPause.value = available || (recovery.wanted && (recovery.resolving || recovery.waiting))
         }
         PlaybackService.onIsPlayingChanged = { playing ->
-            listeningClock.setPlaying(playing)
+            listening.setPlaying(playing)
+            if (!playing && PlaybackService.instance == null) listening.finish()
             isPlaying.value = playing
             // v4.1.7：真的出声了 ⇒ 「连续网络故障」这一轮结束（与 PlaybackGuard 里
             // 「播出声才清零」同一个判据），下一次抖动从 2s 重新退避。
@@ -929,7 +930,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             if (playing) reportStartplay(currentSongId.value ?: -1L)
         }
         PlaybackService.onTrackStarted = { sid ->
-            beginListening(sid)
+            listening.begin(sid)
             reportStartplay(sid)
         }
         PlaybackService.onBufferingChanged = { buffering ->
@@ -1054,7 +1055,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 preloadNetworkMiss = null
                 needsPreload = false
                 // 无缝接续没有经过 playUrl，起播时点在这条 AUTO 回调里补。
-                beginListening(nextTrack.id, restart = auto && !changed)
+                listening.begin(nextTrack.id, restart = auto && !changed)
                 reportStartplay(nextTrack.id)
             }
             transitionedTrack = null
@@ -1101,6 +1102,8 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 runCatching {
                     val p = svc.player
                     isPlaying.value = p.isPlaying
+                    listening.setPlaying(p.isPlaying)
+                    if (p.isPlaying) reportStartplay(savedState.songId)
                     showPause.value = svc.offersPause()
                     isBuffering.value = p.playbackState == androidx.media3.common.Player.STATE_BUFFERING
                     svc.publishStreamBitrate()
@@ -1684,42 +1687,15 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     }
 
     /** Actual track changes and explicit replays reset report deduplication together. */
-    private fun beginListening(songId: Long, restart: Boolean = false) {
-        if (listeningClock.begin(songId, restart)) {
-            lastReportedSongId = -1L
-            lastStartReportedSongId = -1L
-        }
-    }
-
-    /**
-     * 开始播一首就发 startplay（听歌打卡的第一步，让这首歌进「最近播放」）。
-     *
-     * 播放状态和媒体项切换都会触发检查。只有 Media3 正在播放这首曲目时才上报，
-     * 包括已经处于播放态的无缝接续。准备好但仍暂停的曲目等实际起播再上报。
-     *
-     * 与其他上报同一条抑制规则：试听片段不发 —— 45 秒片段不该进「最近播放」。
-     * 试听标记由账号侧接线（`currentIsTrial`），本函数只留出这一个判定位置，
-     * 不另立一套判据。
-     */
     private fun reportStartplay(songId: Long) {
-        // 试听片段不是一次完整播放：与 80% / 自然结束同一条门控，绝不进「最近播放」。
-        // 车机路径的试听标记随实际切换到的媒体项发布。
-        if (currentIsTrial.value || !currentContentKnown) return
-        if (songId <= 0 || songId == lastStartReportedSongId) return
         val service = PlaybackService.instance ?: return
-        if (!service.player.isPlaying || service.playingTrackKey()?.id != songId) return
-        lastStartReportedSongId = songId
-        // startplay 的字段里没有 wifi（参考实现如此），所以这里不传网络状态。
-        PlayReporter.reportStart(songId)
-    }
-
-    private fun reportCompletionIfListened(durationMs: Long) {
-        val songId = currentSongId.value ?: return
-        if (songId <= 0L || songId == lastReportedSongId || currentIsTrial.value || !currentContentKnown) return
-        val listenedMs = listeningClock.playedMs(songId)
-        if (!PlayReporter.reachedCompletion(listenedMs, durationMs)) return
-        lastReportedSongId = songId
-        PlayReporter.reportPlay(songId, listenedMs, isWifi = isOnWifi())
+        if (!service.player.isPlaying) return
+        val track = service.playingTrackKey() ?: return
+        if (track.id != songId || track != currentTrack) return
+        listening.started(
+            songId, service.player.duration,
+            eligible = track.source == MusicSource.NETEASE && currentContentKnown && !currentIsTrial.value,
+        )
     }
 
     private fun isOnWifi(): Boolean {
@@ -1760,7 +1736,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         if (!roomStillOwnsRequest() || !withinServiceRecoveryWindow()) return
         if (origin == PlayOrigin.USER || origin == PlayOrigin.AUTO_NEXT) {
             if (serviceRecoveryDeadlineMs == null) revokeServiceResumeForNewSelection()
-            listeningClock.restartOnNextBegin(songId)
+            listening.restartOnNextBegin(songId)
         }
         playbackRetries.cancel()
         // Before changing the revision, check if a retry or quality switch must
@@ -3058,7 +3034,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
 
     internal fun replayCurrent() {
         val track = PlaybackService.instance?.replayEndedItem() ?: return
-        beginListening(track.id, restart = true)
+        listening.begin(track.id, restart = true)
         reportStartplay(track.id)
     }
 
@@ -3087,6 +3063,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     }
 
     fun stopService() {
+        listening.finish()
         invalidatePlaybackIntent()
         queue.clear()
         val app = getApplication<Application>()
@@ -3117,6 +3094,7 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
     }
 
     override fun onCleared() {
+        listening.finish()
         if (PlaybackService.callbackOwner === this) {
         invalidatePlaybackIntent()
         PlaybackService.onProgressUpdate = null
