@@ -17,7 +17,7 @@ import androidx.media3.common.util.UnstableApi
  *
  * ## 为什么需要它
  *
- * 本 fork 的 [VisualizerRenderersFactory] 在 AudioSink 里挂了 `TeeAudioProcessor`，把
+ * 本 fork 的 [VisualizerRenderersFactory] 在 AudioSink 里挂了 `WaveformAudioSink`，把
  * 解码后的 PCM 旁路给波形 / 音频驱动动效。offload 模式下音频不经过应用侧处理器链，
  * 所以只要“实际 PCM 需求”存在，offload 就必须关闭；两者都关时才允许打开。
  *

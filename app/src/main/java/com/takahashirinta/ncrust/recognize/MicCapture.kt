@@ -28,7 +28,7 @@ import android.util.Log
  *
  * ## 与「内部音频」的关系
  *
- * 本类**只做麦克风**。识别自己正在播的音频不需要它（`TeeAudioProcessor` 已旁路 PCM）；
+ * 本类**只做麦克风**。识别自己正在播的音频不需要它（`WaveformAudioSink` 已旁路 PCM）；
  * 识别别的应用需要 `MediaProjection` + `AudioPlaybackCapture`（minSdk 已提到 29，
  * 属于第二版，接口位置见 [RecogInput]）。
  */

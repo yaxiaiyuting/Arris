@@ -10,7 +10,6 @@ package com.takahashirinta.ncrust.player
 
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import com.takahashirinta.ncrust.ui.player.WaveformStore
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -34,7 +33,7 @@ class TransparentWaveformSink(
     private val extractor: AudioFeatureExtractor = AudioFeatureExtractor(),
     private val fallbackAnalyze: (ByteBuffer, Int, Int, Int, Array<DoubleArray>) -> Long = PcmRms::analyze,
     private val isVisible: () -> Boolean = { true },
-) : TeeAudioProcessor.AudioBufferSink {
+) {
 
     private var channelCount = 0
     private var encoding = C.ENCODING_INVALID
@@ -51,7 +50,7 @@ class TransparentWaveformSink(
         private set
 
     /** 更换格式时清除两条分析路径的历史。 */
-    override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
+    fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
         this.channelCount = channelCount.coerceAtLeast(0)
         this.encoding = encoding
         supportedEncoding = PcmRms.bytesPerSample(encoding) != 0
@@ -68,7 +67,7 @@ class TransparentWaveformSink(
      * 特征不可用时回退到全带和低频 RMS。分析或发布抛出异常时跳过该次发布的剩余步骤，
      * 防止 Media3 的旁路回调中断播放。补写零值会画出虚假的静音。
      */
-    override fun handleBuffer(buffer: ByteBuffer) {
+    fun handleBuffer(input: ByteBuffer) {
         if (!supportedEncoding || channelCount == 0) return
         if (!isVisible()) {
             analysisSuspended = true
@@ -78,6 +77,8 @@ class TransparentWaveformSink(
         val wantFeatures = featuresEnabled()
         if (!wantBars && !wantFeatures) return
         try {
+            // Create a view only for a visible consumer. Never advance or modify codec input.
+            val buffer = input.asReadOnlyBuffer().order(input.order())
             if (analysisSuspended) flush(sampleRateHz, channelCount, encoding)
             if (extractor.process(buffer, encoding)) {
                 if (wantBars) {

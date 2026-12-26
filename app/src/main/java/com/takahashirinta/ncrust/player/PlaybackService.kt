@@ -547,7 +547,7 @@ class PlaybackService : MediaLibraryService() {
      * `DefaultRenderersFactory.setEnableAudioOffload`），本版用它 + 强制 gapless 支持。
      *
      * 真正的运行中门控在 [applyOffloadPolicy] + [observePcmDemand]：本 fork 的
-     * [VisualizerRenderersFactory] 在 AudioSink 里挂了 `TeeAudioProcessor` 取 PCM 给
+     * [VisualizerRenderersFactory] 在 AudioSink 里挂了 `WaveformAudioSink` 取 PCM 给
      * 波形/动效，而 offload 会绕过应用侧处理链 —— 只要波形总开关或音频特征需求开着，
      * 就显式关闭 offload；用户运行中切换开关时监听会立刻重配当前流，不需要重启 Service。
      *
@@ -764,12 +764,7 @@ class PlaybackService : MediaLibraryService() {
         // 扩展渲染器模式 ON：优先用平台解码器（API 27+ 的 FLAC 走系统解码，省电），
         // 只有当平台没有任何解码器支持该格式时才回退到扩展里的 FFmpeg 软件解码器。
         // 这正是 API 24–26 播放无损 FLAC 所需要的路径。
-        // v1.8.0 · T3：用子类替换裸的 DefaultRenderersFactory —— 唯一的差别是
-        // override 了 buildAudioSink，在音频处理链最前面插一个 TeeAudioProcessor，
-        // 把解码后的 PCM 旁路给可视化（见 VisualizerRenderersFactory 的 KDoc：
-        // 任务书假设的 AudioListener.onAudioSamples 在 media3 里不存在，
-        // 而 Visualizer 那条路要 RECORD_AUDIO，不能用）。
-        // 开关关掉时音频线程侧只剩一次 volatile 读，等于零开销。
+        // Observe decoded PCM synchronously only while a visualizer is visible.
         VisualizerSetting.read(this)
         // v3.4.8：**B 站的三个进程内镜像也必须在这里播种**。
         //
@@ -834,16 +829,8 @@ class PlaybackService : MediaLibraryService() {
         // 要求设备支持 offload 下的无缝衔接，不支持就自动退回软件解码——无缝播放不能
         // 为省电让路。
         //
-        // ⚠️ 不能无条件开：本 fork 的 [VisualizerRenderersFactory] 在 AudioSink 里挂了
-        // `TeeAudioProcessor`，把解码后的 PCM 旁路给波形/动效。offload 模式下音频不经过
-        // 应用侧 AudioProcessor 链，开了就等于让可视化/动效静默失效（不是省电优化，是
-        // 功能丢失）。所以只要 PCM 消费方还开着，就显式**不开** offload；两个开关都关时
-        // 才启用。
-        //
-        // R2 的关键修正：这不是一次性判断。用户运行中打开/关闭可视化或动效时，下面的
-        // snapshotFlow 监听会立刻把 trackSelectionParameters 改到目标状态；media3 的
-        // RendererConfiguration 随 offload 偏好变化 ⇒ 当前流会被重新选择/配置，PCM tee
-        // 当场恢复，不需要重启 Service。监听不是轮询。
+        // Compressed offload has no PCM to observe. Re-select the renderer when
+        // waveform or motion consumers start or stop requesting samples.
         observeScreenState()
         applyOffloadPolicyForCurrentDemand()
         observePcmDemand()

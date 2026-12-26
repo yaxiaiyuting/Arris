@@ -119,7 +119,7 @@ object VisualizerSetting {
  * v1.8.0 · T3：音频柱状数据的**进程内单例**（音频线程写 / UI 线程读的唯一交汇点）。
  *
  * 数据来源：[com.takahashirinta.ncrust.player.VisualizerRenderersFactory] 注入的
- * `TeeAudioProcessor` + [com.takahashirinta.ncrust.player.TransparentWaveformSink]
+ * `WaveformAudioSink` + [com.takahashirinta.ncrust.player.TransparentWaveformSink]
  * （**不需要任何权限**，也绕开了 `android.media.audiofx.Visualizer` 那条要 RECORD_AUDIO 的路）。
  *
  * v2.8.0 · P1-A：这里原先写的是「media3 官方 API `WaveformAudioBufferSink`」—— 那句话从
