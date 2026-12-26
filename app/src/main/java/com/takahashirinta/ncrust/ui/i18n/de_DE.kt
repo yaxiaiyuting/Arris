@@ -732,6 +732,13 @@ val deDE = Strings(
 
         // v3.3.0 · Wiedergabekarte auf dem Startbildschirm (App Widget).
         widget = WidgetStrings(
+            widgetTitle = "Startbildschirm-Widget",
+            widgetMode = "Liedtext",
+            widgetModeHint = "Ohne Zeitangaben für einzelne Wörter erscheint die ganze Zeile.",
+            widgetModes = listOf("Wie im Player", "Wörter betonen", "Zeilenweise", "Aus"),
+            widgetNextLine = "Nächste Zeile anzeigen",
+            widgetNextHint = "Große Widgets zeigen auch die nächste Textzeile.",
+            widgetResize = "Widget auf dem Startbildschirm gedrückt halten und die Ränder ziehen, um die Größe zu ändern.",
             widgetAdd = "Liedtext-Widget hinzufügen",
             widgetFeatures = "Cover, synchroner Text und Wiedergabe",
             widgetManual = "Halte eine freie Stelle auf dem Startbildschirm gedrückt. Öffne Widgets oder Karten und ziehe Arris aus den Android-Widgets auf den Startbildschirm.",

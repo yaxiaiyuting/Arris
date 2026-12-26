@@ -730,6 +730,13 @@ val zhCN = Strings(
 
         // v3.3.0 · 桌面播放卡片（App Widget）。5 条是卡片按钮的无障碍描述（卡片上只有图标）。
         widget = WidgetStrings(
+            widgetTitle = "桌面小组件",
+            widgetMode = "歌词显示",
+            widgetModeHint = "没有逐字时间时显示整句。",
+            widgetModes = listOf("跟随播放器", "逐字高亮", "逐行显示", "关闭歌词"),
+            widgetNextLine = "显示下一句",
+            widgetNextHint = "在大尺寸小组件上预览下一句歌词。",
+            widgetResize = "在桌面长按小组件，拖动边框调整大小。",
             widgetAdd = "添加桌面歌词",
             widgetFeatures = "封面、逐字歌词与播放控制",
             widgetManual = "请长按桌面空白处，打开“小组件”或“添加卡片”，在 Android 小组件中找到 Arris，长按或拖到桌面。",

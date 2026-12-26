@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -182,7 +183,7 @@ internal fun SettingsRow(
  *
  * 未知名字回落 `Icons.Default.Tune`（= 「通用」的图标）：坏数据最坏是多一个通用图标，
  * 不该让一级页崩 —— 与 `AccentSource.getOrDefault(PRESET)` 同一条纪律。
- * `SettingsGroupIconsTest` 反过来断言 7 个真实分组名都不走这条兜底。
+ * `SettingsGroupIconsTest` 反过来断言 所有真实分组名都不走这条兜底。
  */
 internal fun settingsGroupIcon(iconName: String): ImageVector = when (iconName) {
     "AccountCircle" -> Icons.Default.AccountCircle
@@ -190,6 +191,7 @@ internal fun settingsGroupIcon(iconName: String): ImageVector = when (iconName) 
     "Palette" -> Icons.Default.Palette
     "PlayCircle" -> Icons.Default.PlayCircle
     "Lyrics" -> Icons.Default.Lyrics
+    "Widgets" -> Icons.Default.Widgets
     "Storage" -> Icons.Default.Storage
     "Info" -> Icons.Default.Info
     else -> Icons.Default.Tune
@@ -200,7 +202,7 @@ internal fun settingsGroupIcon(iconName: String): ImageVector = when (iconName) 
  *
  * 为什么这里是一张显式 `when` 而不是「按 `SettingsGroup.titleKey` 反射取」：
  * registry 存的是**属性名**（`"settingsGroupAccountTitle"`），而 Compose 侧必须编译期
- * 拿到真实字符串。7 个分组的映射写成穷尽 `when` ⇒ 以后**新增分组不写文案是编译错误**。
+ * 拿到真实字符串。分组的映射写成穷尽 `when` ⇒ 以后**新增分组不写文案是编译错误**。
  * 「registry 的 titleKey 与 Strings 属性名逐字一致」这件事由
  * `SettingsRegistryTest.everyTitleKeyResolvesToARealStringsAccessorPath` 用 i18n 快照
  * （`StringsSnapshot`）单独钉住，两条防线互相独立。
@@ -210,6 +212,7 @@ internal fun settingsGroupTitle(strings: Strings, group: SettingsGroup): String 
     SettingsGroup.GENERAL -> strings.settings.settingsGroupGeneralTitle
     SettingsGroup.APPEARANCE -> strings.settings.settingsGroupAppearanceTitle
     SettingsGroup.PLAYBACK -> strings.settings.settingsGroupPlaybackTitle
+    SettingsGroup.WIDGET -> strings.widget.widgetTitle
     SettingsGroup.LYRICS -> strings.settings.settingsGroupLyricsTitle
     SettingsGroup.STORAGE -> strings.settings.settingsGroupStorageTitle
     SettingsGroup.ABOUT -> strings.settings.settingsGroupAboutTitle
@@ -221,6 +224,7 @@ internal fun settingsGroupSubtitle(strings: Strings, group: SettingsGroup): Stri
     SettingsGroup.GENERAL -> strings.settings.settingsGroupGeneralSubtitle
     SettingsGroup.APPEARANCE -> strings.settings.settingsGroupAppearanceSubtitle
     SettingsGroup.PLAYBACK -> strings.settings.settingsGroupPlaybackSubtitle
+    SettingsGroup.WIDGET -> strings.widget.widgetFeatures
     SettingsGroup.LYRICS -> strings.settings.settingsGroupLyricsSubtitle
     SettingsGroup.STORAGE -> strings.settings.settingsGroupStorageSubtitle
     SettingsGroup.ABOUT -> strings.settings.settingsGroupAboutSubtitle

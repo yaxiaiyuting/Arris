@@ -730,6 +730,13 @@ scanConnecting = "正在連接平板…",
 
         // v3.3.0 · 桌面播放卡片（App Widget）。
         widget = WidgetStrings(
+            widgetTitle = "桌面小工具",
+            widgetMode = "歌詞顯示",
+            widgetModeHint = "沒有逐字時間時會顯示整句。",
+            widgetModes = listOf("跟隨播放器", "逐字醒目顯示", "逐行顯示", "關閉歌詞"),
+            widgetNextLine = "顯示下一句",
+            widgetNextHint = "在大型小工具上預覽下一句歌詞。",
+            widgetResize = "在桌面長按小工具，拖曳邊框調整大小。",
             widgetAdd = "加入桌面歌詞",
             widgetFeatures = "封面、逐字歌詞與播放控制",
             widgetManual = "請長按主畫面空白處，選取「小工具」或「新增卡片」，在 Android 小工具中找到 Arris 並拖到主畫面。",

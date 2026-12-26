@@ -47,6 +47,7 @@ import com.takahashirinta.ncrust.lyric.LrcLine
 import com.takahashirinta.ncrust.lyric.LrcWord
 import com.takahashirinta.ncrust.lyric.LyricsWordAnimationMode
 import com.takahashirinta.ncrust.ui.widget.NcrustWidgetProvider
+import com.takahashirinta.ncrust.ui.settings.WidgetSettings
 import com.takahashirinta.ncrust.ui.widget.WidgetIntents
 import com.takahashirinta.ncrust.ui.widget.WidgetStateStore
 import com.takahashirinta.ncrust.QueueModes
@@ -7233,6 +7234,10 @@ class BackgroundQueueTest {
         val provider = ComponentName(app, NcrustWidgetProvider::class.java)
         org.junit.Assume.assumeTrue(manager.getAppWidgetIds(provider).isEmpty())
         val tracks = prepareTracks(gapless = false)
+        val prefs = app.getSharedPreferences("ncrust_settings", 0)
+        val oldMode = prefs.getString(WidgetSettings.MODE, null)
+        val oldNext = prefs.all[WidgetSettings.NEXT_LINE] as? Boolean
+        prefs.edit().remove(WidgetSettings.MODE).remove(WidgetSettings.NEXT_LINE).apply()
         val host = AppWidgetHost(app, 0x415253)
         val id = host.allocateAppWidgetId()
         lateinit var widget: AppWidgetHostView
@@ -7278,16 +7283,31 @@ class BackgroundQueueTest {
                     app.playback.lyricsWordAnimation.value = LyricsWordAnimationMode.GRADIENT_SWEEP
                     app.playback.lyrics.value = listOf(LrcLine(1_000L, text, text.mapIndexed { index, c ->
                         LrcWord(1_000L + index * 400L, 400L, c.toString(), index, index + 1)
-                    }))
+                    }), LrcLine(18_000L, "下一句"))
                     app.playback.lyricsSongId.value = tracks.first().id
                 }
                 await("Late lyrics at paused position") { activeWord() == 2 }
+                fun visible(view: Int) = widget.findViewById<View>(view).visibility == View.VISIBLE
+                await("Next line shown by default") { visible(R.id.widget_next_line) }
+                prefs.edit().putBoolean(WidgetSettings.NEXT_LINE, false).apply()
+                await("Hide only the second line") { !visible(R.id.widget_next_line) && activeWord() == 2 }
+                prefs.edit().putString(WidgetSettings.MODE, WidgetSettings.LINE).apply()
+                await("Widget line mode while paused") { visible(R.id.widget_lyric) && activeWord() == null }
+                prefs.edit().putString(WidgetSettings.MODE, WidgetSettings.OFF).apply()
+                await("Widget lyrics hidden") { !visible(R.id.widget_lyric_line) }
+                assertEquals(LyricsWordAnimationMode.GRADIENT_SWEEP, app.playback.lyricsWordAnimation.value)
+                prefs.edit().putString(WidgetSettings.MODE, WidgetSettings.FOLLOW).apply()
+                await("Follow the player again") { activeWord() == 2 && !visible(R.id.widget_next_line) }
                 main { app.playback.seekTo(1_100L) }
                 await("Paused rewind") { activeWord() == 0 }
                 main { app.playback.lyricsWordAnimation.value = LyricsWordAnimationMode.OFF }
                 await("Line only") {
                     activeWord() == null && widget.findViewById<TextView>(R.id.widget_lyric)?.text?.toString() == text
                 }
+                prefs.edit().putString(WidgetSettings.MODE, WidgetSettings.WORD).apply()
+                await("Independent word highlighting") { activeWord() == 0 }
+                assertEquals(LyricsWordAnimationMode.OFF, app.playback.lyricsWordAnimation.value)
+                prefs.edit().putString(WidgetSettings.MODE, WidgetSettings.FOLLOW).apply()
                 main { app.playback.lyricsWordAnimation.value = LyricsWordAnimationMode.GRADIENT_SWEEP }
                 await("Words enabled again") { activeWord() == 0 }
                 click(R.id.widget_play)
@@ -7335,6 +7355,9 @@ class BackgroundQueueTest {
                 awaitPlaying(tracks.first().id)
             }
         } finally {
+            prefs.edit().putString(WidgetSettings.MODE, oldMode).apply {
+                if (oldNext == null) remove(WidgetSettings.NEXT_LINE) else putBoolean(WidgetSettings.NEXT_LINE, oldNext)
+            }.apply()
             main {
                 app.playback.stopService()
                 host.stopListening()

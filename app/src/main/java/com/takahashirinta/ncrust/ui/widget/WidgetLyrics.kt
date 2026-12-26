@@ -27,13 +27,13 @@ internal class WidgetLyrics(
 ) {
     private val starts = LyricClock.lineStarts(lines, wordsEnabled)
 
-    fun at(positionMs: Long): WidgetMoment {
+    fun at(positionMs: Long, includeNext: Boolean = true): WidgetMoment {
         val index = currentLineIndex(positionMs, starts)
         val nextAt = starts.getOrNull(index + 1)
         if (index < 0) return WidgetMoment(null, nextAt)
         val line = lines[index]
         if (line.text.isBlank()) return WidgetMoment(null, nextAt)
-        val nextText = lines.getOrNull(index + 1)?.text?.takeIf(String::isNotBlank)
+        val nextText = if (includeNext) lines.getOrNull(index + 1)?.text?.takeIf(String::isNotBlank) else null
 
         var sung = 0
         var active = 0

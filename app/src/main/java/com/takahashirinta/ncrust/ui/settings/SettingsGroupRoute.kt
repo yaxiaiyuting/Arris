@@ -17,7 +17,7 @@ package com.takahashirinta.ncrust.ui.settings
  *
  * 探针 §4.3-4 的硬要求：「进程重建后 `group` 可能对不上（版本升级删了分组），
  * 解析失败必须回落到一级页并 `popBackStack()`，**不抛异常**」。
- * 这条纪律只有抽成纯函数才能被 JVM 单测逐字钉住（7 个合法 id + 若干非法 id），
+ * 这条纪律只有抽成纯函数才能被 JVM 单测逐字钉住（合法 id + 若干非法 id），
  * 而不是靠「导航库里那个 `when` 看起来没问题」。
  *
  * ## 与 [SettingsGroup.id] 的关系

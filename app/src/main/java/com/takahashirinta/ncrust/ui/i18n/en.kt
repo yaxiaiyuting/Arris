@@ -721,6 +721,13 @@ val en = Strings(
 
         // v3.3.0 · desktop playback card (App Widget).
         widget = WidgetStrings(
+            widgetTitle = "Home screen widget",
+            widgetMode = "Lyrics",
+            widgetModeHint = "Lines appear in full when word timing is unavailable.",
+            widgetModes = listOf("Match player", "Highlight words", "Line by line", "Off"),
+            widgetNextLine = "Show next line",
+            widgetNextHint = "Preview the next line on large widgets.",
+            widgetResize = "Touch and hold the widget on your home screen, then drag its edges to resize.",
             widgetAdd = "Add lyric widget",
             widgetFeatures = "Cover art, live lyrics and playback controls",
             widgetManual = "Touch and hold an empty space on your home screen. Open Widgets or Cards, find Arris under Android widgets, then drag it home.",

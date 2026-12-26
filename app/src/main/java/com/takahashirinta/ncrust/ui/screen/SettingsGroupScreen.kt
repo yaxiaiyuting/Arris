@@ -16,6 +16,8 @@ import com.takahashirinta.ncrust.bili.BiliSubtitleLang
 import com.takahashirinta.ncrust.bili.BiliSourceProvider
 import android.util.Log
 import android.widget.Toast
+import com.takahashirinta.ncrust.ui.settings.WidgetSettings
+import com.takahashirinta.ncrust.ui.widget.requestLyricsWidget
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -205,7 +207,7 @@ fun SettingsGroupScreen(
 }
 
 /**
- * 除「账号与登录」之外的 6 张二级页共用的骨架与状态。
+ * 除「账号与登录」之外的二级页共用的骨架与状态。
  *
  * 进程内状态与迁移前的 `UserScreen` **逐项对应**（读的入口也一模一样）：
  * 这样「同一项在二级页显示的值」与「迁移前显示的值」是同一个来源，不存在第二套口径。
@@ -282,6 +284,10 @@ private fun SettingsPreferenceGroupPage(
         mutableStateOf(prefs.getBoolean("lyrics_in_media_session", false))
     }
     /** v3.1.0 · B：B 站音源开关的进程内镜像（初值 = `BiliPrefs.read(context)`）。 */
+    var widgetMode by remember {
+        mutableStateOf(WidgetSettings.modeOrDefault(prefs.getString(WidgetSettings.MODE, null)))
+    }
+    var widgetNextLine by remember { mutableStateOf(prefs.getBoolean(WidgetSettings.NEXT_LINE, true)) }
     var mediaBilingual by remember { mutableStateOf(com.takahashirinta.ncrust.player.MediaLyricOptions.read(prefs).bilingual) }
     var mediaTranslationFirst by remember { mutableStateOf(com.takahashirinta.ncrust.player.MediaLyricOptions.read(prefs).translationFirst) }
     var biliEnabled by remember { mutableStateOf(BiliPrefs.read(context)) }
@@ -382,6 +388,7 @@ private fun SettingsPreferenceGroupPage(
      */
     val read: (String) -> Any? = { key ->
         when (key) {
+            WidgetSettings.MODE -> widgetMode
             "motion_tier" -> motionTier
             "ui_motion_enabled" -> uiMotionEnabled
             "motion_shockwave" -> motionShockwave
@@ -416,6 +423,7 @@ private fun SettingsPreferenceGroupPage(
         "update_auto_check" -> updateAutoCheck
         "artist_reco_enabled" -> artistRecoEnabled
         "page_transition_enabled" -> pageTransitionEnabled
+        WidgetSettings.NEXT_LINE -> widgetNextLine
         "media_bilingual_lyrics" -> mediaBilingual
         "lyrics_translation" -> lyricsTranslation
         "lyrics_in_media_session" -> lyricsInMediaSession
@@ -485,6 +493,10 @@ private fun SettingsPreferenceGroupPage(
             // 状态提升在 MainScreen：它自己写 PageTransitionSetting.writeEnabled
             "page_transition_enabled" -> onPageTransitionChange(value)
             // UserScreen.kt:538 裸 prefs + PlayerViewModel.setLyricsTranslation()
+            WidgetSettings.NEXT_LINE -> {
+                widgetNextLine = value
+                prefs.edit().putBoolean(WidgetSettings.NEXT_LINE, value).apply()
+            }
             "media_bilingual_lyrics" -> {
                 mediaBilingual = value
                 playerViewModel.setMediaBilingualLyrics(value)
@@ -597,6 +609,9 @@ private fun SettingsPreferenceGroupPage(
                     SettingsRowKind.ACCOUNT_BILI,
                     SettingsRowKind.INTERNAL, SettingsRowKind.HOSTED_ELSEWHERE -> Unit
 
+                    SettingsRowKind.WIDGET_ADD -> item(key = entry.id) {
+                        WidgetAddCard(strings.widget.widgetResize) { requestLyricsWidget(context) }
+                    }
                     SettingsRowKind.CELEBRATION -> item(key = entry.id) {
                         com.takahashirinta.ncrust.celebration.CelebrationSettingsRow(entry.id)
                     }
@@ -683,6 +698,18 @@ private fun SettingsPreferenceGroupPage(
 
                     SettingsRowKind.DROPDOWN -> item(key = entry.id) {
                         when (entry.id) {
+                            WidgetSettings.MODE -> MetroDropdownRow(
+                                label = strings.widget.widgetMode,
+                                selectedIndex = WidgetSettings.modes.indexOf(widgetMode),
+                                options = strings.widget.widgetModes,
+                                hint = strings.widget.widgetModeHint.takeIf {
+                                    widgetMode == WidgetSettings.FOLLOW || widgetMode == WidgetSettings.WORD
+                                },
+                                onSelect = { index ->
+                                    widgetMode = WidgetSettings.modes[index]
+                                    prefs.edit().putString(WidgetSettings.MODE, widgetMode).apply()
+                                },
+                            )
                             "media_lyric_primary" -> MetroDropdownRow(
                                 label = strings.mediaLyrics.primary,
                                 selectedIndex = if (mediaTranslationFirst) 1 else 0,
@@ -1165,6 +1192,7 @@ private fun rowTitle(strings: Strings, entry: SettingsEntry, updateStrings: Upda
     "bilibili_prefer_flac" -> strings.bili.biliPreferFlacLabel
     "bilibili_subtitle_lang" -> strings.bili.biliSubtitleLangLabel
     "page_transition_enabled" -> strings.motion.pageTransitionLabel
+    WidgetSettings.NEXT_LINE -> strings.widget.widgetNextLine
     "media_bilingual_lyrics" -> strings.mediaLyrics.bilingual
     "media_lyric_primary" -> strings.mediaLyrics.primary
     "lyrics_translation" -> strings.lyricsTranslationLabel
@@ -1243,6 +1271,7 @@ private fun rowSubtitle(strings: Strings, entry: SettingsEntry, updateStrings: U
     "bilibili_quality_cap" -> strings.bili.biliQualityCapDescription
     "bilibili_prefer_flac" -> strings.bili.biliPreferFlacDescription
     "bilibili_subtitle_lang" -> strings.bili.biliSubtitleLangDescription
+    WidgetSettings.NEXT_LINE -> strings.widget.widgetNextHint
     "media_bilingual_lyrics" -> strings.mediaLyrics.bilingualHint
     "media_lyric_primary" -> strings.mediaLyrics.primaryHint
     "lyrics_translation" -> strings.lyricsTranslationHint

@@ -44,10 +44,19 @@ class WidgetStringsTest {
     )
 
     @Test
-    fun `八种语言的十一条卡片文案全部非空`() {
+    fun `八种语言的卡片与设置文案全部非空`() {
         presets.forEach { (code, strings) ->
             val w = strings.widget
+            assertEquals(code, 4, w.widgetModes.distinct().size)
+            assertEquals(code, 4, w.widgetModes.size)
+            assertTrue(code, w.widgetModes.all { it.isNotBlank() && it == it.trim() })
             val fields = listOf(
+                "widgetTitle" to w.widgetTitle,
+                "widgetMode" to w.widgetMode,
+                "widgetModeHint" to w.widgetModeHint,
+                "widgetNextLine" to w.widgetNextLine,
+                "widgetNextHint" to w.widgetNextHint,
+                "widgetResize" to w.widgetResize,
                 "widgetAdd" to w.widgetAdd,
                 "widgetFeatures" to w.widgetFeatures,
                 "widgetManual" to w.widgetManual,

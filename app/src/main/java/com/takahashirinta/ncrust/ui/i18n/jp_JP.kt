@@ -730,6 +730,13 @@ val jpJP = Strings(
 
         // v3.3.0 · デスクトップ再生カード（App Widget）。
         widget = WidgetStrings(
+            widgetTitle = "ホーム画面のウィジェット",
+            widgetMode = "歌詞表示",
+            widgetModeHint = "文字ごとの時間情報がないときは行単位で表示します。",
+            widgetModes = listOf("プレーヤーに合わせる", "文字を強調", "行ごと", "オフ"),
+            widgetNextLine = "次の行を表示",
+            widgetNextHint = "大きいウィジェットでは次の歌詞も表示します。",
+            widgetResize = "ホーム画面で長押しし、枠をドラッグしてサイズを変更します。",
             widgetAdd = "歌詞ウィジェットを追加",
             widgetFeatures = "ジャケット、同期歌詞、再生操作",
             widgetManual = "ホーム画面の空白を長押しして「ウィジェット」を選択し、Android ウィジェットの Arris をホーム画面にドラッグしてください。",

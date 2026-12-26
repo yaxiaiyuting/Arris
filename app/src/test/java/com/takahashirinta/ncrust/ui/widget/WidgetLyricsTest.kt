@@ -26,6 +26,13 @@ class WidgetLyricsTest {
         assertEquals(1, track.at(1_180).cue!!.sungEnd)
     }
 
+    @Test fun hidingNextLinePreservesWordTimingAndLineChanges() {
+        val hidden = track.at(1_125, includeNext = false)
+        assertEquals(WidgetMoment(WidgetCue(first.text, null, 1, 2, true), 1_400), hidden)
+        assertEquals(WidgetCue(second.text), track.at(2_000, includeNext = false).cue)
+        assertEquals(second.text, track.at(1_125).cue?.next)
+    }
+
     @Test fun offModeHonorsLineTimestampsAndDoesNotWakeForWords() {
         val plain = WidgetLyrics(listOf(first, second), false)
         assertNull(plain.at(950).cue)

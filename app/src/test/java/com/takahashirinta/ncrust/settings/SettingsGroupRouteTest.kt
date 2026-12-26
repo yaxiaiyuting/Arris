@@ -22,7 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 二级页路由：7 个合法分组都解析得回来，未知值一律**安全回落**（不抛异常）。
+ * 二级页路由：8 个合法分组都解析得回来，未知值一律**安全回落**（不抛异常）。
  *
  * 为什么这条要单独测：结构探针 §4.3-4 —— 进程重建 / 版本升级删分组之后，
  * 系统可能把一条对不上的 `settings/xxx` 路由重新喂回来。那时的正确行为是回落到一级页，
@@ -33,16 +33,16 @@ class SettingsGroupRouteTest {
     private fun bare(): (String) -> Any? = { _: String -> null }
 
     @Test
-    fun `allSevenGroupIdsResolveBackToTheirGroup`() {
-        assertEquals("一级分组就是这 7 个（probe-settings-structure §2）", 7, SettingsGroup.entries.size)
+    fun `allGroupIdsResolveBackToTheirGroup`() {
+        assertEquals("一级设置分组数量", 8, SettingsGroup.entries.size)
         SettingsGroup.entries.forEach { group ->
             assertSame("settings/${group.id} 解析不回 ${group.name}", group, SettingsGroupRoute.resolve(group.id))
             assertEquals("settings/${group.id}", SettingsGroupRoute.route(group))
             assertEquals(SettingsGroupRoute.route(group), SettingsGroupRoute.route(group.id))
         }
         // allRoutes() 给出的是**完整路由**（settings/<id>），去掉前缀后必须解析回同一个分组
-        assertEquals(7, SettingsGroupRoute.allRoutes().size)
-        assertEquals(7, SettingsGroupRoute.allRoutes().toSet().size)
+        assertEquals(8, SettingsGroupRoute.allRoutes().size)
+        assertEquals(8, SettingsGroupRoute.allRoutes().toSet().size)
         assertTrue(SettingsGroupRoute.allRoutes().all { it.startsWith("settings/") })
         assertEquals(
             SettingsGroup.entries.map { it.id },

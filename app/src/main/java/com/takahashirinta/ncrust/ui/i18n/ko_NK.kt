@@ -729,6 +729,13 @@ scanConnecting = "평판에 연결중…",
 
         // v3.3.0 · 바탕화면 재생카드（App Widget）。
         widget = WidgetStrings(
+            widgetTitle = "홈 화면 위젯",
+            widgetMode = "가사 표시",
+            widgetModeHint = "글자별 시간 정보가 없으면 한 줄씩 표시합니다.",
+            widgetModes = listOf("재생기와 동일", "글자별 강조", "한 줄씩", "끄기"),
+            widgetNextLine = "다음 줄 표시",
+            widgetNextHint = "큰 위젯에서 다음 가사를 미리 봅니다.",
+            widgetResize = "홈 화면에서 위젯을 길게 누른 다음 테두리를 끌어 크기를 조절하세요.",
             widgetAdd = "가사 위젯 추가",
             widgetFeatures = "표지, 실시간 가사 및 재생 조작",
             widgetManual = "홈 화면의 빈 공간을 길게 누르고 위젯이나 카드를 여세요. Android 위젯에서 Arris를 찾아 홈 화면으로 끌어 놓으세요.",

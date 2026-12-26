@@ -7,7 +7,7 @@
  *
  * v2.8.0「设置界面二级菜单重构」阶段 4：设置**一级页**。
  *
- * ## 本文件从「一个大 LazyColumn + 8 个 item 块」变成「页头 + 7 张分组卡片」
+ * ## 本文件从「一个大 LazyColumn + 8 个 item 块」变成「页头 + 分组入口」
  *
  * 迁移前这里平铺着全部 39 行设置项（音质 / 播放 / 歌词 / 外观 / 后台运行 / 背景图 /
  * 存储 / 关于），最长的「播放」块里混着 15 项。现在每一项都搬进了它所属分组的二级页
@@ -53,6 +53,11 @@ import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.takahashirinta.ncrust.ui.settings.PREFS_SETTINGS
+import com.takahashirinta.ncrust.ui.settings.WidgetSettings
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -164,27 +169,14 @@ fun UserScreen(
             }
             item(key = "user.add.widget") {
                 val context = LocalContext.current
-                val colors = LocalMetroColors.current
-                val dark = colors.background.luminance() < .32f
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(AppShapes.large)
-                        .coverLight(warm = true, dark = dark)
-                        .clickable(role = Role.Button) { requestLyricsWidget(context) }
-                        .padding(horizontal = 17.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Image(painterResource(R.drawable.widget_sleeve), null,
-                        modifier = Modifier.size(48.dp).clip(AppShapes.small))
-                    Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                        MetroText(strings.widget.widgetAdd, color = colors.onBackground,
-                            style = TextStyle(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold))
-                        Spacer(Modifier.height(4.dp))
-                        MetroText(strings.widget.widgetFeatures, color = colors.onBackground.copy(alpha = .76f),
-                            style = LocalMetroTypography.current.bodySmall)
+                val prefs = remember { context.getSharedPreferences(PREFS_SETTINGS, 0) }
+                var used by remember { mutableStateOf(prefs.getBoolean(WidgetSettings.HINT_USED, false)) }
+                if (!used) {
+                    WidgetAddCard(strings.widget.widgetFeatures) {
+                        used = true
+                        requestLyricsWidget(context)
                     }
-                    MetroIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.onBackground, sizeDp = 20.dp)
                 }
-                Spacer(Modifier.height(14.dp))
             }
             item(key = "settings.groups") {
                 val preferences = groups.filterNot { it == SettingsGroup.ACCOUNT }
@@ -203,4 +195,30 @@ fun UserScreen(
             }
         }
     }
+}
+
+@Composable
+internal fun WidgetAddCard(hint: String, onAdd: () -> Unit) {
+    val strings = LocalStrings.current
+    val colors = LocalMetroColors.current
+    val dark = colors.background.luminance() < .32f
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(AppShapes.large)
+            .coverLight(warm = true, dark = dark)
+            .clickable(role = Role.Button, onClick = onAdd)
+            .padding(horizontal = 17.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(R.drawable.widget_sleeve), null,
+            modifier = Modifier.size(48.dp).clip(AppShapes.small))
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            MetroText(strings.widget.widgetAdd, color = colors.onBackground,
+                style = TextStyle(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold))
+            Spacer(Modifier.height(4.dp))
+            MetroText(hint, color = colors.onBackground.copy(alpha = .76f),
+                style = LocalMetroTypography.current.bodySmall)
+        }
+        MetroIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.onBackground, sizeDp = 20.dp)
+    }
+    Spacer(Modifier.height(14.dp))
 }

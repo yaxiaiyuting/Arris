@@ -917,15 +917,15 @@ class StringsConstructorBudgetTest {
     }
 
     @Test
-    fun `桌面卡片的八条播放文案与三条添加引导归在 WidgetStrings`() {
+    fun `桌面卡片的播放与设置文案归在 WidgetStrings`() {
         val groupClazz = Class.forName("com.takahashirinta.ncrust.ui.i18n.WidgetStrings")
         assertEquals(
             "WidgetStrings 的参数数变了 —— 若是有意加文案，请同步改这条断言" +
                 "（并确认 8 种语言文件都补齐、WidgetStringsTest 的字段清单也同步）",
-            11,
+            18,
             primaryParams(groupClazz),
         )
-        assertEquals(12, dexSlots(primaryParams(groupClazz), false))
+        assertEquals(19, dexSlots(primaryParams(groupClazz), false))
 
         // 转发路径：卡片侧读的是 `strings.widget.xxx`（组参数本身必须真的进了主构造器）。
         val presets = listOf(zhCN, zhTW, en, jpJP, jpMY, koNK, deDE, ruRU)

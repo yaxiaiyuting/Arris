@@ -35,7 +35,7 @@ const val PREFS_COOKIE = "ncrust_prefs"
 const val PREFS_QQ = "ncrust_qq_prefs"
 
 /**
- * 一级分组（二级菜单重构后的 7 张卡片）。
+ * 一级分组（按设置首页顺序排列）。
  *
  * 分组顺序 = 枚举声明顺序 = 一级页卡片顺序（`groups()` 直接返回它）。
  *
@@ -91,6 +91,13 @@ enum class SettingsGroup(
         titleKey = "settingsGroupLyricsTitle",
         subtitleKey = "settingsGroupLyricsSubtitle",
         iconName = "Lyrics",
+    ),
+
+    WIDGET(
+        id = "widget",
+        titleKey = "widget.widgetTitle",
+        subtitleKey = "widget.widgetFeatures",
+        iconName = "Widgets",
     ),
 
     /** 存储与缓存：离线缓存上限、库页显示偏好、清理入口。 */
@@ -1157,6 +1164,13 @@ object SettingsRegistry {
                 internal = true,
             )
         )
+
+        add(action("action.widget_add", SettingsGroup.WIDGET, "widget.widgetAdd", "widget.widgetResize"))
+        add(pref(WidgetSettings.MODE, SettingsEntryType.CHOICE, WidgetSettings.FOLLOW, SettingsGroup.WIDGET,
+            "widget.widgetMode", "widget.widgetModeHint", choices = WidgetSettings.modes))
+        add(pref(WidgetSettings.NEXT_LINE, SettingsEntryType.SWITCH, true, SettingsGroup.WIDGET,
+            "widget.widgetNextLine", "widget.widgetNextHint"))
+        add(pref(WidgetSettings.HINT_USED, SettingsEntryType.INFO, false, SettingsGroup.WIDGET, internal = true))
 
         // ── 存储与缓存 ────────────────────────────────────────────────────────────────
         add(

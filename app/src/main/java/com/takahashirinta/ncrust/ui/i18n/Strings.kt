@@ -1570,6 +1570,13 @@ data class PlaybackFailureStrings(
  * 所以这一组和别的组一样由 `Strings` 携带，卡片侧读 `stringsForCode(getSavedLanguageCode(ctx)).widget`。
  */
 data class WidgetStrings(
+    val widgetTitle: String,
+    val widgetMode: String,
+    val widgetModeHint: String,
+    val widgetModes: List<String>,
+    val widgetNextLine: String,
+    val widgetNextHint: String,
+    val widgetResize: String,
     val widgetAdd: String,
     val widgetFeatures: String,
     val widgetManual: String,

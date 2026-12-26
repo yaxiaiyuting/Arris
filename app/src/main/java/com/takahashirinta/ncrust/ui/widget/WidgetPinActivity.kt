@@ -2,6 +2,8 @@
 package com.takahashirinta.ncrust.ui.widget
 
 import android.app.Activity
+import com.takahashirinta.ncrust.ui.settings.PREFS_SETTINGS
+import com.takahashirinta.ncrust.ui.settings.WidgetSettings
 import android.app.AlertDialog
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
@@ -24,6 +26,8 @@ class WidgetPinActivity : Activity() {
 
 /** The launcher owns confirmation and placement. Some OEM launchers only offer a manual picker. */
 internal fun requestLyricsWidget(context: Context, onDone: () -> Unit = {}) {
+    // This records use of the hint, not a successful pin. Confirmation belongs to the launcher.
+    context.getSharedPreferences(PREFS_SETTINGS, 0).edit().putBoolean(WidgetSettings.HINT_USED, true).apply()
     val accepted = runCatching {
         val manager = AppWidgetManager.getInstance(context)
         manager.isRequestPinAppWidgetSupported && manager.requestPinAppWidget(

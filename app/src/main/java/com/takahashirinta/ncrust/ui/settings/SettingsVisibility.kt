@@ -19,6 +19,7 @@ import com.takahashirinta.ncrust.lyric.LyricsWordAnimationMode
 enum class GatingReason {
     /** 无门控。 */
     NONE,
+    WIDGET_LYRICS_OFF,
 
     /**
      * `lyrics_ttml_first` 硬依赖 `lyrics_ttml_enabled`（probe-settings-inventory §4.2）。
@@ -227,6 +228,10 @@ object SettingsVisibility {
     /** 门控判定（按条目）。 */
     fun availabilityOf(entry: SettingsEntry, read: (String) -> Any?): SettingsAvailability =
         when (entry.id) {
+            WidgetSettings.NEXT_LINE -> if (read(WidgetSettings.MODE) == WidgetSettings.OFF) {
+                SettingsAvailability.hidden(GatingReason.WIDGET_LYRICS_OFF)
+            } else SettingsAvailability.FREE
+
             // v3.4.8：三项 B 站专属设置软依赖音源总开关（`bilibili_enabled`）。
             // 判据用 `boolValue`：缺键时取 registry 里声明的默认值 false，
             // 与 `BiliPrefs.read` 的 `getBoolean(KEY, false)` **逐字一致** ——

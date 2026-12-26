@@ -140,6 +140,7 @@ import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
 import com.takahashirinta.ncrust.ui.theme.CoverThemeExtractor
 import com.takahashirinta.ncrust.ui.widget.NcrustWidgetProvider
 import com.takahashirinta.ncrust.lyric.LyricsWordAnimationMode
+import com.takahashirinta.ncrust.ui.settings.WidgetSettings
 import com.takahashirinta.ncrust.ui.widget.WidgetLyrics
 import com.takahashirinta.ncrust.ui.widget.WidgetPresence
 import com.takahashirinta.ncrust.ui.widget.WidgetSnapshot
@@ -174,8 +175,20 @@ class PlaybackService : MediaLibraryService() {
     private val controllerMediaResolver by lazy {
         ControllerMediaResolver(applicationContext, ::currentQualityLevel) { TrialPlaybackSetting.read(settings) }
     }
+    private var widgetMode = WidgetSettings.FOLLOW
+    private var widgetNextLine = true
+
+    private fun readWidgetSettings() {
+        widgetMode = WidgetSettings.modeOrDefault(settings.getString(WidgetSettings.MODE, null))
+        widgetNextLine = settings.getBoolean(WidgetSettings.NEXT_LINE, true)
+    }
+
     private var sessionMetadataFollowsLyrics = true
     private val sessionSettingsListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        if (key == WidgetSettings.MODE || key == WidgetSettings.NEXT_LINE || key == null) {
+            readWidgetSettings()
+            refreshPlaybackWidget()
+        }
         if (key == SESSION_LYRIC_PREF || key == null) {
             sessionMetadataFollowsLyrics = prefs.getBoolean(SESSION_LYRIC_PREF, true)
             updatePlaybackState()
@@ -1269,6 +1282,7 @@ class PlaybackService : MediaLibraryService() {
         })
         createNotificationChannel()
         cancelStaleMedia3Notification()
+        readWidgetSettings()
         settings.registerOnSharedPreferenceChangeListener(sessionSettingsListener)
         startProgressUpdates()
         // v4.1.8：卡顿观察循环随 Service 常驻（**不**随 buffering 状态/UI 生命周期开关）。
@@ -4709,18 +4723,19 @@ class PlaybackService : MediaLibraryService() {
                 interactive = widgetInteractive,
             ) {
                 val model = callbackOwner as? com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
-                if (track == null || model == null || track != model.currentTrackKey ||
+                if (widgetMode == WidgetSettings.OFF || track == null || model == null || track != model.currentTrackKey ||
                     track != playingTrackKey() || model.lyricsSongId.value != track.id
                 ) return@push null
                 val lines = model.lyrics.value
                 if (lines.isEmpty()) return@push null
                 val mode = model.lyricsWordAnimation.value
-                val words = mode != LyricsWordAnimationMode.OFF
-                val soft = mode == LyricsWordAnimationMode.GRADIENT_SWEEP
+                val words = widgetMode == WidgetSettings.WORD ||
+                    (widgetMode == WidgetSettings.FOLLOW && mode != LyricsWordAnimationMode.OFF)
+                val soft = words && mode == LyricsWordAnimationMode.GRADIENT_SWEEP
                 val timeline = widgetLyrics?.takeIf { it.lines === lines && it.wordsEnabled == words && it.soft == soft }
                     ?: WidgetLyrics(lines, words, soft).also { widgetLyrics = it }
                 readLyrics = true
-                timeline.at(positionMs)
+                timeline.at(positionMs, includeNext = widgetNextLine)
             }
             if (!readLyrics) widgetLyrics = null
             if (playing && widgetInteractive && nextAt != null) {

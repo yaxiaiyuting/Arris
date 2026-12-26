@@ -32,8 +32,8 @@ import org.junit.Test
  *    == 二级页渲染 ∪ 库页承载，且两边不相交 ⇒ 既不丢项、也不重复；
  *  - [everyPlannedRowStaysInItsOwnGroupAndInRegistryOrder] —— 计划列表就是
  *    registry 在该组的声明顺序（二级页的 `LazyColumn` 按它铺，所以顺序也是同一条真相）；
- *  - [gatedRowsAreVisibleByDefaultAndOnlyTtmlFirstCanDisappear] —— 默认取值下
- *    「计划」=「实际挂载」；唯一会整行消失的是 `lyrics_ttml_first`（硬依赖，既有语义）。
+ *  - [gatedRowsAreVisibleByDefaultAndTtmlFirstRequiresTtml] —— 默认取值下
+ *    「计划」=「实际挂载」；关闭 TTML 或桌面歌词时隐藏各自的从属行。
  */
 class SettingsRenderPlanTest {
 
@@ -47,9 +47,9 @@ class SettingsRenderPlanTest {
         // 一级页（UserScreen）渲染的就是 cardGroups()，这里断言数量与顺序
         val cards = SettingsRenderPlan.cardGroups()
         assertEquals(SettingsRegistry.groups(), cards)
-        assertEquals("一级页必须是 7 张卡片", 7, cards.size)
+        assertEquals("一级设置分组数量", 8, cards.size)
         assertEquals(
-            listOf("account", "general", "appearance", "playback", "lyrics", "storage", "about"),
+            listOf("account", "general", "appearance", "playback", "lyrics", "widget", "storage", "about"),
             cards.map { it.id },
         )
         assertTrue("每个分组都必须有可渲染的行", cards.all { SettingsRenderPlan.plannedRowsOf(it.id).isNotEmpty() })
@@ -83,6 +83,7 @@ class SettingsRenderPlanTest {
                 // v3.4.8：+1（B 站字幕语言）⇒ 10。它与既有的「歌词翻译」相邻 ——
                 // 两者回答同一个问题（要哪个语言的歌词），只是各音源能给的东西不同。
                 "lyrics" to 12,       // 翻译 / 逐字 / 渐变质量 / 字号 / 媒体面板 / TTML×2 / 音译 / 动态字号
+                "widget" to 3,
                 "storage" to 3,      // 离线缓存上限 / 清除缓存 / 离线缓存管理
                 // v3.4.13：+1（自动检查更新）⇒ 2。更新开关与「关于」同页。
                 "about" to 3,        // 自动检查更新 / 关于
@@ -97,7 +98,7 @@ class SettingsRenderPlanTest {
         // v3.4.11 / 981e9b3：45 → 46（非会员遇到 VIP 歌曲）。
         // v3.4.13：再 +1（自动检查更新）⇒ 47。两笔是不同分组的独立可见项，不能合并计数。
         // v4.2.0：58 → 59（后台播放保护引导页；同样是「通用」组里的一条可见项）。
-        assertEquals(59, counts.values.sum())
+        assertEquals(62, counts.values.sum())
         // 78 条 registry 条目 = 27 条内部项（从来不渲染） + 4 条库页承载 + 47 条二级页渲染
         //
         // v2.9.0 的内部项从 16 涨到 25：+7 是 v2.8.0 的波形键（降级为迁移源，含此前漏枚举的
@@ -111,15 +112,15 @@ class SettingsRenderPlanTest {
         // v3.4.13：再 +1（update_auto_check）⇒ 77；同轮注册 SessionMonitor 的
         // session_was_logged_in（内部项）⇒ 78。
         // v4.2.0：93 → 94（后台播放保护引导页，无 prefs key 的可见行为行）。
-        assertEquals(94, SettingsRegistry.allEntries().size)
+        assertEquals(98, SettingsRegistry.allEntries().size)
         // 内部项 26 → 27（新增 session_was_logged_in；v3.0.0 的 5 个动效键与
         // v3.1.0 的 B 站开关**都是可见开关**）。
-        assertEquals(31, SettingsRegistry.allEntries().count { it.isInternal })
+        assertEquals(32, SettingsRegistry.allEntries().count { it.isInternal })
         assertEquals(4, SettingsRenderPlan.HOSTED_ELSEWHERE.size)
         assertEquals(
             "内部项 + 库页承载 + 二级页渲染必须等于全部条目（不丢项）",
             SettingsRegistry.allEntries().size,
-            31 + 4 + counts.values.sum(),
+            32 + 4 + counts.values.sum(),
         )
     }
 
@@ -241,7 +242,22 @@ class SettingsRenderPlanTest {
     // ── 2. 门控：默认取值下「计划」=「实际挂载」──────────────────────────────────────
 
     @Test
-    fun `gatedRowsAreVisibleByDefaultAndOnlyTtmlFirstCanDisappear`() {
+    fun widgetControlsAreIndependentOfPlayerLyrics() {
+        val group = "widget"
+        val entries = SettingsRegistry.entriesOf(group)
+        assertEquals(listOf("action.widget_add", "widget_lyrics_mode", "widget_next_line", "widget_add_hint_used"),
+            entries.map { it.id })
+        assertEquals(listOf(null, "follow", true, false), entries.map { it.defaultValue })
+        assertEquals(listOf("follow", "word", "line", "off"), entries[1].choices)
+        assertEquals(SettingsRowKind.WIDGET_ADD, SettingsRenderPlan.rowKindOf(entries.first()))
+        for (mode in entries[1].choices.orEmpty()) {
+            val rows = SettingsRenderPlan.rowsOf(group) { if (it == "widget_lyrics_mode") mode else null }
+            assertEquals(entries.take(if (mode == "off") 2 else 3), rows)
+        }
+    }
+
+    @Test
+    fun `gatedRowsAreVisibleByDefaultAndTtmlFirstRequiresTtml`() {
         SettingsRegistry.groups().forEach { group ->
             assertEquals(
                 "默认取值下不应有任何行被门控藏起来（${group.id}）",

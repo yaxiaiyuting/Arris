@@ -77,6 +77,7 @@ enum class SettingsRowKind {
     /** 打开独立页面（均衡器）。与 ACTION_JUMP 的区别：目标是我们自己的页面，不是系统页。 */
     EQUALIZER_OPEN,
     LIVE_UPDATES,
+    WIDGET_ADD,
 
     /** 检查更新（就地执行，结果既弹 toast 也可能跳到更新页）。 */
     CHECK_UPDATE,
@@ -147,7 +148,7 @@ object SettingsRenderPlan {
     private val NOT_RENDERED = setOf(SettingsRowKind.INTERNAL, SettingsRowKind.HOSTED_ELSEWHERE)
 
     /**
-     * **一级页的卡片列表**（数量与顺序 = 7 个分组）。
+     * **一级页的卡片列表**（数量与顺序来自注册表）。
      *
      * 一级页渲染的就是这个函数（`UserScreen.kt`），单测断言的也是它 —— 卡片少一张、
      * 顺序变了，不可能只发生在一侧。
@@ -169,6 +170,7 @@ object SettingsRenderPlan {
         if (entry.id in HOSTED_ELSEWHERE) return SettingsRowKind.HOSTED_ELSEWHERE
         return when (entry.id) {
             // 账号：两块无 key 的行为行（各自是一整块 UI，不是一行）
+            "action.widget_add" -> SettingsRowKind.WIDGET_ADD
             "action.account_netease" -> SettingsRowKind.ACCOUNT_PROFILE
             "action.account_qq" -> SettingsRowKind.ACCOUNT_QQ
             "action.account_bili" -> SettingsRowKind.ACCOUNT_BILI
