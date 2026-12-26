@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_paper">#183A33</color>
+    <color name="widget_paper_end">#112821</color>
+    <color name="widget_ink">#FAF8EA</color>
+    <color name="widget_muted">#BECEC5</color>
+    <color name="widget_button">#D7F1BC</color>
+    <color name="widget_button_ink">#15362B</color>
+    <color name="widget_shell">#12382F</color>
+    <color name="widget_shell_end">#0A231F</color>
+    <color name="widget_mint">#CFEDB6</color>
+    <color name="widget_cream">#FBF7EA</color>
+    <color name="widget_mist">#A9C5B8</color>
+    <color name="widget_sun">#FFD188</color>
+    <color name="widget_word">#FFD188</color>
+</resources>

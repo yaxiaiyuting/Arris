@@ -16,7 +16,7 @@
  *   · 用户在桌面上把 4×1 拖成 2×2 时，系统**不会**换 provider —— 会得到一个被拉伸的 4×1，
  *     也就是说「按 provider 分尺寸」这条路本来就走不通。
  * 所以只声明一个 provider（`targetCellWidth/Height` = 4×2 + `resizeMode=horizontal|vertical`），
- * 布局在**每一次渲染**时按 `OPTION_APPWIDGET_MIN_WIDTH/HEIGHT` 现场选。
+ * 按当前朝向配对宽高，在添加、旋转和拖动后重选布局。逐字刷新复用上次测量。
  *
  * ## 这个文件是纯逻辑（无 android.* 依赖）
  *
@@ -120,6 +120,28 @@ object WidgetSizeResolver {
         val columns = ((minWidthDp + 30).coerceAtLeast(0)) / 70
         val rows = ((minHeightDp + 30).coerceAtLeast(0)) / 70
         return columns.coerceAtLeast(1) to rows.coerceAtLeast(1)
+    }
+}
+
+/** Actual host space. A square and a compact strip share transport capabilities, not geometry. */
+internal data class WidgetFrame(val width: Int, val height: Int, val landscape: Boolean = false) {
+    companion object {
+        // A portrait launcher gives us the narrow width with the tall height, not two minima.
+        fun fromOptions(minWidth: Int, minHeight: Int, maxWidth: Int, maxHeight: Int, landscape: Boolean) =
+            if (landscape) WidgetFrame(maxOf(maxWidth, minWidth), minHeight, true)
+            else WidgetFrame(minWidth, maxOf(maxHeight, minHeight))
+    }
+
+    val size = WidgetSizeResolver.resolve(width, height)
+    val square = size == WidgetSize.SMALL && width >= 110 && height >= 110
+    val spacious = size == WidgetSize.LARGE && height >= 156
+    val secondLine = spacious && height >= 190
+    val coverDp = when {
+        square -> minOf(width - 38, height - 52).coerceIn(56, 102)
+        spacious -> 60
+        size == WidgetSize.LARGE -> 64
+        size == WidgetSize.MEDIUM && height >= 54 -> 48
+        else -> WidgetLayoutSpec.capabilitiesFor(size).coverDp
     }
 }
 

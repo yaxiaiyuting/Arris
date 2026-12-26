@@ -5,52 +5,28 @@
  * 本文件属于本 Fork（Arris，https://github.com/yaxiaiyuting/Arris）的修改部分，
  * Copyright (c) 2026 yaxiaiyuting，以 GPLv3 许可分发；本 Fork 整体以 GPLv3 分发。
  *
- * v3.3.0 · 桌面播放卡片（App Widget）：**把快照画成 RemoteViews**。
- *
- * ## RemoteViews 的硬边界（踩之前先看这里）
- *
- * 桌面卡片不是 Compose：它在**宿主进程**（launcher / 桌面）里被 inflate 与 apply，
- * 用的还是宿主自己的主题。因此能用的只有 `@RemoteView` 白名单里的那几个类
- * （`FrameLayout` / `LinearLayout` / `RelativeLayout` / `GridLayout` + `TextView` /
- * `ImageView` / `ImageButton` / `Button` / `ProgressBar` / `Chronometer` / `ViewFlipper` /
- * `ListView` 等），**没有 Compose、没有自定义 View**。
- *
- * 由此直接推出一条需求侧的结论：**波形在桌面卡片上做不出来**。
- *   · 波形（`ui/player/waveform/`）是 `Canvas` + `drawPath` 逐帧绘制的，
- *     RemoteViews 没有任何「自绘」通道；
- *   · 唯一的替代是「把波形光栅化成一张位图塞进 ImageView」，那是**静态截图**：
- *     每秒推一张位图 = 每秒一次 ~150KB 的跨进程拷贝 + 桌面进程一次解码，
- *     代价与收益完全不成比例（而且暂停时它就冻住了）。
- * 所以本版在卡片上**不做波形**：主色条 + 真进度条 + 直角排版，已经足够「像 Arris」。
- * 这一条是设计决定，不是遗漏。
+ * Render inside the launcher with standard RemoteViews controls.
  */
-
 package com.takahashirinta.ncrust.ui.widget
 
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.os.SystemClock
+import android.graphics.Typeface
+import android.os.Build
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.style.ForegroundColorSpan
+import android.util.TypedValue.COMPLEX_UNIT_DIP
 import android.view.View
 import android.widget.RemoteViews
 import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.R
-import com.takahashirinta.ncrust.player.PlaybackService
 import com.takahashirinta.ncrust.ui.i18n.WidgetStrings
+import kotlin.math.roundToInt
 
-/**
- * 桌面卡片上的三个动作 + 整卡点击的 `PendingIntent`。
- *
- * 三键**逐字复用** `PlaybackService.buildPI` 的做法：`PendingIntent.getService`
- * 指向 `PlaybackService` 自己、`putExtra("action", …)`，由 `onStartCommand` 的
- * `when` 分支消费（`"previous"` / `"pause"` / `"resume"` / `"next"`）。
- * request code 同样取 `action.hashCode()` —— 与通知栏那三个是**同一个** PendingIntent，
- * 不额外增加系统里的 PendingIntent 数量。
- *
- * `FLAG_IMMUTABLE` 必须保留：API 31+ 起可变性是强制的，漏了会在创建时抛
- * `IllegalArgumentException`（targetSdk 36 下必崩）。
- */
+/** Reuse the same explicit, immutable broadcast controls as the playback notification. */
 internal object WidgetIntents {
 
     /** 整卡点击：request code 与通知栏那条刻意区分开（Intent 形状不同，避免互相覆盖）。 */
@@ -85,139 +61,219 @@ internal object WidgetIntents {
 }
 
 internal object WidgetRenderer {
-
-    /** 空态时主色条用的中性灰：此时没有封面，任何主色都是编的。 */
-    private const val EMPTY_ACCENT = 0x33FFFFFF
-
-    fun layoutResFor(size: WidgetSize): Int = when (size) {
-        WidgetSize.SMALL -> R.layout.widget_player_small
-        WidgetSize.MEDIUM -> R.layout.widget_player_medium
-        WidgetSize.LARGE -> R.layout.widget_player_large
+    fun layoutResFor(frame: WidgetFrame): Int = when {
+        frame.square -> R.layout.widget_player_square
+        frame.size == WidgetSize.SMALL -> R.layout.widget_player_small
+        frame.size == WidgetSize.MEDIUM -> R.layout.widget_player_medium
+        frame.spacious -> R.layout.widget_player_spacious
+        else -> R.layout.widget_player_large
     }
 
-    /**
-     * 构建一份 RemoteViews。
-     *
-     * ★ 只对**当前档位布局里真的存在**的 id 发 action（判据来自
-     * [WidgetLayoutSpec.capabilitiesFor]）：对不存在的 id 发 action 会在宿主进程里抛
-     * `ActionException`，应用侧一声不响，用户看到的是白卡片。
-     *
-     * @param artworkToShip 这一次要随之发送的封面位图；null = 沿用宿主手上那张
-     *   （见 [WidgetArtworkPolicy.shouldShip]），或本来就没有封面。
-     */
     fun build(
         context: Context,
-        size: WidgetSize,
+        frame: WidgetFrame,
         snapshot: WidgetSnapshot,
         strings: WidgetStrings,
-        artworkToShip: Bitmap?,
     ): RemoteViews {
-        if (!snapshot.hasContent) return buildEmpty(context, strings)
-
-        val caps = WidgetLayoutSpec.capabilitiesFor(size)
-        val rv = RemoteViews(context.packageName, layoutResFor(size))
-
-        // ① 主色：整张卡片上唯一能做「像 Arris」的手段（Kanesumi 直角 + 主色块）。
-        rv.setInt(R.id.widget_accent, "setBackgroundColor", snapshot.accent)
-        rv.setInt(R.id.widget_cover_box, "setBackgroundColor", snapshot.accent)
-        rv.setInt(R.id.widget_play, "setBackgroundColor", snapshot.accent)
-
-        // ② 文案。缺什么补什么 —— 卡片上不能出现空行（见 WidgetTextFormat）。
-        rv.setTextViewText(
-            R.id.widget_title,
-            WidgetTextFormat.titleOrFallback(snapshot.title, strings.widgetUnknownTitle),
-        )
-        if (caps.showArtist) {
-            rv.setTextViewText(
-                R.id.widget_artist,
-                WidgetTextFormat.artistOrFallback(snapshot.artist, strings.widgetUnknownArtist),
-            )
+        val empty = !snapshot.hasContent
+        val layout = if (empty) R.layout.widget_player_empty else layoutResFor(frame)
+        val rv = RemoteViews(context.packageName, layout)
+        val large = !empty && frame.size == WidgetSize.LARGE
+        val caps = WidgetLayoutSpec.capabilitiesFor(frame.size)
+        val metrics = context.resources.displayMetrics
+        val scale = textScale(context, frame)
+        val thin = frame.height < 54 || frame.width < 144
+        val inset = when {
+            large && frame.spacious -> 16
+            large -> if (frame.width < 296) 10 else 14
+            thin -> 5
+            else -> 10
         }
-
-        // ③ 整卡点击 → 打开应用。
+        val vertical = when {
+            !empty && frame.square -> ((frame.height - 90) / 5).coerceIn(5, 9)
+            !large -> 0
+            frame.spacious -> ((frame.height - if (frame.secondLine) 171 else 141) / 2).coerceIn(6, 20)
+            else -> ((frame.height - 107) / 3).coerceIn(3, 12)
+        }
+        fun dp(value: Int) = (value * metrics.density).roundToInt()
+        rv.setViewPadding(R.id.widget_content, dp(inset), dp(vertical),
+            dp((inset - 3).coerceAtLeast(2)), dp(vertical))
+        rv.setInt(R.id.widget_accent, "setColorFilter", snapshot.accent)
         rv.setOnClickPendingIntent(R.id.widget_root, WidgetIntents.openApp(context))
         rv.setContentDescription(R.id.widget_root, strings.widgetOpenApp)
 
-        // 缓冲时保留暂停按钮，下面的计时器仍随实际播放启停。
-        val showPause = snapshot.showPause
-        rv.setImageViewResource(
-            R.id.widget_play,
-            if (showPause) R.drawable.widget_ic_pause else R.drawable.widget_ic_play,
-        )
-        rv.setContentDescription(
-            R.id.widget_play,
-            if (showPause) strings.widgetPause else strings.widgetPlay,
-        )
-        rv.setOnClickPendingIntent(
-            R.id.widget_play,
-            WidgetIntents.service(context, if (showPause) "pause" else "resume"),
-        )
+        if (Build.VERSION.SDK_INT >= 31) {
+            fun resize(id: Int, width: Int, height: Int = width) {
+                rv.setViewLayoutWidth(id, width.toFloat(), COMPLEX_UNIT_DIP)
+                rv.setViewLayoutHeight(id, height.toFloat(), COMPLEX_UNIT_DIP)
+            }
+            if (empty || (!large && !frame.square)) {
+                val cover = if (thin) 32 else (frame.height - 16).coerceIn(36, if (empty) 64 else 48)
+                resize(R.id.widget_cover, cover)
+            } else {
+                val cover = when {
+                    frame.square -> minOf(frame.width - 38, frame.height - 2 * vertical - 44).coerceIn(46, 102)
+                    frame.spacious -> 60
+                    else -> (frame.height - 2 * vertical - 44).coerceIn(48, 64)
+                }
+                resize(R.id.widget_cover_box, cover + 12, cover)
+            }
+            // A launcher can reapply the same layout after a resize. Explicitly undo
+            // the larger tap targets when the strip shrinks to one narrow row.
+            if (!empty && (frame.spacious || frame.size == WidgetSize.MEDIUM)) {
+                val roomy = frame.width >= 300 && frame.height >= 54
+                resize(R.id.widget_play, if (roomy) 44 else if (large) 40 else 36)
+                val side = if (roomy) 46 else 40
+                val height = if (roomy || large) 48 else 40
+                resize(R.id.widget_prev, side, height)
+                resize(R.id.widget_next, side, height)
+            }
+        }
+        if (empty) {
+            rv.setTextViewText(R.id.widget_empty_text, strings.widgetEmpty)
+            rv.setTextViewText(R.id.widget_empty_hint, strings.widgetOpenApp)
+            rv.setTextViewTextSize(R.id.widget_empty_hint, COMPLEX_UNIT_DIP, 11 * scale)
+            rv.visible(R.id.widget_empty_hint, frame.width >= 170 && frame.height >= 52)
+            rv.visible(R.id.widget_empty_wave, frame.width >= 290)
+            rv.setTextViewTextSize(R.id.widget_empty_text, COMPLEX_UNIT_DIP, (if (thin) 12 else 15) * scale)
+            return rv
+        }
 
-        // ⑤ 上一首 / 下一首：只有中/大档有。
+        val title = WidgetTextFormat.titleOrFallback(snapshot.title, strings.widgetUnknownTitle)
+        rv.setTextViewText(R.id.widget_title, title)
+        val titleSize = when {
+            frame.spacious -> 18
+            large && frame.height < 118 -> 14
+            large -> 15
+            frame.size == WidgetSize.MEDIUM -> 14
+            else -> 13
+        }
+        rv.setTextViewTextSize(R.id.widget_title, COMPLEX_UNIT_DIP, titleSize * scale)
+        if (caps.showArtist) {
+            rv.setTextViewText(R.id.widget_artist, WidgetTextFormat.artistOrFallback(snapshot.artist, strings.widgetUnknownArtist))
+            val artistSize = if (large && frame.height >= 118) 12 else 11
+            rv.setTextViewTextSize(R.id.widget_artist, COMPLEX_UNIT_DIP, artistSize * scale)
+        }
+        if (snapshot.artwork == null) rv.setImageViewResource(R.id.widget_cover, R.drawable.widget_sleeve)
+        else rv.setImageViewBitmap(R.id.widget_cover, snapshot.artwork)
+
+        val pause = snapshot.showPause
+        rv.setImageViewResource(R.id.widget_play, if (pause) R.drawable.widget_ic_pause else R.drawable.widget_ic_play)
+        rv.setContentDescription(R.id.widget_play, if (pause) strings.widgetPause else strings.widgetPlay)
+        rv.setOnClickPendingIntent(R.id.widget_play, WidgetIntents.service(context, if (pause) "pause" else "resume"))
         if (caps.showTransport) {
-            rv.setImageViewResource(R.id.widget_prev, R.drawable.widget_ic_prev)
             rv.setContentDescription(R.id.widget_prev, strings.widgetPrevious)
             rv.setOnClickPendingIntent(R.id.widget_prev, WidgetIntents.service(context, "previous"))
-
-            rv.setImageViewResource(R.id.widget_next, R.drawable.widget_ic_next)
             rv.setContentDescription(R.id.widget_next, strings.widgetNext)
             rv.setOnClickPendingIntent(R.id.widget_next, WidgetIntents.service(context, "next"))
         }
-
-        // ⑥ 封面。没有封面时显的是主色占位块 + 音符（封面框的底色就是主色）。
-        if (snapshot.artwork != null) {
-            rv.setViewVisibility(R.id.widget_cover_icon, View.GONE)
-            rv.setViewVisibility(R.id.widget_cover, View.VISIBLE)
-            if (artworkToShip != null) {
-                rv.setImageViewBitmap(R.id.widget_cover, artworkToShip)
+        if (large) {
+            val known = snapshot.durationMs > 0L
+            rv.visible(R.id.widget_progress_row, known)
+            rv.visible(R.id.widget_wave, !known)
+            if (known) {
+                rv.setTextViewText(R.id.widget_duration, WidgetTextFormat.formatTime(snapshot.durationMs))
+                val timerSize = 11 * scale.coerceAtMost(if (frame.width < 300) 1.05f else 1.25f)
+                rv.setTextViewTextSize(R.id.widget_elapsed, COMPLEX_UNIT_DIP, timerSize)
+                rv.setTextViewTextSize(R.id.widget_duration, COMPLEX_UNIT_DIP, timerSize)
             }
-        } else {
-            rv.setViewVisibility(R.id.widget_cover, View.GONE)
-            rv.setViewVisibility(R.id.widget_cover_icon, View.VISIBLE)
+            if (frame.secondLine) rv.setTextViewTextSize(R.id.widget_next_line, COMPLEX_UNIT_DIP, 13 * scale)
+            rv.setTextViewTextSize(R.id.widget_lyric, COMPLEX_UNIT_DIP, lyricSize(frame) * scale)
         }
-
-        // ⑦ 进度 + 计时：只有大档有。
-        if (caps.showProgress) {
-            val bar = WidgetProgressSpec.values(snapshot.positionMs, snapshot.durationMs)
-            if (bar == null) {
-                // 时长未知（直播流 / metadata 还没到）：整行不画。
-                // 一条永远停在 0% 的进度条比没有进度条更像坏了。
-                rv.setViewVisibility(R.id.widget_progress_row, View.GONE)
-            } else {
-                rv.setViewVisibility(R.id.widget_progress_row, View.VISIBLE)
-                rv.setProgressBar(R.id.widget_progress, bar.max, bar.progress, false)
-                // Chronometer 自己走秒：宿主每秒自己 updateText，**不需要我们推**。
-                // base = 开机以来的毫秒 - 已播毫秒 ⇒ 它显示的正好是当前播放位置；
-                // started = isPlaying ⇒ 暂停时它停在原位（而不是继续涨）。
-                rv.setChronometer(
-                    R.id.widget_elapsed,
-                    SystemClock.elapsedRealtime() - snapshot.positionMs.coerceAtLeast(0L),
-                    null,
-                    snapshot.isPlaying,
-                )
-                rv.setTextViewText(
-                    R.id.widget_duration,
-                    WidgetTextFormat.formatTime(snapshot.durationMs),
-                )
-            }
-        }
-
+        rv.bindChanges(context, frame, snapshot, strings, lyrics = true, progress = true)
         return rv
     }
 
-    /**
-     * 空态：占位图标 + 一行文案 + 整卡点击。
-     *
-     * 需求第 7 条「不能崩、不能空白」。这一档**刻意**用独立布局：
-     * 在内容布局上把每个控件逐个设成空串/隐藏也能达到效果，但那样每加一个控件就要
-     * 记得在新分支里补一次隐藏 —— 独立布局是「新增控件不可能忘记处理空态」的物理保证。
-     */
-    private fun buildEmpty(context: Context, strings: WidgetStrings): RemoteViews {
-        val rv = RemoteViews(context.packageName, R.layout.widget_player_empty)
-        rv.setInt(R.id.widget_accent, "setBackgroundColor", EMPTY_ACCENT)
-        rv.setTextViewText(R.id.widget_empty_text, strings.widgetEmpty)
-        rv.setOnClickPendingIntent(R.id.widget_root, WidgetIntents.openApp(context))
-        rv.setContentDescription(R.id.widget_root, strings.widgetOpenApp)
-        return rv
+    /** Launcher merges this into its last full view. Never include an image or a pending intent here. */
+    fun changes(
+        context: Context, frame: WidgetFrame, snapshot: WidgetSnapshot, strings: WidgetStrings,
+        lyrics: Boolean, progress: Boolean,
+    ): RemoteViews = RemoteViews(context.packageName, layoutResFor(frame)).apply {
+        bindChanges(context, frame, snapshot, strings, lyrics, progress)
+    }
+
+    private fun RemoteViews.bindChanges(
+        context: Context, frame: WidgetFrame, snapshot: WidgetSnapshot, strings: WidgetStrings,
+        lyrics: Boolean, progress: Boolean,
+    ) {
+        if (progress && frame.size == WidgetSize.LARGE) {
+            WidgetProgressSpec.values(snapshot.positionMs, snapshot.durationMs)?.let {
+                setProgressBar(R.id.widget_progress, it.max, it.progress, false)
+                setTextViewText(R.id.widget_elapsed, WidgetTextFormat.formatTime(snapshot.positionMs))
+            }
+        }
+        if (!lyrics || frame.size == WidgetSize.SMALL) return
+        val cue = snapshot.cue
+        val styled = cue?.let { WidgetLyricText.style(context, it, frame, lyricSize(frame) * textScale(context, frame)) }
+        if (frame.size == WidgetSize.MEDIUM) {
+            setTextViewText(R.id.widget_artist, styled ?: WidgetTextFormat.artistOrFallback(snapshot.artist, strings.widgetUnknownArtist))
+        } else {
+            setTextViewText(R.id.widget_lyric, styled ?: "")
+            visible(R.id.widget_lyric, cue != null)
+            if (frame.spacious) {
+                visible(R.id.widget_interlude, cue == null && snapshot.durationMs > 0L)
+                val next = cue?.next?.takeIf { frame.secondLine }
+                setTextViewText(R.id.widget_next_line, next?.take(180).orEmpty())
+                visible(R.id.widget_next_line, next != null)
+            }
+        }
+    }
+
+    private fun RemoteViews.visible(id: Int, show: Boolean) =
+        setViewVisibility(id, if (show) View.VISIBLE else View.GONE)
+
+    private fun lyricSize(frame: WidgetFrame): Int = when {
+        frame.spacious -> 18
+        frame.size == WidgetSize.MEDIUM -> 11
+        frame.height < 118 -> 14
+        else -> 15
+    }
+
+    // Fixed-height rows must still fit on a one-cell host with large accessibility fonts.
+    private fun textScale(context: Context, frame: WidgetFrame): Float {
+        val limit = when {
+            frame.spacious && frame.height >= 224 -> 1.4f
+            frame.spacious -> 1.2f
+            frame.size == WidgetSize.LARGE -> ((frame.height - 2) / 114f).coerceIn(1f, 1.25f)
+            frame.height >= 54 -> 1.25f
+            else -> 1.08f
+        }
+        return context.resources.configuration.fontScale.coerceIn(.85f, limit)
+    }
+}
+
+/** Supported framework spans survive the RemoteViews parcel, unlike a custom text renderer. */
+internal object WidgetLyricText {
+    fun style(context: Context, cue: WidgetCue, frame: WidgetFrame, textDp: Float): CharSequence {
+        if (!cue.timed) return cue.text.take(180)
+        val large = frame.size == WidgetSize.LARGE
+        val available = when {
+            frame.spacious -> frame.width - 36
+            large -> frame.width - 114
+            else -> frame.width - if (frame.width >= 300 && frame.height >= 54) 213 else 194
+        }
+        // Use dp in both the paint and the width. Keep the highlighted word in view on long lines.
+        val paint = TextPaint().apply {
+            textSize = textDp
+            typeface = if (large) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        val width = available.coerceAtLeast(32).toFloat()
+        val end = cue.activeEnd.coerceIn(0, cue.text.length)
+        var start = 0
+        if (end > 0 && paint.measureText(cue.text, 0, end) > width - textDp) {
+            val count = paint.breakText(cue.text, 0, end, false, (width * .62f).coerceAtLeast(textDp), null)
+            start = minOf(end - count, cue.sungEnd).coerceIn(0, end)
+            if (start in 1 until cue.text.length && cue.text[start].isLowSurrogate()) start--
+        }
+        val label = SpannableString(cue.text.substring(start, minOf(cue.text.length, start + 180)))
+        fun span(from: Int, to: Int, color: Int) {
+            val left = (from - start).coerceIn(0, label.length)
+            val right = (to - start).coerceIn(0, label.length)
+            if (right > left) label.setSpan(ForegroundColorSpan(context.getColor(color)), left, right, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        span(start, cue.sungEnd, if (large) R.color.widget_mint else R.color.widget_ink)
+        span(cue.sungEnd, end, if (large) R.color.widget_sun else R.color.widget_word)
+        span(end, cue.text.length, if (large) R.color.widget_mist else R.color.widget_muted)
+        return label
     }
 }

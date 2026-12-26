@@ -801,6 +801,15 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
         // v2.0.0 · T4：动态字号（实验性，默认关）。
         showDynamicLyricFont.value = LyricsDisplayPrefs.readDynamicFont(lyricPrefs)
 
+        // A paused player has no position ticker. Deliver late lyrics and mode changes
+        // without enabling lock-screen lyrics or posting a media notification.
+        viewModelScope.launch {
+            combine(lyrics, lyricsSongId, lyricsWordAnimation) { _, _, _ -> Unit }.collect {
+                if (com.takahashirinta.ncrust.ui.widget.WidgetPresence.cached().isNotEmpty()) {
+                    PlaybackService.instance?.refreshPlaybackWidget()
+                }
+            }
+        }
         mediaLyricOptions.value = MediaLyricOptions.read(lyricPrefs)
         viewModelScope.launch {
             lyricsInMediaSession.collectLatest { enabled ->

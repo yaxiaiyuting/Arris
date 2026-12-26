@@ -138,9 +138,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.updateAndGet
 import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
 import com.takahashirinta.ncrust.ui.theme.CoverThemeExtractor
-// v3.3.0 · 桌面播放卡片：只用到它的两个推送入口（push / pushFromPersistedState），
-// 卡片侧不反向依赖本服务的任何字段（见 NcrustWidgetProvider 的 KDoc）。
 import com.takahashirinta.ncrust.ui.widget.NcrustWidgetProvider
+import com.takahashirinta.ncrust.ui.widget.WidgetLyrics
+import com.takahashirinta.ncrust.ui.widget.WidgetPresence
+import com.takahashirinta.ncrust.ui.widget.WidgetSnapshot
 
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
@@ -248,6 +249,7 @@ class PlaybackService : MediaLibraryService() {
      * ExoPlayer 持续持锁，代价只是熄屏时几个百分点的 CPU。
      */
     private val screenInteractive = mutableStateOf(true)
+    private val screenPower by lazy(LazyThreadSafetyMode.NONE) { getSystemService(PowerManager::class.java) }
     private var screenStateReceiver: BroadcastReceiver? = null
     private val loadRetry = PlaybackLoadRetry()
     // The load policy runs on ExoPlayer's playback thread. Never query the player from it.
@@ -603,18 +605,18 @@ class PlaybackService : MediaLibraryService() {
      * （此时收不到 SCREEN_OFF）。
      */
     private fun observeScreenState() {
-        val power = getSystemService(POWER_SERVICE) as? PowerManager
-        screenInteractive.value = power?.isInteractive ?: true
+        screenInteractive.value = screenPower?.isInteractive ?: true
         screenStateReceiver?.let { runCatching { unregisterReceiver(it) } }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 val interactive = when (intent?.action) {
                     Intent.ACTION_SCREEN_ON -> true
                     Intent.ACTION_SCREEN_OFF -> false
-                    else -> (getSystemService(POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
+                    else -> screenPower?.isInteractive ?: true
                 }
                 if (screenInteractive.value == interactive) return
                 screenInteractive.value = interactive
+                if (interactive) refreshPlaybackWidget() else cancelWidgetWake()
                 Log.i(
                     "PlaybackService",
                     "screen interactive=$interactive -> audio offload " +
@@ -1018,9 +1020,14 @@ class PlaybackService : MediaLibraryService() {
                 if (!player.isPlaying) {
                     publishProgressNow()
                     updatePlaybackState()
-                    pushWidgetUpdate()
                 }
+                pushWidgetUpdate()
             }
+
+            override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
+                refreshPlaybackWidget()
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 // 之前完全没有错误处理:解码/取流失败后播放器静默停在 IDLE,
                 // UI 还显示"在播",实际既没声音也不跳歌。现在上报给 ViewModel
@@ -4336,9 +4343,7 @@ class PlaybackService : MediaLibraryService() {
                 ) {
                     updateLivePlayback(positionMs, durationMs)
                 }
-                // v3.3.0 · 桌面播放卡片：这里是「整数秒变化」那一档的唯一来源。
-                // 注意它跑在 **2Hz** 的 tick 里，而闸门只放行整数秒 ⇒ 桌面每秒最多被更新一次。
-                // 后台预载的 60s 窗口与上报的 80% 阈值都依赖这条进度回调继续跑。
+                // 桌面计时只更新变化的整数秒。行、字边界有单独的短期回调。
                 pushWidgetUpdate(positionMs, durationMs)
                 // 500 ms tick：歌词滚动/进度条精度感知不到差异，但把 UI 层 4Hz
                 // 广播降到 2Hz，PlayerViewModel 的三个 StateFlow / SlimProgressBar
@@ -4559,48 +4564,80 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
-    /**
-     * v3.3.0 · 桌面播放卡片（App Widget）：把当前播放状态推给桌面。
-     *
-     * ## 为什么调用点这么少
-     *
-     * 本方法被 `updateNotify()`（播放/暂停切换、切歌、跨歌词行）、`startProgressUpdates()`
-     * 的 2Hz tick 调用，另有两条 seek 路径（`onPositionDiscontinuity` 的暂停态分支、
-     * `"seek"` action）—— 也就是**调用频率远高于推送频率**。
-     * 「该不该真的推」全部收敛在 `WidgetPushGate`（纯逻辑 + JVM 单测）里：
-     * 只有播放/暂停切换、切歌、位置（整数秒）变化、尺寸变化、封面有无变化五种情况会漏到桌面上。
-     * 位置判据对暂停态同样生效（v3.7.9 · R4）：暂停时位置自己不会走，所以「空闲零推送」
-     * 依旧成立，而用户拖动进度条这种显式 seek 会推一次。调用方不需要自己算时机，也不必怕多调。
-     *
-     * 另一条硬约束：桌面上没有卡片时 `NcrustWidgetProvider.push` 会立刻返回，
-     * 连一次 Binder 都不发（见 WidgetPresencePolicy）。
-     *
-     * ## 为什么在这里读字段（而不是让 widget 去服务上拿）
-     *
-     * `currentArtworkBitmap` / `currentDominantColor` 是**本类的私有状态**，而且封面位图
-     * 会在暂停 N 秒后被 `scheduleArtworkIdleRelease` 主动释放 —— 那份生命周期只有本类知道。
-     * 卡片侧只接收一份快照，不持有任何对本服务的引用。
-     */
+    // Only bridge real lyric boundaries between existing 500 ms samples. Never wake the
+    // service, drive its notification, or extrapolate through a stall for a home-screen widget.
+    private var widgetLyrics: WidgetLyrics? = null
+    private var widgetWakePending = false
+    private var lastWidgetWakeMs = 0L
+    private val widgetWake = Runnable {
+        widgetWakePending = false
+        lastWidgetWakeMs = SystemClock.uptimeMillis()
+        if (screenInteractive.value) refreshPlaybackWidget()
+    }
+
+    private fun cancelWidgetWake() {
+        if (widgetWakePending) lyricNotifyHandler.removeCallbacks(widgetWake)
+        widgetWakePending = false
+    }
+
+    internal fun refreshPlaybackWidget() {
+        if (instance !== this || !::player.isInitialized || mediaSongId == null) return
+        pushWidgetUpdate()
+    }
+
     private fun pushWidgetUpdate(positionMs: Long = player.currentPosition, durationMs: Long = player.duration) {
         // 包一层 runCatching：桌面卡片是**次要消费者**，它出任何问题都不许影响播放。
         // 这不是洁癖 —— 本方法跑在 2Hz 的 tick 上，读的是 `player`（lateinit）与封面位图
         // 两条可能出状况的路径；通知那条通路本来就有同样的保护（updateNotify 里的
         // try/catch），卡片这条不该比它脆。
         runCatching {
-            NcrustWidgetProvider.push(
+            cancelWidgetWake()
+            if (WidgetPresence.cached().isEmpty() && !WidgetPresence.shouldRefresh(SystemClock.elapsedRealtime() / 1000L)) {
+                widgetLyrics = null
+                return
+            }
+            val sampledAt = SystemClock.uptimeMillis()
+            // SCREEN_OFF can trail the power transition by seconds. Suppress the
+            // intervening word callbacks too, without changing audio offload policy.
+            val widgetInteractive = screenInteractive.value && screenPower?.isInteractive != false
+            val track = mediaSongId?.let { TrackKey.of(mediaSourceKey, it) }
+            val playing = player.isPlaying
+            val current = currentArtwork?.takeIf { it.url == currentArtworkUrl }
+            var readLyrics = false
+            val nextAt = NcrustWidgetProvider.push(
                 context = this,
                 songId = mediaSongId ?: -1L,
                 title = mediaTitle,
                 artist = mediaArtist,
-                isPlaying = player.isPlaying,
+                isPlaying = playing,
                 showPause = offersPause(),
                 positionMs = positionMs.coerceAtLeast(0L),
-                // player.duration 在时长未知时是 C.TIME_UNSET（Long.MIN_VALUE）⇒ 一律夹到 0，
-                // 由 WidgetProgressSpec 判成「这一档不画进度条」。
                 durationMs = durationMs.coerceAtLeast(0L),
-                artwork = currentArtworkBitmap,
-                accent = currentDominantColor,
-            )
+                artwork = current?.bitmap,
+                accent = if (current != null && paletteUrl == current.url) currentDominantColor
+                    else WidgetSnapshot.DEFAULT_ACCENT,
+                trackTag = track?.tag,
+                artworkTag = currentArtworkUrl,
+                interactive = widgetInteractive,
+            ) {
+                val model = callbackOwner as? com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
+                if (track == null || model == null || track != model.currentTrackKey ||
+                    track != playingTrackKey() || model.lyricsSongId.value != track.id
+                ) return@push null
+                val lines = model.lyrics.value
+                if (lines.isEmpty()) return@push null
+                val words = model.lyricsWordAnimation.value != com.takahashirinta.ncrust.lyric.LyricsWordAnimationMode.OFF
+                val timeline = widgetLyrics?.takeIf { it.lines === lines && it.wordsEnabled == words }
+                    ?: WidgetLyrics(lines, words).also { widgetLyrics = it }
+                readLyrics = true
+                timeline.at(positionMs)
+            }
+            if (!readLyrics) widgetLyrics = null
+            if (playing && widgetInteractive && nextAt != null) {
+                WidgetLyrics.wakeDelay(nextAt, positionMs, player.playbackParameters.speed, sampledAt - lastWidgetWakeMs)?.let { delay ->
+                    widgetWakePending = lyricNotifyHandler.postAtTime(widgetWake, sampledAt + delay)
+                }
+            }
         }.onFailure { Log.w("PlaybackService", "widget push failed", it) }
     }
 
@@ -4748,6 +4785,8 @@ class PlaybackService : MediaLibraryService() {
         stallJob?.cancel()
         // v2.0.2：丢掉挂着的歌词重试，别让一个已销毁的服务再收到回调
         lyricNotifyHandler.removeCallbacks(lyricNotifyRetry)
+        cancelWidgetWake()
+        widgetLyrics = null
         cancelArtworkIdleRelease()
         // Do NOT null the companion callbacks here — the ViewModel registers them once and
         // they must survive a service stop/restart cycle (e.g. stopSelf then play again).
