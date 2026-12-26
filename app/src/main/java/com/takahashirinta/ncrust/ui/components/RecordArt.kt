@@ -104,34 +104,3 @@ internal fun DrawScope.drawVinyl(center: Offset, radius: Float, label: Color) {
     drawCircle(ink.copy(.4f), .28f * radius, center, style = Stroke(radius * .012f))
     drawCircle(ink, .048f * radius, center)
 }
-
-/** The two entry points use a sound wave and a pair of overlapping records. */
-internal fun Modifier.shortcutPrint(together: Boolean, accent: Color): Modifier = drawWithCache {
-    val w = size.width
-    val h = minOf(size.height, w * .8f)
-    val waves = if (together) emptyList() else List(15) { i ->
-        val t = i / 14f
-        Path().apply {
-            moveTo(w * .18f, h * (.26f + .07f * t))
-            cubicTo(w * .52f, h * (.38f - t * .35f), w * .47f, h * (.54f + t * .17f), w * .69f, h * (.25f + t * .11f))
-            cubicTo(w * .84f, h * (-.05f + t * .24f), w * .91f, h * (.03f + t * .5f), w * 1.10f, h * (.25f + t * .12f))
-        }
-    }
-    val waveInk = Brush.horizontalGradient(
-        listOf(Color.Transparent, Color(0xffb7e6b9), Color(0xffedda91)), w * .18f, w,
-    )
-    val stroke = Stroke(width = .86f * density, cap = StrokeCap.Round)
-    onDrawBehind {
-        if (together) {
-            val r = h * .245f
-            drawVinyl(Offset(w - r * 1.66f, r * .55f), r, Color(0xffebaf73))
-            val center = Offset(w - r * .49f, r * 1.16f)
-            drawCircle(accent, r, center)
-            drawArrisGrooves(center, r, Color.White)
-            drawCircle(Color(0xfff6e6b4), r * .36f, center)
-            drawCircle(accent, r * .055f, center)
-        } else {
-            waves.forEach { drawPath(it, waveInk, alpha = .73f, style = stroke) }
-        }
-    }
-}

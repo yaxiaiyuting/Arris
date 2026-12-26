@@ -85,7 +85,7 @@ import com.takahashirinta.ncrust.ui.components.DetailScaffold
 import com.takahashirinta.ncrust.ui.components.MetroIconButtonSurface
 import com.takahashirinta.ncrust.ui.components.arrisAccentInk
 import com.takahashirinta.ncrust.ui.components.arrisSurface
-import com.takahashirinta.ncrust.ui.components.drawArrisGrooves
+import com.takahashirinta.ncrust.ui.components.coverLight
 import com.takahashirinta.ncrust.ui.theme.AppMotion
 import com.takahashirinta.ncrust.ui.theme.AppShapes
 import kotlinx.coroutines.CancellationException
@@ -499,18 +499,8 @@ private fun DailyMixFeature(
     Row(
         modifier = modifier
             .clip(AppShapes.extraLarge)
-            .background(pine)
+            .coverLight()
             .then(if (onOpen == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen))
-            .drawWithCache {
-                val inset = coverSize.toPx() * .42f
-                val center = Offset(if (rtl) inset else size.width - inset, size.height / 2f)
-                val radius = coverSize.toPx() * 1.55f
-                val wash = Brush.radialGradient(listOf(Color(0xff90bb8c).copy(.64f), Color.Transparent), center, radius)
-                onDrawBehind {
-                    drawRect(wash)
-                    drawArrisGrooves(center, radius, Color.White)
-                }
-            }
             .padding(start = 20.dp, end = 12.dp, top = 22.dp, bottom = 22.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,

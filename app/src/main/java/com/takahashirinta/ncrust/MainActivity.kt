@@ -25,6 +25,7 @@ import com.takahashirinta.ncrust.ui.theme.LocalNcrustColors
 
 import android.Manifest
 import android.widget.Toast
+import com.takahashirinta.ncrust.ui.components.windowLight
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -2852,6 +2853,7 @@ private fun MainScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .windowLight()
                 .padding(WindowInsets.systemBars.asPaddingValues())
         ) {
             Box(

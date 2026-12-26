@@ -28,8 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import com.takahashirinta.ncrust.ui.components.ArrisMasthead
-import com.takahashirinta.ncrust.ui.components.arrisPine
-import com.takahashirinta.ncrust.ui.components.shortcutPrint
+import com.takahashirinta.ncrust.ui.components.coverLight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -231,8 +230,7 @@ internal fun StatsContent(snapshot: StatsSnapshot, loaded: Boolean, onRequestCle
             } else if (snapshot.isEmpty) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                        .clip(AppShapes.large).background(arrisPine())
-                        .shortcutPrint(together = false, accent = metro.primary)
+                        .clip(AppShapes.extraLarge).coverLight()
                         .padding(20.dp)) {
                         Spacer(Modifier.height(70.dp))
                         MetroText(s.empty, color = Color.White, style = typo.title.copy(fontWeight = FontWeight.Bold))
@@ -244,7 +242,7 @@ internal fun StatsContent(snapshot: StatsSnapshot, loaded: Boolean, onRequestCle
                 // ---- 总览 ----
                 item {
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        Column(Modifier.fillMaxWidth().clip(AppShapes.large).background(arrisPine())
+                        Column(Modifier.fillMaxWidth().clip(AppShapes.extraLarge).coverLight()
                             .padding(horizontal = 20.dp, vertical = 18.dp)) {
                             MetroText(s.totalLabel, color = Color.White.copy(.8f), style = typo.bodySmall)
                             Spacer(Modifier.height(4.dp))

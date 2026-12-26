@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -68,9 +69,9 @@ internal fun Modifier.arrisSurface(
 ): Modifier {
     val c = LocalMetroColors.current
     val base = lerp(c.surface, c.primary, if (emphasized) .045f else .008f)
-    val edge = c.onBackground.copy(alpha = if (emphasized) .13f else .075f)
+    val edge = c.onBackground.copy(alpha = if (emphasized) .08f else .042f)
     return clip(shape)
-        .background(Brush.verticalGradient(listOf(base.copy(alpha = .96f), base.copy(alpha = .82f))))
+        .background(Brush.verticalGradient(listOf(base.copy(alpha = .78f), base.copy(alpha = .63f))))
         .border(.7.dp, Brush.verticalGradient(listOf(edge, edge.copy(alpha = .025f))), shape)
 }
 
@@ -226,7 +227,19 @@ internal fun ArrisBottomNav(
                 .padding(top = 1.dp),
             contentAlignment = Alignment.TopCenter,
         ) {
-            Box(Modifier.size(48.dp, 26.dp).background(lerp(c.surfaceVariant, c.primary, .13f), AppShapes.full))
+            val accent = arrisAccentInk()
+            Box(Modifier.fillMaxSize().drawWithCache {
+                val center = Offset(size.width / 2f, 0f)
+                val halo = Brush.radialGradient(
+                    listOf(c.primary.copy(alpha = .19f), c.primary.copy(alpha = 0f)),
+                    center, (size.width * .5f).coerceAtLeast(1f),
+                )
+                onDrawBehind {
+                    drawRect(halo)
+                    drawLine(accent, center - Offset(10.dp.toPx(), 0f), center + Offset(10.dp.toPx(), 0f),
+                        2.dp.toPx(), androidx.compose.ui.graphics.StrokeCap.Round)
+                }
+            })
         }
         Row(Modifier.fillMaxSize().selectableGroup()) {
             items.forEachIndexed { index, (icon, label) ->
@@ -242,7 +255,7 @@ internal fun ArrisBottomNav(
                     ) {
                         val ink = if (active) arrisAccentInk() else c.onSurfaceVariant
                         Box(Modifier.height(28.dp), contentAlignment = Alignment.Center) {
-                            MetroIcon(icon, null, tint = if (active) c.onBackground else ink, sizeDp = 21.dp)
+                            MetroIcon(icon, null, tint = ink, sizeDp = if (active) 23.dp else 21.dp)
                         }
                         MetroText(label, color = ink,
                             style = TextStyle(fontSize = 11.sp, lineHeight = 16.sp,
@@ -267,10 +280,11 @@ internal fun ArrisShortcut(
 ) {
     val c = LocalMetroColors.current
     val pine = arrisPine()
-    val ink = if (together) c.onBackground else Color.White
-    val base = if (together) lerp(c.surfaceVariant, c.primary, .11f) else pine
+    val dark = !together || c.background.luminance() < .32f
+    val ink = if (dark) Color.White else Color(0xff142721)
+    val base = if (dark) pine else c.surface
     val panel = modifier.appPressScale(pressedScale = AppMotion.BROWSE_PRESS_SCALE)
-        .clip(AppShapes.large).background(base).clickable(role = Role.Button, onClick = action)
+        .clip(AppShapes.large).coverLight(warm = together, dark = dark).clickable(role = Role.Button, onClick = action)
     if (compact) {
         Row(panel.heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -280,7 +294,7 @@ internal fun ArrisShortcut(
         }
         return
     }
-    Column(panel.shortcutPrint(together, lerp(pine, Color(0xff74aa78), .52f)).padding(16.dp)) {
+    Column(panel.padding(16.dp)) {
         MetroIcon(icon, null, tint = ink, sizeDp = 24.dp)
         Spacer(Modifier.height(18.dp))
         MetroText(title, color = ink, style = TextStyle(fontSize = 18.sp, lineHeight = 24.sp,
@@ -310,8 +324,8 @@ internal fun ArrisMasthead(title: String, modifier: Modifier = Modifier) {
     ) {
         MetroText(title, color = c.onBackground,
             style = LocalMetroTypography.current.pageHeading.copy(
-                fontSize = if (tiny) 24.sp else 31.sp, lineHeight = if (tiny) 31.sp else 39.sp,
-                fontWeight = FontWeight.Bold, letterSpacing = (-.8).sp,
+                fontSize = if (tiny) 24.sp else 33.sp, lineHeight = if (tiny) 31.sp else 43.sp,
+                fontWeight = FontWeight.SemiBold, letterSpacing = (-1.05).sp,
             ),
             modifier = Modifier.weight(1f).semantics { heading() },
             maxLines = 2, overflow = TextOverflow.Ellipsis)

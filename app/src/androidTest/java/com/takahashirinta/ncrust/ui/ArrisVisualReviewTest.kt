@@ -1,5 +1,6 @@
 package com.takahashirinta.ncrust.ui
 
+import com.takahashirinta.ncrust.ui.components.windowLight
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -93,7 +94,7 @@ class ArrisVisualReviewTest {
     }
     private fun showTab(dark: Boolean = false, scale: Float = 1f, content: @Composable () -> Unit) {
         show(dark, scale) {
-            Box(Modifier.fillMaxSize().systemBarsPadding()) { content() }
+            Box(Modifier.fillMaxSize().windowLight().systemBarsPadding()) { content() }
         }
     }
 
