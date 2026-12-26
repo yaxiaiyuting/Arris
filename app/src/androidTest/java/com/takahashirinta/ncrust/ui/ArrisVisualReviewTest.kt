@@ -4,14 +4,33 @@ import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.ui.graphics.graphicsLayer
+import com.takahashirinta.ncrust.ui.player.TrayLayout
+import androidx.compose.material.icons.filled.Search
+import com.takahashirinta.ncrust.ui.i18n.browse
+import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.i18n.en
+import com.takahashirinta.ncrust.stats.StatsSnapshot
+import com.takahashirinta.ncrust.stats.StatsMath
+import com.takahashirinta.ncrust.ui.screen.StatsContent
+import java.util.TimeZone
+import com.takahashirinta.ncrust.ui.i18n.zhCN
+import com.takahashirinta.ncrust.ui.screen.LibraryScreen
+import com.takahashirinta.ncrust.ui.settings.SettingsGroup
+import com.takahashirinta.ncrust.network.PlaylistApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.People
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -72,6 +91,12 @@ class ArrisVisualReviewTest {
         }
         compose.waitForIdle()
     }
+    private fun showTab(dark: Boolean = false, scale: Float = 1f, content: @Composable () -> Unit) {
+        show(dark, scale) {
+            Box(Modifier.fillMaxSize().systemBarsPadding()) { content() }
+        }
+    }
+
     private fun screenshot(name: String) {
         compose.waitForIdle()
         val target = InstrumentationRegistry.getInstrumentation().targetContext
@@ -111,9 +136,12 @@ class ArrisVisualReviewTest {
         screenshot("together-dark")
     }
     @Test fun settingsLight() {
-        show { UserScreen() }
-        compose.onNodeWithText(com.takahashirinta.ncrust.ui.i18n.zhCN.tabUser).assertIsDisplayed()
+        var opened: SettingsGroup? = null
+        showTab { UserScreen(onOpenSettingsGroup = { opened = it }) }
+        compose.onNodeWithText(zhCN.browse.profileTab).assertIsDisplayed()
         screenshot("settings-light")
+        compose.onNodeWithText(settingsGroupTitle(zhCN, SettingsGroup.ACCOUNT)).performClick()
+        compose.runOnIdle { assertTrue(opened == SettingsGroup.ACCOUNT) }
     }
     @Test fun clearingOneSearchHistorySectionKeepsTheOtherSectionVisible() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -126,7 +154,7 @@ class ArrisVisualReviewTest {
             .putString("albums", """[{"id":22,"title":"$album","timestamp":$now}]""")
             .apply()
         try {
-            show { SearchScreen(onSongClick = {}, onAlbumClick = {}, onArtistClick = {}) }
+            showTab { SearchScreen(onSongClick = {}, onAlbumClick = {}, onArtistClick = {}) }
             compose.onNodeWithText(track).assertIsDisplayed()
             compose.onNodeWithText(album).assertIsDisplayed()
             val clearLabel = com.takahashirinta.ncrust.ui.i18n.zhCN.searchHistoryClear
@@ -142,13 +170,13 @@ class ArrisVisualReviewTest {
     @Test fun libraryComponents() {
         show {
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 20.dp)) {
-                ArrisHomeIdentity(
+                ArrisMasthead(
                     title = com.takahashirinta.ncrust.ui.i18n.zhCN.tabHome,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     ArrisShortcut("听歌识曲", "留住偶然的旋律", Icons.Default.Mic, Modifier.weight(1f)) {}
-                    ArrisShortcut("一起听", "分享同一个时刻", Icons.Default.People, Modifier.weight(1f)) {}
+                    ArrisShortcut("一起听", "分享同一个时刻", Icons.Default.People, Modifier.weight(1f), together = true) {}
                 }
                 SongCard(song = song, onClick = {})
             }
@@ -163,7 +191,7 @@ class ArrisVisualReviewTest {
         val ready = MutableStateFlow(false)
         ContentCache.clearAll()
         try {
-            show { HomeScreen(onSongClick = {}, localContentReady = ready) }
+            showTab { HomeScreen(onSongClick = {}, localContentReady = ready) }
             compose.waitUntil(5_000L) {
                 compose.onAllNodesWithText(strings.networkOfflineTitle).fetchSemanticsNodes().isNotEmpty()
             }
@@ -178,6 +206,228 @@ class ArrisVisualReviewTest {
         } finally {
             ContentCache.clearAll()
         }
+    }
+
+    @Test fun libraryActionsAndTabsStayReachable() {
+        assumeFalse(NetworkAvailability.isOnline(compose.activity))
+        val copy = zhCN.browse
+        var actions = 0
+        showTab(dark = true, scale = 1.3f) {
+            LibraryScreen(
+                onSongClick = {}, onAlbumClick = {}, onPlayAlbum = {},
+                onOpenRecognize = { actions += 1 }, onOpenTogether = { actions += 10 },
+                onOpenSearch = { actions += 100 },
+            )
+        }
+        compose.onNodeWithText(copy.recognize).performClick()
+        compose.onNodeWithText(copy.together).performClick()
+        compose.onNodeWithText(zhCN.categoryTracks).assertIsSelected()
+        compose.onNodeWithText(zhCN.categoryAlbums).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(zhCN.categoryAlbums).assertIsSelected()
+        compose.onNodeWithText(copy.findMusic).performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(actions == 111) }
+        screenshot("library-albums-dark-large-font")
+    }
+
+    @Test fun recommendationSleeveSeparatesOpenAndPlay() {
+        assumeFalse(NetworkAvailability.isOnline(compose.activity))
+        val daily = listOf(song.copy(id = 771L, name = "青松与晨雾", album = null),
+            song.copy(id = 772L, name = "日落海岸"))
+        var opened: List<SongItem>? = null
+        var playing: List<SongItem>? = null
+        ContentCache.clearAll()
+        try {
+            ContentCache.homeDailySongs = daily
+            ContentCache.toplistItems = listOf(
+                PlaylistApi.PlaylistCard(91, "本周新声", "", trackCount = 18),
+                PlaylistApi.PlaylistCard(92, "独立音乐", "", trackCount = 32),
+            )
+            showTab {
+                HomeScreen(onSongClick = {}, onOpenDaily = { opened = it },
+                    onPlayDailyAll = { playing = it }, onPlayFm = {}, localContentReady = remember { MutableStateFlow(true) })
+            }
+            compose.waitUntil(5_000L) {
+                compose.onAllNodesWithText(zhCN.dailySongsTitle).fetchSemanticsNodes().isNotEmpty()
+            }
+            screenshot("home-daily")
+            compose.onNodeWithText(zhCN.playAllButton).performClick()
+            compose.runOnIdle { assertTrue(playing == daily && opened == null) }
+            compose.onNodeWithText(zhCN.dailySongsTitle).performClick()
+            compose.runOnIdle { assertTrue(opened == daily) }
+        } finally {
+            ContentCache.clearAll()
+        }
+    }
+
+    @Test fun searchFallbackAndClearAreIndependent() {
+        assumeFalse(NetworkAvailability.isOnline(compose.activity))
+        var requested = false
+        var offlineRequested = false
+        showTab {
+            SearchScreen(onSongClick = {}, onAlbumClick = {}, onArtistClick = {},
+                onOpenRecognize = { requested = true }, onOpenOffline = { offlineRequested = true })
+        }
+        compose.onNodeWithText(zhCN.offlineCacheTitle).performClick()
+        compose.runOnIdle { assertTrue(offlineRequested && !requested) }
+        compose.onNodeWithText(zhCN.browse.recognize).performClick()
+        compose.runOnIdle { assertTrue(requested) }
+        compose.onNode(hasSetTextAction()).performTextInput("晨光")
+        compose.onNodeWithContentDescription(zhCN.clearSearchButton).performClick()
+        compose.onNodeWithText(zhCN.searchPlaceholder).assertIsDisplayed()
+    }
+
+    @Test fun offlineRequestIsConsumedOnlyOnTheActiveTab() {
+        assumeFalse(NetworkAvailability.isOnline(compose.activity))
+        var active by mutableStateOf(false)
+        var pending by mutableStateOf(true)
+        var calls = 0
+        showTab {
+            LibraryScreen(onSongClick = {}, onAlbumClick = {}, onPlayAlbum = {},
+                active = active, openOffline = pending,
+                onOfflineOpened = { calls++; pending = false })
+        }
+        compose.onNodeWithText(zhCN.categoryTracks).assertIsSelected()
+        compose.runOnIdle {
+            assertTrue(calls == 0)
+            active = true
+        }
+        compose.onNodeWithText(zhCN.categoryOffline).assertIsSelected()
+        compose.onNodeWithText(zhCN.categoryTracks).performClick()
+        compose.runOnIdle { active = false }
+        compose.runOnIdle { active = true }
+        compose.onNodeWithText(zhCN.categoryTracks).assertIsSelected()
+        compose.runOnIdle { assertTrue(calls == 1) }
+    }
+
+    @Test fun playlistCreationAndLoginStaySeparate() {
+        assumeFalse(NetworkAvailability.isOnline(compose.activity))
+        var login = 0
+        showTab {
+            LibraryScreen(onSongClick = {}, onAlbumClick = {}, onPlayAlbum = {}, onRelogin = { login++ })
+        }
+        compose.onNodeWithText(zhCN.categoryPlaylists).performClick()
+        compose.onNodeWithText(zhCN.loginHint).performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(login == 1) }
+        compose.onNodeWithText(zhCN.localPlaylistNew).performScrollTo().performClick()
+        compose.onNode(hasSetTextAction()).assertExists()
+        compose.runOnIdle { assertTrue(login == 1) }
+    }
+
+    @Test fun switchingTheCompositionLocaleAlsoChangesLibraryActions() {
+        assumeFalse(NetworkAvailability.isOnline(compose.activity))
+        var locale by mutableStateOf(zhCN)
+        showTab {
+            CompositionLocalProvider(LocalStrings provides locale) {
+                LibraryScreen(onSongClick = {}, onAlbumClick = {}, onPlayAlbum = {}, onOpenSearch = {})
+            }
+        }
+        compose.onNodeWithText(zhCN.browse.findMusic).assertIsDisplayed()
+        compose.runOnIdle { locale = en }
+        compose.onNodeWithText(zhCN.browse.findMusic).assertDoesNotExist()
+        compose.onNodeWithText(en.browse.recognize).assertIsDisplayed()
+        compose.onNodeWithText(en.browse.together).assertIsDisplayed()
+        compose.onNodeWithText(en.browse.findMusic).assertIsDisplayed()
+        screenshot("library-english")
+    }
+
+    @Test fun statsRevealRealTotalsAndDescribeTheChart() {
+        val dayKeys = StatsMath.recentDaySeries(emptyMap(), System.currentTimeMillis(), 14,
+            TimeZone.getDefault()).map { it.dayKey }
+        val ms = listOf(15, 25, 37, 0, 9, 45, 35, 38, 28, 0, 26, 17, 41, 33).map { it * 60_000L }
+        val data = StatsSnapshot(totalMs = ms.sum(), totalPlays = 91, firstDayKey = dayKeys.first(),
+            byDay = dayKeys.zip(ms).filter { it.second > 0L }.toMap())
+        var snapshot by mutableStateOf(StatsSnapshot.EMPTY)
+        var loaded by mutableStateOf(false)
+        var clear = false
+        showTab { StatsContent(snapshot, loaded) { clear = true } }
+        compose.onNodeWithText(zhCN.stats.empty).assertDoesNotExist()
+        compose.runOnIdle { loaded = true }
+        compose.onNodeWithText(zhCN.stats.empty).assertIsDisplayed()
+        compose.onNodeWithText(zhCN.stats.clearLabel).assertDoesNotExist()
+        compose.runOnIdle { snapshot = data }
+        compose.onNodeWithText("91").assertIsDisplayed()
+        compose.onNodeWithText(zhCN.stats.activeDaysLabel).assertIsDisplayed()
+        compose.onNodeWithContentDescription(dayKeys.last(), substring = true).assertExists()
+        screenshot("stats-sample")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(zhCN.stats.clearLabel))
+        compose.onNodeWithText(zhCN.stats.clearLabel).performClick()
+        compose.runOnIdle { assertTrue(clear) }
+    }
+
+    @Test fun tabSelectionFollowsThePager() {
+        show {
+            val pager = rememberPagerState { 2 }
+            Box(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp)) {
+                ArrisBottomNav(listOf(Icons.Default.Home to zhCN.tabHome, Icons.Default.Search to zhCN.tabSearch),
+                    pager) { pager.requestScrollToPage(it) }
+            }
+        }
+        compose.onNodeWithText(zhCN.tabHome).assertIsSelected()
+        compose.onNodeWithText(zhCN.tabSearch).performClick()
+        compose.onNodeWithText(zhCN.tabSearch).assertIsSelected()
+        compose.onNodeWithText(zhCN.tabHome).assertIsNotSelected()
+    }
+
+    @Test fun collapsedPlayerHasSeparateTransportTargets() {
+        val commands = mutableListOf<String>()
+        val viewModel = (compose.activity.application as NcrustApplication).playback
+        val original = viewModel.showPause.value
+        viewModel.showPause.value = false
+        try {
+            checkTrayControls(viewModel, commands)
+        } finally {
+            viewModel.showPause.value = original
+        }
+    }
+
+    private fun checkTrayControls(
+        viewModel: com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel,
+        commands: MutableList<String>,
+    ) {
+        MotionPrefs.setUiMotionEnabled(compose.activity, false)
+        show {
+            val density = LocalDensity.current
+            val labels = zhCN.browse
+            val pager = rememberPagerState(initialPage = 1) { 5 }
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val barHeight = 56.dp
+                val screenHeight = with(density) { maxHeight.toPx() }
+                Box(Modifier.fillMaxSize().systemBarsPadding()) {
+                    LibraryScreen(onSongClick = {}, onAlbumClick = {}, onPlayAlbum = {}, onOpenSearch = {})
+                }
+                val status = WindowInsets.statusBars.getTop(density)
+                val nav = WindowInsets.navigationBars.getBottom(density)
+                val shift = screenHeight - status - nav - with(density) {
+                    (barHeight + TrayLayout.HEIGHT_DP.dp).toPx()
+                }
+                Box(Modifier.fillMaxSize().graphicsLayer { translationY = shift }) {
+                    PlayerCard(song, viewModel, isPlaying = false, screenHeightPx = screenHeight,
+                        progress = remember { Animatable(0f) }, totalDragDistancePx = screenHeight,
+                        playbackQueue = listOf(song), currentQueueIndex = 0, playMode = 0,
+                        callbacks = PlayerCardCallbacks(
+                            // Playback intent drives the tray even while audio is buffering.
+                            onPlayPause = { commands += "toggle"; viewModel.showPause.value = !viewModel.showPause.value },
+                            onPlayPrevious = { commands += "previous" }, onPlayNext = { commands += "next" },
+                            onDismiss = {},
+                        ))
+                }
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .arrisNavigationSurface().navigationBarsPadding().height(barHeight)) {
+                    ArrisBottomNav(listOf(Icons.Default.Home to labels.discoverTab,
+                        Icons.Default.LibraryMusic to labels.library, Icons.Default.Search to zhCN.tabSearch,
+                        Icons.Default.Person to labels.profileTab, Icons.Default.BarChart to labels.statsTab),
+                        pager) { pager.requestScrollToPage(it) }
+                }
+            }
+        }
+        compose.onNodeWithContentDescription(zhCN.prevButton).performClick()
+        compose.onNodeWithContentDescription(zhCN.playButton).assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription(zhCN.pauseButton).assertIsDisplayed()
+        screenshot("library-tray")
+        compose.onNodeWithContentDescription(zhCN.pauseButton).performClick()
+        compose.onNodeWithContentDescription(zhCN.nextButton).performClick()
+        compose.runOnIdle { assertTrue(commands == listOf("previous", "toggle", "toggle", "next")) }
     }
 
     private fun player(dark: Boolean, scale: Float) {
