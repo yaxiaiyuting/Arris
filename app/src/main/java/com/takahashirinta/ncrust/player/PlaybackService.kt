@@ -206,6 +206,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private var stallJob: Job? = null
     private val stallDetector = PlaybackStallDetector()
+    private val rebufferLoop = RebufferLoopDetector()
     /** 诊断日志的节流（15 s 一条，别刷屏）与「本窗口内重建了几次通知」计数。 */
     private var lastStallTickAtMs = 0L
     private var notifyPostsSinceTick = 0
@@ -890,6 +891,9 @@ class PlaybackService : MediaLibraryService() {
             }
             override fun onPlaybackStateChanged(state: Int) {
                 waitingForAudio = state == Player.STATE_BUFFERING
+                if (waitingForAudio && player.playWhenReady) {
+                    rebufferLoop.buffering(SystemClock.elapsedRealtime(), player.currentPosition)
+                }
                 if (state == Player.STATE_READY) publishStreamBitrate()
                 if (state == Player.STATE_ENDED) {
                     playingTrackKey()?.id?.let { PlaybackStateManager.clearSongPosition(this@PlaybackService, it) }
@@ -949,6 +953,13 @@ class PlaybackService : MediaLibraryService() {
                         Player.EVENT_POSITION_DISCONTINUITY,
                     )
                 ) {
+                    if (events.containsAny(
+                            Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                            Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED,
+                            Player.EVENT_MEDIA_ITEM_TRANSITION,
+                            Player.EVENT_POSITION_DISCONTINUITY,
+                        ) || !hasActivePlaybackIntent()
+                    ) rebufferLoop.reset()
                     persistServiceResumeIntent()
                     restartStallObservation()
                     publishPauseAvailability()
@@ -3767,7 +3778,8 @@ class PlaybackService : MediaLibraryService() {
     private var probeGateDefer = 0
     private var probeGateSame = 0
     private var probeGateNotStarted = 0
-    private var probeNotifyBuilds = 0
+    internal var probeNotifyBuilds = 0
+        private set
     // v2.1.5 · P1：**最后一次真正 setMetadata 出去的那一份**（键集与两行文字）。
     // 不读 MediaSessionCompat（androidx.media 1.7.0 的会话侧没有 metadata getter），
     // 而是记下应用发布的事实 —— 与 `dumpsys media_session` 里系统读到的那一份对照，
@@ -4216,7 +4228,23 @@ class PlaybackService : MediaLibraryService() {
                 actionGeneration = playRequestGeneration.current.toLong(),
             ),
         )
-        if (reading.stalled && activeOfflineBrowseSelection() == null) handlePlaybackStall(positionMs, bufferedMs, state)
+        if (!intent) rebufferLoop.reset()
+        val looping = rebufferLoop.stalled(
+            nowMs, positionMs, player.playbackParameters.speed,
+            hasBufferedAudio = player.totalBufferedDuration >= 2_000L,
+        )
+        if (activeOfflineBrowseSelection() == null) {
+            if (reading.stalled) {
+                handlePlaybackStall(positionMs, bufferedMs, state)
+            } else if (looping && !isRetryingBufferedLoad()) {
+                // Only the bounded, same-source repair. Never re-resolve a URL on a state edge.
+                playingTrackKey()?.let { track ->
+                    if (reprepareStalledItem(track, positionMs)) {
+                        Log.w("PlaybackService", "Repaired repeated buffering at position=$positionMs buffered=$bufferedMs")
+                    }
+                }
+            }
+        }
         val failedSource = failedPlayback?.takeIf { it.sourceRecovery != null }
         // Slow but advancing buffers are healthy. Neither the 12s repair nor the 15s URL
         // recovery may preempt the active load or mistake progress for a dead connection.
@@ -4500,41 +4528,65 @@ class PlaybackService : MediaLibraryService() {
                     (postedPause != true || primary.actions?.getOrNull(1)?.actionIntent != postedToggle)
                 ) {
                     // Android can keep an older action when it rate-limits notify().
-                    updateNotify()
+                    updateNotify(restore = true)
                 }
             }
         }
         if (!isServiceStarted) updateNotify()
     }
 
-    private fun updateNotify() {
-        // v4.1.8：诊断计数 —— 卡顿 tick 日志里会报「这一档（15 s）重建了几次通知」，
-        // 用来在真机上量 OEM 通知重建频率（改前 ~2.5 s 一条，改后应 ≤ 5 s 一条）。
-        notifyPostsSinceTick++
-        if (android.os.Build.VERSION.SDK_INT >= 36) updateLivePlayback(player.currentPosition, player.duration)
+    private val notificationGate = PlaybackNotificationGate()
+    private val retryCard = Runnable {
+        if (instance === this && isServiceStarted) postPlaybackCard(restore = false)
+    }
+
+    private fun updateNotify(restore: Boolean = false) {
+        postPlaybackCard(restore)
+        // The launcher has its own clock and must also work without notifications.
+        pushWidgetUpdate()
+    }
+
+    private fun postPlaybackCard(restore: Boolean) {
         try {
+            val card = PlaybackNotificationGate.Card(
+                mediaSongId, mediaSourceKey, offersPause(), hasActivePlaybackIntent(),
+                mediaSession != null, currentMediaDisplay(), currentArtworkBitmap?.generationId,
+                currentDominantColor,
+            )
+            lyricNotifyHandler.removeCallbacks(retryCard)
+            when (val decision = notificationGate.decide(
+                card, SystemClock.elapsedRealtime(), restore || !isServiceStarted,
+            )) {
+                PlaybackNotificationGate.Decision.Skip -> return
+                is PlaybackNotificationGate.Decision.Defer -> {
+                    lyricNotifyHandler.postDelayed(retryCard, decision.delayMs)
+                    return
+                }
+                PlaybackNotificationGate.Decision.Post -> Unit
+            }
             if (BuildConfig.DEBUG) probeNotifyBuilds++
-            val n = buildNotification()
+            val n = buildNotification(card)
             if (!isServiceStarted) {
                 startForeground(1, n)
                 isServiceStarted = true
             } else {
-                getSystemService(NotificationManager::class.java)?.notify(1, n)
+                val manager = getSystemService(NotificationManager::class.java) ?: return
+                manager.notify(1, n)
             }
-            // v2.0.2：记下「通知里现在到底是哪两行 / 什么时候发的」——这是
-            // [LyricNotifyGate] 的两个输入。必须放在真的发出去之后（buildNotification
-            // 抛异常时不能记账，否则会被误判成"已经显示了这一行"而永久跳过）。
-            lastPostedLyricLine = mediaLyricFrame.notificationKey
-            postedPause = offersPause()
-            postedToggle = n.actions?.getOrNull(1)?.actionIntent
+            notifyPostsSinceTick++
             lastLyricNotifyAt = SystemClock.elapsedRealtime()
+            notificationGate.didPost(card, lastLyricNotifyAt)
+            lastPostedLyricLine = mediaLyricFrame.notificationKey
+            postedPause = card.pause
+            postedToggle = n.actions?.getOrNull(1)?.actionIntent
+            if (android.os.Build.VERSION.SDK_INT >= 36) {
+                liveUpdatePace.reset()
+                liveUpdatePace.decide(lastLyricNotifyAt, NotifyReason.CONTENT)
+                updateLivePlayback(player.currentPosition, player.duration)
+            }
         } catch (e: Exception) {
             Log.e("PlaybackService", "Failed to update notification", e)
         }
-        // v3.3.0 · 桌面播放卡片：与通知并列的一条推送通路。
-        // 放在 try/catch **之外**：通知发不出去（渠道被关、RemoteServiceException）
-        // 不该连带桌面卡片一起不更新 —— 两者是同一份数据的两个消费者，不互为前提。
-        pushWidgetUpdate()
     }
 
     private fun updateLivePlayback(positionMs: Long, durationMs: Long) {
@@ -4641,18 +4693,16 @@ class PlaybackService : MediaLibraryService() {
         }.onFailure { Log.w("PlaybackService", "widget push failed", it) }
     }
 
-    private fun buildNotification(): Notification {
-        val showPause = offersPause()
-        // v1.6.0（用户反馈修正）：通知与系统媒体面板共用同一份两行文案 —— 否则会出现
-        // 「面板第一行是歌词、通知第一行是歌名」的不一致。规则见 MediaDisplayLines。
-        val display = currentMediaDisplay()
+    private fun buildNotification(card: PlaybackNotificationGate.Card): Notification {
+        val showPause = card.pause
+        val display = card.lines
 
         val builder = NotificationCompat.Builder(this, "ncrust_playback")
             .setContentTitle(display.title)
             .setContentText(display.subtitle)
             .setSubText(display.trackInfo)
             .setSmallIcon(com.takahashirinta.ncrust.R.drawable.ic_tux_notification)
-            .setOngoing(hasActivePlaybackIntent())
+            .setOngoing(card.ongoing)
             // v1.8.0 · T5：逐行重 post 时不要再次提醒。媒体通知本身在 S6 上
             // defaults/sound/vibrate 全为空，但其它 ROM 未必 —— 显式声明，
             // 保证"刷新歌词"不会被用户感知成"又弹了一条通知"。
@@ -4685,7 +4735,8 @@ class PlaybackService : MediaLibraryService() {
                         }
                     )
                     .setShowActionsInCompactView(0, 1, 2)
-            )            .setColor(currentDominantColor)
+            )
+            .setColor(card.color)
             .setColorized(true)
 
         if (currentArtworkBitmap != null) {
@@ -4785,6 +4836,7 @@ class PlaybackService : MediaLibraryService() {
         stallJob?.cancel()
         // v2.0.2：丢掉挂着的歌词重试，别让一个已销毁的服务再收到回调
         lyricNotifyHandler.removeCallbacks(lyricNotifyRetry)
+        lyricNotifyHandler.removeCallbacks(retryCard)
         cancelWidgetWake()
         widgetLyrics = null
         cancelArtworkIdleRelease()

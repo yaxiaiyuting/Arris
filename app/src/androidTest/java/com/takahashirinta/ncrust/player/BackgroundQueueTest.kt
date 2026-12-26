@@ -457,10 +457,15 @@ class BackgroundQueueTest {
         launchQueue(listOf(song)).use {
             try {
                 awaitPlaying(song.id)
-                val player = onMain { requireNotNull(PlaybackService.instance).player }
-                repeat(4) { index ->
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                val player = service.player
+                SystemClock.sleep(1_200)
+                val before = onMain { service.probeNotifyBuilds }
+                assertTrue("Expected a real foreground notification", before > 0)
+                android.util.Log.i("ArrisRebuffer", "begin builds=$before")
+                repeat(40) { index ->
                     main {
-                        player.seekTo((index + 1) * 3_000L)
+                        player.seekTo((index % 5 + 1) * 3_000L)
                         assertEquals(Player.STATE_BUFFERING, player.playbackState)
                         assertTrue(player.playWhenReady)
                         assertTrue("A buffering player must offer pause", app.playback.showPause.value)
@@ -468,11 +473,15 @@ class BackgroundQueueTest {
                     }
                     awaitPlaying(song.id)
                 }
+                val after = onMain { service.probeNotifyBuilds }
+                android.util.Log.i("ArrisRebuffer", "end builds=$after")
+                assertEquals("Rebuffering must not rebuild an unchanged card", before, after)
                 main {
                     player.seekTo(1_000L)
                     app.playback.togglePlayPause()
                 }
                 await("Pause while buffering cancels autoplay") { !player.playWhenReady }
+                await("The pause action must still update immediately") { service.probeNotifyBuilds > after }
                 SystemClock.sleep(500L)
                 assertFalse(onMain { player.isPlaying })
             } finally {

@@ -674,6 +674,8 @@ class MainActivity : ComponentActivity() {
      * 幂等：重复 add/clear 同一个 flag 无副作用，所以调用方不必去重。
      */
     private fun applyKeepScreenOn(on: Boolean) {
+        val keepingScreenOn = window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
+        if (keepingScreenOn == on) return
         if (on) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             Log.i(TAG, "keep-screen-on: flag added (playing on player screen)")
