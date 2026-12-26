@@ -35,8 +35,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -168,6 +170,31 @@ class ArrisVisualReviewTest {
             else edit.putBoolean(WidgetSettings.HINT_USED, previous)
             edit.apply()
         }
+    }
+
+    private fun assertFullLabel(label: String) {
+        compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { getLayout ->
+                val layouts = mutableListOf<TextLayoutResult>()
+                assertTrue(getLayout(layouts))
+                val layout = layouts.single()
+                assertTrue("Clipped label: $label", !layout.hasVisualOverflow &&
+                    (0 until layout.lineCount).none(layout::isLineEllipsized))
+            }
+    }
+
+    @Test fun translatedSettingsTitlesFitANarrowProfileWithLargeText() {
+        showTab(dark = true, scale = 1.6f) {
+            CompositionLocalProvider(LocalStrings provides en) {
+                Box(Modifier.widthIn(max = 320.dp)) { UserScreen() }
+            }
+        }
+        for (group in listOf(SettingsGroup.APPEARANCE, SettingsGroup.PLAYBACK, SettingsGroup.WIDGET)) {
+            val label = settingsGroupTitle(en, group)
+            compose.onNodeWithText(label).performScrollTo().assertHasClickAction()
+            assertFullLabel(label)
+        }
+        screenshot("profile-english-large")
     }
 
     @Test fun clearingOneSearchHistorySectionKeepsTheOtherSectionVisible() {

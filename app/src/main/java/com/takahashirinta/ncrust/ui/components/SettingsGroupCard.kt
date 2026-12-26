@@ -150,8 +150,6 @@ internal fun SettingsRow(
                     title,
                     color = c.onBackground,
                     style = LocalMetroTypography.current.titleMedium.copy(fontWeight = FontWeight.Medium),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (subtitle.isNotBlank()) {
                     Spacer(Modifier.height(2.dp))
