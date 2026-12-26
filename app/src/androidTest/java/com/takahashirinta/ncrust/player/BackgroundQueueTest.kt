@@ -3,6 +3,9 @@ package com.takahashirinta.ncrust.player
 
 import android.Manifest
 import android.app.Service
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetHostView
+import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -13,10 +16,15 @@ import android.media.session.MediaController as PlatformMediaController
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.KeyEvent
+import android.view.View
+import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -34,6 +42,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.NcrustApplication
+import com.takahashirinta.ncrust.R
+import com.takahashirinta.ncrust.lyric.LrcLine
+import com.takahashirinta.ncrust.lyric.LrcWord
+import com.takahashirinta.ncrust.lyric.LyricsWordAnimationMode
+import com.takahashirinta.ncrust.ui.widget.NcrustWidgetProvider
+import com.takahashirinta.ncrust.ui.widget.WidgetStateStore
 import com.takahashirinta.ncrust.QueueModes
 import com.takahashirinta.ncrust.account.FreeTrialInfo
 import com.takahashirinta.ncrust.account.PlaybackItem
@@ -7140,6 +7154,125 @@ class BackgroundQueueTest {
             }
             assertEquals(expectedMode, service.onStartCommand(null, 0, 0))
             service
+        }
+    }
+
+    /** Real service, real PendingIntents and a separate system widget cache. Isolated emulators only. */
+    @Test
+    fun widgetTracksPauseSeekAndLateWordsWhenAnotherAppIsInFront() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("widgetHost") == "true")
+        val manager = AppWidgetManager.getInstance(app)
+        val provider = ComponentName(app, NcrustWidgetProvider::class.java)
+        org.junit.Assume.assumeTrue(manager.getAppWidgetIds(provider).isEmpty())
+        val tracks = prepareTracks(gapless = false)
+        val host = AppWidgetHost(app, 0x415253)
+        val id = host.allocateAppWidgetId()
+        lateinit var widget: AppWidgetHostView
+        fun click(button: Int) = main {
+            assertTrue(widget.findViewById<View>(button).performClick())
+        }
+        fun activeWord(): Int? {
+            val text = widget.findViewById<TextView>(R.id.widget_lyric)?.text as? Spanned ?: return null
+            val span = text.getSpans(0, text.length, ForegroundColorSpan::class.java)
+                .firstOrNull { it.foregroundColor == app.getColor(R.color.widget_sun) } ?: return null
+            return text.getSpanStart(span)
+        }
+        try {
+            val options = Bundle().apply {
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 340)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 210)
+            }
+            assertTrue(manager.bindAppWidgetIdIfAllowed(id, provider, options))
+            main {
+                host.startListening()
+                widget = host.createView(app, id, manager.getAppWidgetInfo(id))
+            }
+            launchQueue(tracks).use { scenario ->
+                awaitPlaying(tracks.first().id)
+                // Real launchers attach AppWidgetHostView to a display before dispatching taps.
+                scenario.onActivity {
+                    val density = it.resources.displayMetrics.density
+                    it.addContentView(widget, android.widget.FrameLayout.LayoutParams(
+                        (340 * density).toInt(), (210 * density).toInt(),
+                    ))
+                }
+                switchToSettings(scenario)
+                await("The widget reflects the playing song") {
+                    widget.findViewById<TextView>(R.id.widget_title)?.text?.toString() == tracks.first().name
+                }
+                click(R.id.widget_play)
+                val service = onMain { requireNotNull(PlaybackService.instance) }
+                await("Widget pause") { !service.player.playWhenReady }
+                main { app.playback.seekTo(2_150L) }
+                await("Paused seek applied") { service.player.currentPosition in 2_050L..2_250L }
+                val text = "晚风沿着河岸慢慢走远山的松林在轻轻摇晃"
+                main {
+                    app.playback.lyricsWordAnimation.value = LyricsWordAnimationMode.GRADIENT_SWEEP
+                    app.playback.lyrics.value = listOf(LrcLine(1_000L, text, text.mapIndexed { index, c ->
+                        LrcWord(1_000L + index * 400L, 400L, c.toString(), index, index + 1)
+                    }))
+                    app.playback.lyricsSongId.value = tracks.first().id
+                }
+                await("Late lyrics at paused position") { activeWord() == 2 }
+                main { app.playback.seekTo(1_100L) }
+                await("Paused rewind") { activeWord() == 0 }
+                main { app.playback.lyricsWordAnimation.value = LyricsWordAnimationMode.OFF }
+                await("Line only") {
+                    activeWord() == null && widget.findViewById<TextView>(R.id.widget_lyric)?.text?.toString() == text
+                }
+                main { app.playback.lyricsWordAnimation.value = LyricsWordAnimationMode.GRADIENT_SWEEP }
+                await("Words enabled again") { activeWord() == 0 }
+                click(R.id.widget_play)
+                await("Widget resume and word advance") {
+                    service.player.isPlaying && (activeWord() ?: 0) >= 2
+                }
+                val notifications = requireNotNull(app.getSystemService(android.app.NotificationManager::class.java))
+                fun primaryForeground() = notifications.activeNotifications.any {
+                    it.id == 1 && it.notification.flags and android.app.Notification.FLAG_FOREGROUND_SERVICE != 0
+                }
+                await("Primary playback notification after background resume") { primaryForeground() }
+                if (InstrumentationRegistry.getArguments().getString("screenOffAvd") == "true" &&
+                    Build.HARDWARE in setOf("ranchu", "goldfish")
+                ) {
+                    val power = requireNotNull(app.getSystemService(android.os.PowerManager::class.java))
+                    fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(
+                        instrumentation.uiAutomation.executeShellCommand(command),
+                    ).use { it.readBytes() }
+                    try {
+                        shell("input keyevent KEYCODE_SLEEP")
+                        await("Display off") { !power.isInteractive }
+                        SystemClock.sleep(600)
+                        val before = onMain { requireNotNull(WidgetStateStore.keyFor(id)) }
+                        val position = onMain { service.player.currentPosition }
+                        SystemClock.sleep(1_250)
+                        assertFalse(power.isInteractive)
+                        assertEquals("Freeze only desktop rendering", before, onMain { WidgetStateStore.keyFor(id) })
+                        assertTrue(onMain { service.player.isPlaying && service.player.currentPosition > position + 850 })
+                        assertTrue(primaryForeground())
+                    } finally {
+                        shell("input keyevent KEYCODE_WAKEUP")
+                        shell("wm dismiss-keyguard")
+                    }
+                    await("Widget catches up after the display wakes") {
+                        val word = activeWord()
+                        power.isInteractive && word != null && word >= 5
+                    }
+                }
+                click(R.id.widget_next)
+                awaitPlaying(tracks[1].id)
+                await("Next clears old words") {
+                    widget.findViewById<TextView>(R.id.widget_title)?.text?.toString() == tracks[1].name && activeWord() == null
+                }
+                click(R.id.widget_prev)
+                awaitPlaying(tracks.first().id)
+            }
+        } finally {
+            main {
+                app.playback.stopService()
+                host.stopListening()
+                host.deleteAppWidgetId(id)
+                host.deleteHost()
+            }
         }
     }
 
