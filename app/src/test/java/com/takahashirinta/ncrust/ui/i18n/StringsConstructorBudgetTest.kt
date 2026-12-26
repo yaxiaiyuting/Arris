@@ -917,16 +917,15 @@ class StringsConstructorBudgetTest {
     }
 
     @Test
-    fun `v3_3_0 的 8 条桌面卡片文案进了 WidgetStrings`() {
+    fun `桌面卡片的八条播放文案与三条添加引导归在 WidgetStrings`() {
         val groupClazz = Class.forName("com.takahashirinta.ncrust.ui.i18n.WidgetStrings")
         assertEquals(
             "WidgetStrings 的参数数变了 —— 若是有意加文案，请同步改这条断言" +
                 "（并确认 8 种语言文件都补齐、WidgetStringsTest 的字段清单也同步）",
-            8,
+            11,
             primaryParams(groupClazz),
         )
-        // 组没有默认参数 ⇒ 既没有默认值 mask、也没有 DefaultConstructorMarker：槽位 = this + N。
-        assertEquals(9, dexSlots(8, false))
+        assertEquals(12, dexSlots(primaryParams(groupClazz), false))
 
         // 转发路径：卡片侧读的是 `strings.widget.xxx`（组参数本身必须真的进了主构造器）。
         val presets = listOf(zhCN, zhTW, en, jpJP, jpMY, koNK, deDE, ruRU)

@@ -730,6 +730,9 @@ val zhCN = Strings(
 
         // v3.3.0 · 桌面播放卡片（App Widget）。5 条是卡片按钮的无障碍描述（卡片上只有图标）。
         widget = WidgetStrings(
+            widgetAdd = "添加桌面歌词",
+            widgetFeatures = "封面、逐字歌词与播放控制",
+            widgetManual = "请长按桌面空白处，打开“小组件”或“添加卡片”，在 Android 小组件中找到 Arris，长按或拖到桌面。",
             widgetEmpty = "暂无播放",
             widgetUnknownTitle = "未知曲目",
             widgetUnknownArtist = "未知歌手",

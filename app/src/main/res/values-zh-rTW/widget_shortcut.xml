@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_shortcut_short">桌面歌詞</string>
+    <string name="widget_shortcut_long">加入桌面歌詞</string>
+</resources>

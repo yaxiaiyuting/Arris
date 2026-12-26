@@ -14,9 +14,18 @@ class WidgetRenderPolicyTest {
             val progress = advanced.pushKey(size)
             val word = sample.copy(cue = WidgetCue("海岸有风", null, 1, 2, true)).pushKey(size)
             assertEquals(size == WidgetSize.LARGE, WidgetPushGate.shouldPush(first, progress))
-            assertEquals(size != WidgetSize.SMALL, WidgetPushGate.shouldPush(first, word))
+            assertTrue("Every width displays words", WidgetPushGate.shouldPush(first, word))
             assertFalse(WidgetPushGate.requiresFull(first, progress))
             assertFalse(WidgetPushGate.requiresFull(first, word))
+        }
+    }
+
+    @Test fun repeatedBufferingDoesNotResendTheSameWidget() {
+        for (size in WidgetSize.values()) {
+            val key = sample.pushKey(size)
+            val buffering = sample.copy(isPlaying = false, showPause = true)
+            assertFalse(WidgetPushGate.shouldPush(key, buffering.pushKey(size)))
+            assertTrue(WidgetPushGate.requiresFull(key, buffering.copy(showPause = false).pushKey(size)))
         }
     }
 

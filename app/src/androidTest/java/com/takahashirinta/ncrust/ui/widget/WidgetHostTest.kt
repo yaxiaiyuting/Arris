@@ -69,11 +69,10 @@ class WidgetHostTest {
                     second * 1000L, 185_000L, if (same) image else null, WidgetSnapshot.DEFAULT_ACCENT,
                     trackTag = tag, artworkTag = artworkTag, interactive = interactive,
                 ) {
-                    assertTrue("Small widgets and screen-off playback must skip lyric work", interactive &&
-                        WidgetStateStore.frameFor(id)?.size != WidgetSize.SMALL)
+                    assertTrue("Screen-off playback must skip lyric work", interactive)
                     if (same) WidgetMoment(WidgetCue("第${second}行", "下一行", 1, 2, true), 2222L) else null
                 }
-                if (!interactive || WidgetStateStore.frameFor(id)?.size == WidgetSize.SMALL) assertNull(next)
+                if (!interactive) assertNull(next) else if (same) assertEquals(2222L, next)
             }
         }
         try {
@@ -125,9 +124,15 @@ class WidgetHostTest {
             await("Options broadcast") { WidgetStateStore.frameFor(id)?.square == true }
             push(8)
             await("Square after resize") {
-                text(R.id.widget_title) == "歌甲" && text(R.id.widget_lyric) == null &&
+                text(R.id.widget_title) == "歌甲" && text(R.id.widget_lyric) == "第8行" &&
                     view.findViewById<View>(R.id.widget_cover_box) != null && coverColor() != null
             }
+            manager.updateAppWidgetOptions(id, options(132, 46))
+            await("Two-cell strip") { WidgetStateStore.frameFor(id)?.width == 132 }
+            push(9)
+            await("Narrow strip displays lyrics") { text(R.id.widget_lyric) == "第9行" }
+            push(10)
+            await("Narrow strip accepts the next partial word") { text(R.id.widget_lyric) == "第10行" }
         } finally {
             runner.runOnMainSync {
                 host.stopListening()

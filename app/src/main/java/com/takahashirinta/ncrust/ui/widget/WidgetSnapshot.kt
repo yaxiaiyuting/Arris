@@ -33,12 +33,13 @@ data class WidgetSnapshot(
         val progress = size == WidgetSize.LARGE && durationMs > 0L
         return WidgetPushKey(
             hasContent = hasContent, songId = songId, trackTag = trackTag,
-            isPlaying = isPlaying, showPause = showPause, size = size,
+            // Don't resend a cover on every READY/BUFFERING edge while the control stays Pause.
+            isPlaying = showPause, showPause = showPause, size = size,
             title = title, artist = if (size == WidgetSize.SMALL) "" else artist,
             positionSec = if (progress) (positionMs / 1000L).toInt() else 0,
             durationMs = if (progress) durationMs else 0L,
             hasArtwork = artwork != null, artworkVersion = artwork?.generationId ?: 0, accent = accent,
-            cue = if (size == WidgetSize.SMALL) null else cue,
+            cue = if (size == WidgetSize.LARGE || cue?.next == null) cue else cue.copy(next = null),
             language = language, nightMode = nightMode,
         )
     }
@@ -56,6 +57,9 @@ internal object WidgetStateStore {
     private val frames = HashMap<Int, WidgetFrame>()
     private val keys = HashMap<Int, WidgetPushKey>()
     private val lastFullSec = HashMap<Int, Long>()
+    private val lightSlots = HashMap<Int, Int>()
+
+    fun lightSlot(widgetId: Int) = lightSlots[widgetId] ?: 0
 
     fun frameFor(widgetId: Int): WidgetFrame? = frames[widgetId]
     fun keyFor(widgetId: Int): WidgetPushKey? = keys[widgetId]
@@ -66,7 +70,8 @@ internal object WidgetStateStore {
         frames[widgetId] = frame
     }
 
-    fun record(widgetId: Int, key: WidgetPushKey, full: Boolean, nowSec: Long) {
+    fun record(widgetId: Int, key: WidgetPushKey, full: Boolean, nowSec: Long, lightSlot: Int = 0) {
+        lightSlots[widgetId] = lightSlot
         keys[widgetId] = key
         if (full) lastFullSec[widgetId] = nowSec
     }
@@ -75,12 +80,15 @@ internal object WidgetStateStore {
         keys.remove(widgetId)
         frames.remove(widgetId)
         lastFullSec.remove(widgetId)
+        lightSlots.remove(widgetId)
     }
 
     fun forgetAll() {
         frames.clear()
         keys.clear()
         lastFullSec.clear()
+        lightSlots.clear()
+        WidgetBackground.clear()
         last = null
         WidgetArtwork.clear()
     }

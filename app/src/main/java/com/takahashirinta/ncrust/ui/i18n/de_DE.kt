@@ -732,6 +732,9 @@ val deDE = Strings(
 
         // v3.3.0 · Wiedergabekarte auf dem Startbildschirm (App Widget).
         widget = WidgetStrings(
+            widgetAdd = "Liedtext-Widget hinzufügen",
+            widgetFeatures = "Cover, synchroner Text und Wiedergabe",
+            widgetManual = "Halte eine freie Stelle auf dem Startbildschirm gedrückt. Öffne Widgets oder Karten und ziehe Arris aus den Android-Widgets auf den Startbildschirm.",
             widgetEmpty = "Nichts wird abgespielt",
             widgetUnknownTitle = "Unbekannter Titel",
             widgetUnknownArtist = "Unbekannter Interpret",

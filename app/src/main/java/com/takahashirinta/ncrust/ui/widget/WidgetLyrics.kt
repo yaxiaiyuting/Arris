@@ -14,12 +14,17 @@ data class WidgetCue(
     val sungEnd: Int = 0,
     val activeEnd: Int = 0,
     val timed: Boolean = false,
+    val soft: Boolean = timed,
 )
 
 internal data class WidgetMoment(val cue: WidgetCue?, val nextAtMs: Long?)
 
 /** Immutable index shared by all widgets. Never synthesizes word timing for an LRC-only line. */
-internal class WidgetLyrics(val lines: List<LrcLine>, val wordsEnabled: Boolean) {
+internal class WidgetLyrics(
+    val lines: List<LrcLine>,
+    val wordsEnabled: Boolean,
+    val soft: Boolean = true,
+) {
     private val starts = LyricClock.lineStarts(lines, wordsEnabled)
 
     fun at(positionMs: Long): WidgetMoment {
@@ -61,7 +66,7 @@ internal class WidgetLyrics(val lines: List<LrcLine>, val wordsEnabled: Boolean)
             if (positionMs >= lastEnd) return WidgetMoment(null, nextAt)
             next = minOf(next ?: lastEnd, lastEnd)
         }
-        return WidgetMoment(WidgetCue(line.text, nextText, sung, active, timed), next)
+        return WidgetMoment(WidgetCue(line.text, nextText, sung, active, timed, timed && soft), next)
     }
 
     private fun LrcWord.validFor(text: String): Boolean =

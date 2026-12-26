@@ -43,7 +43,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import com.takahashirinta.ncrust.R
 import com.takahashirinta.ncrust.ui.components.ArrisMasthead
-import com.takahashirinta.ncrust.ui.components.arrisPine
+import com.takahashirinta.ncrust.ui.components.coverLight
+import com.takahashirinta.ncrust.ui.widget.requestLyricsWidget
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.luminance
+import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 import com.takahashirinta.ncrust.ui.theme.AppShapes
 import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
 import androidx.compose.foundation.layout.widthIn
@@ -139,7 +143,7 @@ fun UserScreen(
                 item(key = "user.account") {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-                            .clip(AppShapes.large).background(arrisPine())
+                            .clip(AppShapes.large).coverLight()
                             .clickable(role = Role.Button) { onOpenSettingsGroup(SettingsGroup.ACCOUNT) }
                             .padding(horizontal = 18.dp, vertical = 20.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -157,6 +161,30 @@ fun UserScreen(
                     }
                     Spacer(Modifier.height(14.dp))
                 }
+            }
+            item(key = "user.add.widget") {
+                val context = LocalContext.current
+                val colors = LocalMetroColors.current
+                val dark = colors.background.luminance() < .32f
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(AppShapes.large)
+                        .coverLight(warm = true, dark = dark)
+                        .clickable(role = Role.Button) { requestLyricsWidget(context) }
+                        .padding(horizontal = 17.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(painterResource(R.drawable.widget_sleeve), null,
+                        modifier = Modifier.size(48.dp).clip(AppShapes.small))
+                    Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                        MetroText(strings.widget.widgetAdd, color = colors.onBackground,
+                            style = TextStyle(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold))
+                        Spacer(Modifier.height(4.dp))
+                        MetroText(strings.widget.widgetFeatures, color = colors.onBackground.copy(alpha = .76f),
+                            style = LocalMetroTypography.current.bodySmall)
+                    }
+                    MetroIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.onBackground, sizeDp = 20.dp)
+                }
+                Spacer(Modifier.height(14.dp))
             }
             item(key = "settings.groups") {
                 val preferences = groups.filterNot { it == SettingsGroup.ACCOUNT }

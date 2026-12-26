@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="arris_add_lyrics"
+        android:icon="@drawable/widget_shortcut_icon"
+        android:shortcutShortLabel="@string/widget_shortcut_short"
+        android:shortcutLongLabel="@string/widget_shortcut_long">
+        <intent
+            android:action="com.takahashirinta.ncrust.ADD_LYRICS_WIDGET"
+            android:targetPackage="__PACKAGE__"
+            android:targetClass="com.takahashirinta.ncrust.ui.widget.WidgetPinActivity" />
+    </shortcut>
+</shortcuts>

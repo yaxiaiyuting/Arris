@@ -729,6 +729,9 @@ val jpMY = Strings(
 
         // v3.3.0 · 机の上の演奏札（App Widget）。この言語は古語の仮名遣いで統一する。
         widget = WidgetStrings(
+            widgetAdd = "歌詞の小窓を加ふ",
+            widgetFeatures = "表紙と歌詞と再生の操作",
+            widgetManual = "ホーム画面の空きを長押しし、ウィジェットより Arris を選び、ホーム画面へ移してください。",
             widgetEmpty = "今は奏づる曲なし",
             widgetUnknownTitle = "曲の名、知られず",
             widgetUnknownArtist = "歌ひ手、知られず",

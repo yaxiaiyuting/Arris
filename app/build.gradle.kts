@@ -6,6 +6,32 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// ShortcutManager reads targetPackage as a literal. Resource references turn into
+// "@<numeric id>" on Android 13, so write the final variant id into the packaged XML.
+abstract class GenerateWidgetShortcut : DefaultTask() {
+    @get:Input abstract val targetPackage: Property<String>
+    @get:InputFile @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val template: RegularFileProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val file = output.file("xml/arris_shortcuts.xml").get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(template.get().asFile.readText().replace("__PACKAGE__", targetPackage.get()))
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val shortcut = tasks.register<GenerateWidgetShortcut>(
+        "generate${variant.name.replaceFirstChar { it.uppercase() }}WidgetShortcut",
+    ) {
+        targetPackage.set(variant.applicationId)
+        template.set(layout.projectDirectory.file("src/main/launcher/arris_shortcuts.xml"))
+    }
+    variant.sources.res?.addGeneratedSourceDirectory(shortcut, GenerateWidgetShortcut::output)
+}
+
 // ---------- 安全加载签名配置 ----------
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties()

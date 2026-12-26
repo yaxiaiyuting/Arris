@@ -1570,6 +1570,9 @@ data class PlaybackFailureStrings(
  * 所以这一组和别的组一样由 `Strings` 携带，卡片侧读 `stringsForCode(getSavedLanguageCode(ctx)).widget`。
  */
 data class WidgetStrings(
+    val widgetAdd: String,
+    val widgetFeatures: String,
+    val widgetManual: String,
     /** 空态那一行：桌面卡片上没有可播放内容。 */
     val widgetEmpty: String,
     /** 落盘状态里歌名是空串时的占位（ncm 有纯音乐曲目）。 */

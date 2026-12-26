@@ -139,6 +139,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import com.takahashirinta.ncrust.ui.theme.CoverThemeColors
 import com.takahashirinta.ncrust.ui.theme.CoverThemeExtractor
 import com.takahashirinta.ncrust.ui.widget.NcrustWidgetProvider
+import com.takahashirinta.ncrust.lyric.LyricsWordAnimationMode
 import com.takahashirinta.ncrust.ui.widget.WidgetLyrics
 import com.takahashirinta.ncrust.ui.widget.WidgetPresence
 import com.takahashirinta.ncrust.ui.widget.WidgetSnapshot
@@ -4665,9 +4666,11 @@ class PlaybackService : MediaLibraryService() {
                 ) return@push null
                 val lines = model.lyrics.value
                 if (lines.isEmpty()) return@push null
-                val words = model.lyricsWordAnimation.value != com.takahashirinta.ncrust.lyric.LyricsWordAnimationMode.OFF
-                val timeline = widgetLyrics?.takeIf { it.lines === lines && it.wordsEnabled == words }
-                    ?: WidgetLyrics(lines, words).also { widgetLyrics = it }
+                val mode = model.lyricsWordAnimation.value
+                val words = mode != LyricsWordAnimationMode.OFF
+                val soft = mode == LyricsWordAnimationMode.GRADIENT_SWEEP
+                val timeline = widgetLyrics?.takeIf { it.lines === lines && it.wordsEnabled == words && it.soft == soft }
+                    ?: WidgetLyrics(lines, words, soft).also { widgetLyrics = it }
                 readLyrics = true
                 timeline.at(positionMs)
             }

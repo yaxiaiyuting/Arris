@@ -61,7 +61,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/arris_shortcuts" />
         </activity>
+
+        <activity
+            android:name=".ui.widget.WidgetPinActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <receiver android:name=".player.PlaybackActionReceiver" android:exported="false" />
         <receiver android:name=".player.LiveUpdateDismissReceiver" android:exported="false" />

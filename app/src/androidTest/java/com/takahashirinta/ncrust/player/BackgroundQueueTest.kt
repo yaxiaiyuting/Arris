@@ -7183,7 +7183,7 @@ class BackgroundQueueTest {
         fun activeWord(): Int? {
             val text = widget.findViewById<TextView>(R.id.widget_lyric)?.text as? Spanned ?: return null
             val span = text.getSpans(0, text.length, ForegroundColorSpan::class.java)
-                .firstOrNull { it.foregroundColor == app.getColor(R.color.widget_sun) } ?: return null
+                .firstOrNull { it.foregroundColor in setOf(app.getColor(R.color.widget_sun), app.getColor(R.color.widget_pending)) } ?: return null
             return text.getSpanStart(span)
         }
         try {

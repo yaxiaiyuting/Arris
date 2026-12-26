@@ -98,17 +98,17 @@ class WidgetReviewTest {
                         view.top >= -1 && view.bottom <= parent.height + 1)
                 }
                 check(R.id.widget_title)
-                check(R.id.widget_cover)
+                if (width >= 152 || frame.square) check(R.id.widget_cover)
+                check(R.id.widget_lyric)
                 check(R.id.widget_play)
                 assertTrue(root.hasOnClickListeners())
                 assertEquals(strings.widgetPause, root.findViewById<View>(R.id.widget_play).contentDescription)
                 if (frame.size != WidgetSize.SMALL) {
                     check(R.id.widget_prev)
                     check(R.id.widget_next)
-                    check(R.id.widget_artist)
+                    if (frame.size == WidgetSize.LARGE) check(R.id.widget_artist)
                 }
                 if (frame.size == WidgetSize.LARGE) {
-                    check(R.id.widget_lyric)
                     check(R.id.widget_elapsed)
                     if (frame.secondLine) check(R.id.widget_next_line)
                 }
@@ -142,13 +142,13 @@ class WidgetReviewTest {
         fun position(): Int {
             val text = label.text as Spanned
             val active = text.getSpans(0, text.length, ForegroundColorSpan::class.java)
-                .single { it.foregroundColor == app.getColor(R.color.widget_sun) }
+                .single { it.foregroundColor in setOf(app.getColor(R.color.widget_sun), app.getColor(R.color.widget_pending)) }
             return text.getSpanStart(active)
         }
         assertEquals(4, position())
         for (pos in listOf(84_700L, 83_060L)) {
             val state = start.copy(cue = timeline.at(pos).cue, positionMs = pos)
-            WidgetRenderer.changes(app, frame, state, strings, lyrics = true, progress = true)
+            WidgetRenderer.changes(app, frame, state, lyrics = true, progress = true, slot = if (pos > 84_000) 1 else 0)
                 .transported().reapply(app, root)
             assertEquals(state.cue!!.sungEnd, position())
             assertSame(first, image.drawable)
@@ -160,7 +160,7 @@ class WidgetReviewTest {
         val long = "🌲".repeat(32) + "随风"
         val cue = WidgetCue(long, sungEnd = long.length - 2, activeEnd = long.length - 1, timed = true)
         val narrow = render(app, WidgetFrame(250, 40), song.copy(cue = cue))
-        val text = narrow.findViewById<TextView>(R.id.widget_artist)
+        val text = narrow.findViewById<TextView>(R.id.widget_lyric)
         assertTrue(text.text.endsWith("随风") && !text.text.first().isLowSurrogate())
         assertTrue(text.layout.getEllipsisCount(0) == 0 || text.layout.getEllipsisStart(0) > text.text.indexOf('随'))
     }
@@ -187,6 +187,37 @@ class WidgetReviewTest {
         }
     }
 
+    @Test fun twoCellsUseLauncherInterpolationAndRespectTheMotionPreference() = instrumentation.runOnMainSync {
+        val frame = WidgetFrame(166, 156)
+        val root = render(app, frame, song)
+        val glow = root.findViewById<android.widget.ViewFlipper>(R.id.widget_glow)
+        val next = song.copy(cue = timeline.at(84_700L).cue)
+        WidgetRenderer.changes(app, frame, next, lyrics = true, progress = false, slot = 1)
+            .transported().reapply(app, root)
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            assertEquals(1, glow.displayedChild)
+            assertNotNull(glow.currentView.animation)
+            assertTrue(glow.inAnimation.duration in 120L..225L)
+            val overlay = (glow.currentView as TextView).text as Spanned
+            val band = overlay.getSpans(0, overlay.length, ForegroundColorSpan::class.java)
+                .single { it.foregroundColor == app.getColor(R.color.widget_word) }
+            assertEquals(6, overlay.getSpanStart(band))
+        }
+        val hard = song.copy(cue = song.cue!!.copy(soft = false))
+        WidgetRenderer.changes(app, frame, hard, lyrics = true, progress = false)
+            .transported().reapply(app, root)
+        assertEquals(View.GONE, glow.visibility)
+        assertFalse(glow.isFlipping)
+    }
+
+    @Test fun launcherShortcutResolvesToTheWidgetRequest() {
+        val shortcut = app.getSystemService(android.content.pm.ShortcutManager::class.java)!!
+            .manifestShortcuts.single { it.id == "arris_add_lyrics" }
+        assertTrue(shortcut.isEnabled)
+        assertEquals(app.packageName, shortcut.intent?.component?.packageName)
+        assertEquals(WidgetPinActivity::class.java.name, shortcut.intent?.component?.className)
+    }
+
     @Test fun captureNativeWidgetGallery() {
         val night = app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         val sea = song.copy(title = "潮汐", artist = "岛屿电台", artwork = seaCover(),
@@ -199,7 +230,7 @@ class WidgetReviewTest {
             scenario.onActivity { activity ->
                 fun px(dp: Int) = (app.resources.displayMetrics.density * dp).roundToInt()
                 val board = FrameLayout(activity)
-                board.setBackgroundColor(if (night) 0xFF081C19.toInt() else 0xFFBCCBBE.toInt())
+                board.setBackgroundColor(if (night) 0xFF080F18.toInt() else 0xFFCED9D9.toInt())
                 fun add(x: Int, y: Int, w: Int, h: Int, state: WidgetSnapshot) {
                     val view = render(activity, WidgetFrame(w, h), state)
                     board.addView(view, FrameLayout.LayoutParams(px(w), px(h)).apply {

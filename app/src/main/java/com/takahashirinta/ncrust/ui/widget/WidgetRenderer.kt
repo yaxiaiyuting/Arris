@@ -98,7 +98,11 @@ internal object WidgetRenderer {
         fun dp(value: Int) = (value * metrics.density).roundToInt()
         rv.setViewPadding(R.id.widget_content, dp(inset), dp(vertical),
             dp((inset - 3).coerceAtLeast(2)), dp(vertical))
-        rv.setInt(R.id.widget_accent, "setColorFilter", snapshot.accent)
+        if (Build.VERSION.SDK_INT >= 31) {
+            val night = context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+            val dark = large || night == android.content.res.Configuration.UI_MODE_NIGHT_YES
+            rv.setImageViewBitmap(R.id.widget_accent, WidgetBackground.image(frame, snapshot.accent, dark))
+        }
         rv.setOnClickPendingIntent(R.id.widget_root, WidgetIntents.openApp(context))
         rv.setContentDescription(R.id.widget_root, strings.widgetOpenApp)
 
@@ -112,7 +116,7 @@ internal object WidgetRenderer {
                 resize(R.id.widget_cover, cover)
             } else {
                 val cover = when {
-                    frame.square -> minOf(frame.width - 38, frame.height - 2 * vertical - 44).coerceIn(46, 102)
+                    frame.square -> minOf(frame.width - 38, frame.height - 2 * vertical - 61).coerceIn(35, 102)
                     frame.spacious -> 60
                     else -> (frame.height - 2 * vertical - 44).coerceIn(48, 64)
                 }
@@ -178,23 +182,27 @@ internal object WidgetRenderer {
                 rv.setTextViewTextSize(R.id.widget_duration, COMPLEX_UNIT_DIP, timerSize)
             }
             if (frame.secondLine) rv.setTextViewTextSize(R.id.widget_next_line, COMPLEX_UNIT_DIP, 13 * scale)
-            rv.setTextViewTextSize(R.id.widget_lyric, COMPLEX_UNIT_DIP, lyricSize(frame) * scale)
         }
-        rv.bindChanges(context, frame, snapshot, strings, lyrics = true, progress = true)
+        val size = lyricSize(frame) * scale
+        for (id in intArrayOf(R.id.widget_lyric, R.id.widget_light_a, R.id.widget_light_b)) {
+            rv.setTextViewTextSize(id, COMPLEX_UNIT_DIP, size)
+            rv.setTextColor(id, context.getColor(if (large) R.color.widget_cream else R.color.widget_ink))
+        }
+        rv.bindChanges(context, frame, snapshot, lyrics = true, progress = true, slot = 0)
         return rv
     }
 
     /** Launcher merges this into its last full view. Never include an image or a pending intent here. */
     fun changes(
-        context: Context, frame: WidgetFrame, snapshot: WidgetSnapshot, strings: WidgetStrings,
-        lyrics: Boolean, progress: Boolean,
+        context: Context, frame: WidgetFrame, snapshot: WidgetSnapshot,
+        lyrics: Boolean, progress: Boolean, slot: Int = 0,
     ): RemoteViews = RemoteViews(context.packageName, layoutResFor(frame)).apply {
-        bindChanges(context, frame, snapshot, strings, lyrics, progress)
+        bindChanges(context, frame, snapshot, lyrics, progress, slot)
     }
 
     private fun RemoteViews.bindChanges(
-        context: Context, frame: WidgetFrame, snapshot: WidgetSnapshot, strings: WidgetStrings,
-        lyrics: Boolean, progress: Boolean,
+        context: Context, frame: WidgetFrame, snapshot: WidgetSnapshot,
+        lyrics: Boolean, progress: Boolean, slot: Int,
     ) {
         if (progress && frame.size == WidgetSize.LARGE) {
             WidgetProgressSpec.values(snapshot.positionMs, snapshot.durationMs)?.let {
@@ -202,14 +210,27 @@ internal object WidgetRenderer {
                 setTextViewText(R.id.widget_elapsed, WidgetTextFormat.formatTime(snapshot.positionMs))
             }
         }
-        if (!lyrics || frame.size == WidgetSize.SMALL) return
+        if (!lyrics) return
         val cue = snapshot.cue
-        val styled = cue?.let { WidgetLyricText.style(context, it, frame, lyricSize(frame) * textScale(context, frame)) }
-        if (frame.size == WidgetSize.MEDIUM) {
-            setTextViewText(R.id.widget_artist, styled ?: WidgetTextFormat.artistOrFallback(snapshot.artist, strings.widgetUnknownArtist))
-        } else {
-            setTextViewText(R.id.widget_lyric, styled ?: "")
-            visible(R.id.widget_lyric, cue != null)
+        val fade = cue?.soft == true && snapshot.isPlaying && android.animation.ValueAnimator.areAnimatorsEnabled()
+        val label = cue?.let {
+            WidgetLyricText.style(context, it, frame, lyricSize(frame) * textScale(context, frame), fade)
+        }
+        setTextViewText(R.id.widget_lyric, label?.base ?: "")
+        visible(R.id.widget_lyric_line, cue != null)
+        visible(R.id.widget_lyric, cue != null)
+        visible(R.id.widget_glow, fade)
+        if (fade) {
+            // Only the illuminated word changes opacity. The line below stays readable even
+            // if an OEM disables view animations, pauses the launcher, or skips a frame.
+            setTextViewText(if (slot == 0) R.id.widget_light_a else R.id.widget_light_b, label?.light ?: "")
+            setInt(R.id.widget_glow, "setDisplayedChild", slot)
+        }
+        if (frame.size == WidgetSize.MEDIUM) visible(R.id.widget_artist, cue == null)
+        if (frame.size == WidgetSize.SMALL && !frame.square && frame.width < 152) {
+            visible(R.id.widget_cover, cue == null)
+        }
+        if (frame.size == WidgetSize.LARGE) {
             if (frame.spacious) {
                 visible(R.id.widget_interlude, cue == null && snapshot.durationMs > 0L)
                 val next = cue?.next?.takeIf { frame.secondLine }
@@ -224,7 +245,8 @@ internal object WidgetRenderer {
 
     private fun lyricSize(frame: WidgetFrame): Int = when {
         frame.spacious -> 18
-        frame.size == WidgetSize.MEDIUM -> 11
+        frame.square -> if (frame.height >= 130) 13 else 11
+        frame.size != WidgetSize.LARGE -> if (frame.height >= 60) 12 else 11
         frame.height < 118 -> 14
         else -> 15
     }
@@ -235,6 +257,7 @@ internal object WidgetRenderer {
             frame.spacious && frame.height >= 224 -> 1.4f
             frame.spacious -> 1.2f
             frame.size == WidgetSize.LARGE -> ((frame.height - 2) / 114f).coerceIn(1f, 1.25f)
+            frame.square && frame.height < 130 -> 1.1f
             frame.height >= 54 -> 1.25f
             else -> 1.08f
         }
@@ -244,36 +267,62 @@ internal object WidgetRenderer {
 
 /** Supported framework spans survive the RemoteViews parcel, unlike a custom text renderer. */
 internal object WidgetLyricText {
-    fun style(context: Context, cue: WidgetCue, frame: WidgetFrame, textDp: Float): CharSequence {
-        if (!cue.timed) return cue.text.take(180)
+    data class Label(val base: CharSequence, val light: CharSequence? = null)
+
+    fun style(context: Context, cue: WidgetCue, frame: WidgetFrame, textDp: Float, fade: Boolean): Label {
+        if (!cue.timed) return Label(cue.text.take(180))
         val large = frame.size == WidgetSize.LARGE
         val available = when {
             frame.spacious -> frame.width - 36
             large -> frame.width - 114
-            else -> frame.width - if (frame.width >= 300 && frame.height >= 54) 213 else 194
-        }
-        // Use dp in both the paint and the width. Keep the highlighted word in view on long lines.
-        val paint = TextPaint().apply {
-            textSize = textDp
-            typeface = if (large) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            frame.square -> frame.width - 20
+            frame.size == WidgetSize.SMALL -> frame.width - when {
+                frame.width < 152 -> 52
+                frame.height < 54 -> 86
+                else -> 111
+            }
+            else -> frame.width - if (frame.width >= 300 && frame.height >= 54) 214 else 198
         }
         val width = available.coerceAtLeast(32).toFloat()
-        val end = cue.activeEnd.coerceIn(0, cue.text.length)
+        val paint = TextPaint().apply {
+            textSize = textDp
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val text = cue.text
+        val end = cue.activeEnd.coerceIn(0, text.length)
+        // Page by phrase on a narrow launcher. A sliding one-character window would move
+        // every glyph under the outgoing light on each beat.
         var start = 0
-        if (end > 0 && paint.measureText(cue.text, 0, end) > width - textDp) {
-            val count = paint.breakText(cue.text, 0, end, false, (width * .62f).coerceAtLeast(textDp), null)
-            start = minOf(end - count, cue.sungEnd).coerceIn(0, end)
-            if (start in 1 until cue.text.length && cue.text[start].isLowSurrogate()) start--
+        if (end > 0 && paint.measureText(text, 0, end) > width - textDp) {
+            val capacity = (width - textDp * 1.2f).coerceAtLeast(textDp)
+            while (start < end) {
+                val count = paint.breakText(text, start, end, true, capacity, null)
+                if (start + count >= end) break
+                var boundary = start + count
+                if (boundary > start && text[boundary].isLowSurrogate()) boundary--
+                if (boundary <= start) boundary = start + Character.charCount(text.codePointAt(start))
+                start = minOf(boundary, cue.sungEnd.coerceIn(0, end))
+                if (start == cue.sungEnd || count == 0) break
+            }
         }
-        val label = SpannableString(cue.text.substring(start, minOf(cue.text.length, start + 180)))
-        fun span(from: Int, to: Int, color: Int) {
-            val left = (from - start).coerceIn(0, label.length)
-            val right = (to - start).coerceIn(0, label.length)
-            if (right > left) label.setSpan(ForegroundColorSpan(context.getColor(color)), left, right, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (start in 1 until text.length && text[start].isLowSurrogate()) start--
+        var limit = minOf(text.length, start + 180)
+        if (limit < text.length && text[limit].isLowSurrogate()) limit--
+        val sub = text.substring(start, limit)
+        val base = SpannableString(sub)
+        val light = if (fade) SpannableString(sub) else null
+        fun span(from: Int, to: Int, color: Int, lit: Int = android.graphics.Color.TRANSPARENT) {
+            val left = (from - start).coerceIn(0, base.length)
+            val right = (to - start).coerceIn(0, base.length)
+            if (right <= left) return
+            base.setSpan(ForegroundColorSpan(context.getColor(color)), left, right, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            light?.setSpan(ForegroundColorSpan(lit), left, right, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
+        val active = if (large) R.color.widget_sun else R.color.widget_word
+        val pending = if (large) R.color.widget_pending else R.color.widget_pending_ink
         span(start, cue.sungEnd, if (large) R.color.widget_mint else R.color.widget_ink)
-        span(cue.sungEnd, end, if (large) R.color.widget_sun else R.color.widget_word)
-        span(end, cue.text.length, if (large) R.color.widget_mist else R.color.widget_muted)
-        return label
+        span(cue.sungEnd, end, if (fade) pending else active, context.getColor(active))
+        span(end, text.length, if (large) R.color.widget_mist else R.color.widget_muted)
+        return Label(base, light)
     }
 }

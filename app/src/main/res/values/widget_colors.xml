@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="widget_paper">#F7F7EC</color>
-    <color name="widget_paper_end">#D7E5D4</color>
-    <color name="widget_ink">#173D31</color>
-    <color name="widget_muted">#405F51</color>
-    <color name="widget_button">#184637</color>
-    <color name="widget_button_ink">#FAF9EC</color>
-    <color name="widget_shell">#1B4A40</color>
-    <color name="widget_shell_end">#102F2A</color>
-    <color name="widget_mint">#D8F2BE</color>
-    <color name="widget_cream">#FFFCF0</color>
-    <color name="widget_mist">#B3CDC2</color>
-    <color name="widget_sun">#FFCC84</color>
-    <color name="widget_word">#954016</color>
+    <color name="widget_paper">#F7F8F8</color>
+    <color name="widget_paper_end">#EAF1EE</color>
+    <color name="widget_ink">#0C2326</color>
+    <color name="widget_muted">#39585C</color>
+    <color name="widget_button">#102C32</color>
+    <color name="widget_button_ink">#F6FFFB</color>
+    <color name="widget_shell">#172D32</color>
+    <color name="widget_shell_end">#08141D</color>
+    <color name="widget_mint">#E4FBF3</color>
+    <color name="widget_cream">#FBFFFF</color>
+    <color name="widget_mist">#AEC2C4</color>
+    <color name="widget_sun">#FFD49F</color>
+    <color name="widget_word">#A03B13</color>
+    <color name="widget_pending">#CDDCDD</color>
+    <color name="widget_pending_ink">#294A50</color>
 </resources>

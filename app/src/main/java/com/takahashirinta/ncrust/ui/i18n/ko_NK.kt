@@ -729,6 +729,9 @@ scanConnecting = "평판에 연결중…",
 
         // v3.3.0 · 바탕화면 재생카드（App Widget）。
         widget = WidgetStrings(
+            widgetAdd = "가사 위젯 추가",
+            widgetFeatures = "표지, 실시간 가사 및 재생 조작",
+            widgetManual = "홈 화면의 빈 공간을 길게 누르고 위젯이나 카드를 여세요. Android 위젯에서 Arris를 찾아 홈 화면으로 끌어 놓으세요.",
             widgetEmpty = "재생중인 곡이 없습니다",
             widgetUnknownTitle = "알수 없는 곡",
             widgetUnknownArtist = "알수 없는 가수",

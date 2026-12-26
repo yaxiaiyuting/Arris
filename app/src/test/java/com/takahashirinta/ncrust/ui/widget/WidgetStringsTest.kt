@@ -44,10 +44,13 @@ class WidgetStringsTest {
     )
 
     @Test
-    fun `八种语言的八条卡片文案全部非空`() {
+    fun `八种语言的十一条卡片文案全部非空`() {
         presets.forEach { (code, strings) ->
             val w = strings.widget
             val fields = listOf(
+                "widgetAdd" to w.widgetAdd,
+                "widgetFeatures" to w.widgetFeatures,
+                "widgetManual" to w.widgetManual,
                 "widgetEmpty" to w.widgetEmpty,
                 "widgetUnknownTitle" to w.widgetUnknownTitle,
                 "widgetUnknownArtist" to w.widgetUnknownArtist,

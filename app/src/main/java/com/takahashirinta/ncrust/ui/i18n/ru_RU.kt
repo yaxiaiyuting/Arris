@@ -732,6 +732,9 @@ val ruRU = Strings(
 
         // v3.3.0 · карточка воспроизведения на рабочем столе (App Widget).
         widget = WidgetStrings(
+            widgetAdd = "Добавить виджет с текстом",
+            widgetFeatures = "Обложка, текст песни и управление",
+            widgetManual = "Нажмите и удерживайте пустое место на главном экране. Откройте виджеты или карточки, найдите Arris среди виджетов Android и перетащите его на главный экран.",
             widgetEmpty = "Ничего не играет",
             widgetUnknownTitle = "Неизвестный трек",
             widgetUnknownArtist = "Неизвестный исполнитель",

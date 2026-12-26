@@ -721,6 +721,9 @@ val en = Strings(
 
         // v3.3.0 · desktop playback card (App Widget).
         widget = WidgetStrings(
+            widgetAdd = "Add lyric widget",
+            widgetFeatures = "Cover art, live lyrics and playback controls",
+            widgetManual = "Touch and hold an empty space on your home screen. Open Widgets or Cards, find Arris under Android widgets, then drag it home.",
             widgetEmpty = "Nothing playing",
             widgetUnknownTitle = "Unknown track",
             widgetUnknownArtist = "Unknown artist",

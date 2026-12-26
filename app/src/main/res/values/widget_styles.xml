@@ -24,7 +24,6 @@
     <style name="ArrisWidgetLyric" parent="ArrisWidgetTitle">
         <item name="android:textColor">@color/widget_cream</item>
         <item name="android:textSize">18sp</item>
-        <item name="android:visibility">gone</item>
     </style>
     <style name="ArrisWidgetTimer" parent="ArrisWidgetLabel">
         <item name="android:layout_width">wrap_content</item>

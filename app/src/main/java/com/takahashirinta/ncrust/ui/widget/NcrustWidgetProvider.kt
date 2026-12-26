@@ -96,7 +96,6 @@ class NcrustWidgetProvider : AppWidgetProvider() {
             val ids = widgetIds(app, manager, now)
             if (ids.isEmpty()) return null
             var maxCover = 0
-            var lyricsVisible = false
             val landscape = app.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             ids.forEach { id ->
                 var frame = WidgetStateStore.frameFor(id)
@@ -105,7 +104,6 @@ class NcrustWidgetProvider : AppWidgetProvider() {
                     WidgetStateStore.resize(id, frame)
                 }
                 maxCover = maxOf(maxCover, frame.coverDp)
-                lyricsVisible = lyricsVisible || frame.size != WidgetSize.SMALL
             }
 
             val metrics = app.resources.displayMetrics
@@ -121,13 +119,13 @@ class NcrustWidgetProvider : AppWidgetProvider() {
             val preview = retained?.artwork ?: WidgetArtwork.preview(
                 artwork, WidgetArtworkPolicy.targetPx(maxCover, metrics.density), metrics.densityDpi,
             )
-            val visible = interactive || !isPlaying
-            val moment = if (visible && lyricsVisible) lyric() else null
+            val visible = interactive || !showPause
+            val moment = if (visible) lyric() else null
             val snapshot = WidgetSnapshot(
                 hasContent = songId > 0L || (title.isNotBlank() && artist.isNotBlank()),
                 songId = songId, trackTag = trackTag, title = title, artist = artist,
                 isPlaying = isPlaying, showPause = showPause,
-                positionMs = if (!visible && sameTrack && previous?.isPlaying == true) previous.positionMs
+                positionMs = if (!visible && sameTrack && previous?.showPause == true) previous.positionMs
                     else positionMs.coerceAtLeast(0L),
                 durationMs = durationMs.coerceAtLeast(0L), artwork = preview, artworkTag = artworkTag,
                 accent = retained?.accent ?: accent,
@@ -211,16 +209,22 @@ class NcrustWidgetProvider : AppWidgetProvider() {
                         sameTarget = previous?.size == key.size,
                         secSinceLastShip = since.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
                     ))
+                val change = previous?.cue != key.cue
+                val slot = when {
+                    full || key.cue?.soft != true || !snapshot.isPlaying -> 0
+                    change -> 1 - WidgetStateStore.lightSlot(id)
+                    else -> WidgetStateStore.lightSlot(id)
+                }
                 if (full) {
                     manager.updateAppWidget(id, WidgetRenderer.build(context, frame, snapshot, strings))
                 } else {
                     manager.partiallyUpdateAppWidget(id, WidgetRenderer.changes(
-                        context, frame, snapshot, strings, lyrics = previous?.cue != key.cue,
-                        progress = progressChanged,
+                        context, frame, snapshot, lyrics = change,
+                        progress = progressChanged, slot = slot,
                     ))
                 }
                 // Commit only after Binder succeeds. A failed first update must retry with a cover.
-                WidgetStateStore.record(id, key, full, now)
+                WidgetStateStore.record(id, key, full, now, slot)
             }.onFailure {
                 WidgetStateStore.forget(id)
                 Log.w(TAG, "Unable to update widget $id", it)
