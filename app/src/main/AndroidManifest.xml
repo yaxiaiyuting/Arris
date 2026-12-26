@@ -66,6 +66,8 @@
 
         <activity
             android:name=".ui.widget.WidgetPinActivity"
+            android:label="@string/widget_shortcut_long"
+            android:icon="@drawable/widget_shortcut_icon"
             android:excludeFromRecents="true"
             android:exported="true"
             android:taskAffinity=""
