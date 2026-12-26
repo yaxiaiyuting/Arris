@@ -172,14 +172,21 @@ class ArrisVisualReviewTest {
         }
     }
 
-    private fun assertFullLabel(label: String) {
+    private fun assertFullLabel(label: String, singleLine: Boolean = false) {
         compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { getLayout ->
                 val layouts = mutableListOf<TextLayoutResult>()
                 assertTrue(getLayout(layouts))
                 val layout = layouts.single()
-                assertTrue("Clipped label: $label", !layout.hasVisualOverflow &&
-                    (0 until layout.lineCount).none(layout::isLineEllipsized))
+                if (singleLine) assertTrue("Wrapped label: $label", layout.lineCount == 1)
+                // BasicText semantics can report the parent's width for the paragraph
+                // even when the label wraps its content. Check the actual lines instead.
+                assertTrue("Clipped label: $label", !layout.multiParagraph.didExceedMaxLines &&
+                    layout.multiParagraph.height <= layout.size.height + 1 &&
+                    (0 until layout.lineCount).all { line ->
+                        !layout.isLineEllipsized(line) &&
+                            layout.getLineRight(line) - layout.getLineLeft(line) <= layout.size.width + 1
+                    })
             }
     }
 
@@ -407,6 +414,28 @@ class ArrisVisualReviewTest {
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(zhCN.stats.clearLabel))
         compose.onNodeWithText(zhCN.stats.clearLabel).performClick()
         compose.runOnIdle { assertTrue(clear) }
+    }
+
+    @Test fun fiveEnglishTabsStayLegibleAtLargeFontScale() {
+        val items = listOf(
+            Icons.Default.Home to en.browse.discoverTab,
+            Icons.Default.LibraryMusic to en.browse.library,
+            Icons.Default.Search to en.tabSearch,
+            Icons.Default.Person to en.browse.profileTab,
+            Icons.Default.BarChart to en.browse.statsTab,
+        )
+        show(dark = true, scale = 1.6f) {
+            val pager = rememberPagerState { items.size }
+            Box(Modifier.statusBarsPadding().width(320.dp).height(56.dp)) {
+                ArrisBottomNav(items, pager) { pager.requestScrollToPage(it) }
+            }
+        }
+        items.forEachIndexed { index, (_, label) ->
+            val tab = compose.onNodeWithText(label)
+            if (index > 0) tab.performClick()
+            tab.assertIsSelected()
+            assertFullLabel(label, singleLine = true)
+        }
     }
 
     @Test fun tabSelectionFollowsThePager() {

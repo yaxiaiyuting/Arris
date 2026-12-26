@@ -40,8 +40,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.R
@@ -204,6 +208,30 @@ internal fun ArrisButton(text: String, modifier: Modifier = Modifier, primary: B
 }
 
 @Composable
+internal fun widestBoldLabel(labels: List<String>, size: TextUnit): Dp {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    return remember(labels, size, density, measurer) {
+        val style = TextStyle(fontSize = size, fontWeight = FontWeight.Bold)
+        val widest = labels.maxOfOrNull { measurer.measure(it, style, maxLines = 1).size.width } ?: 0
+        with(density) { widest.toDp() }
+    }
+}
+
+/** Fit the selected weight once so changing tabs never moves or resizes the labels. */
+@Composable
+internal fun fittedTabSize(labels: List<String>, width: Dp, size: TextUnit, ceiling: Dp = Dp.Infinity): TextUnit {
+    val density = LocalDensity.current
+    if (density.fontScale <= 1f) return size
+    val widest = widestBoldLabel(labels, size).coerceAtLeast(1.dp)
+    return with(density) {
+        // Preserve large type where space permits. Never go below the unscaled size.
+        val fraction = (width / widest).coerceIn(0f, 1f)
+        (size.toDp() * fraction).coerceIn(size.value.dp, ceiling).toSp()
+    }
+}
+
+@Composable
 internal fun ArrisBottomNav(
     items: List<Pair<ImageVector, String>>,
     pagerState: PagerState,
@@ -214,6 +242,10 @@ internal fun ArrisBottomNav(
     val selected = pagerState.currentPage
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp)) {
+        // The icon occupies 28 dp of a 48 dp tab. Leave a gutter between adjacent labels.
+        val labels = remember(items) { items.map { it.second } }
+        val labelSize = fittedTabSize(labels, maxWidth / items.size - 8.dp, 11.sp, 15.dp)
+        val lineHeight = if (LocalDensity.current.fontScale <= 1f) 16.sp else 1.25.em
         Box(
             Modifier.align(Alignment.TopStart)
                 .width(maxWidth / items.size)
@@ -245,7 +277,7 @@ internal fun ArrisBottomNav(
             items.forEachIndexed { index, (icon, label) ->
                 val active = selected == index
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().clip(AppShapes.large)
+                    Modifier.weight(1f).fillMaxHeight().clip(AppShapes.small)
                         .singleShotClick(role = Role.Tab, selected = active) { onSelect(index) },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -258,7 +290,7 @@ internal fun ArrisBottomNav(
                             MetroIcon(icon, null, tint = ink, sizeDp = if (active) 23.dp else 21.dp)
                         }
                         MetroText(label, color = ink,
-                            style = TextStyle(fontSize = 11.sp, lineHeight = 16.sp,
+                            style = TextStyle(fontSize = labelSize, lineHeight = lineHeight,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
