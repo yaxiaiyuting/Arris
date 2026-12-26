@@ -22,7 +22,9 @@ import com.takahashirinta.ncrust.ui.screen.StatsContent
 import java.util.TimeZone
 import com.takahashirinta.ncrust.ui.i18n.zhCN
 import com.takahashirinta.ncrust.ui.screen.LibraryScreen
+import com.takahashirinta.ncrust.ui.settings.PREFS_SETTINGS
 import com.takahashirinta.ncrust.ui.settings.SettingsGroup
+import com.takahashirinta.ncrust.ui.settings.WidgetSettings
 import com.takahashirinta.ncrust.network.PlaylistApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
@@ -144,6 +146,30 @@ class ArrisVisualReviewTest {
         compose.onNodeWithText(settingsGroupTitle(zhCN, SettingsGroup.ACCOUNT)).performClick()
         compose.runOnIdle { assertTrue(opened == SettingsGroup.ACCOUNT) }
     }
+
+    @Test fun consumingTheWidgetHintElsewhereUpdatesAnOpenProfile() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = context.getSharedPreferences(PREFS_SETTINGS, android.content.Context.MODE_PRIVATE)
+        val previous = prefs.all[WidgetSettings.HINT_USED] as? Boolean
+        try {
+            prefs.edit().remove(WidgetSettings.HINT_USED).apply()
+            var opened: SettingsGroup? = null
+            showTab { UserScreen(onOpenSettingsGroup = { opened = it }) }
+            val hint = compose.onNodeWithText(zhCN.widget.widgetAdd)
+            hint.assertIsDisplayed().assertHasClickAction()
+            // The shortcut and settings page write this while the profile remains composed.
+            compose.runOnIdle { prefs.edit().putBoolean(WidgetSettings.HINT_USED, true).apply() }
+            hint.assertDoesNotExist()
+            compose.onNodeWithText(zhCN.widget.widgetTitle).performScrollTo().assertIsDisplayed().performClick()
+            compose.runOnIdle { assertTrue(opened == SettingsGroup.WIDGET) }
+        } finally {
+            val edit = prefs.edit()
+            if (previous == null) edit.remove(WidgetSettings.HINT_USED)
+            else edit.putBoolean(WidgetSettings.HINT_USED, previous)
+            edit.apply()
+        }
+    }
+
     @Test fun clearingOneSearchHistorySectionKeepsTheOtherSectionVisible() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val prefs = context.getSharedPreferences("search_history", android.content.Context.MODE_PRIVATE)

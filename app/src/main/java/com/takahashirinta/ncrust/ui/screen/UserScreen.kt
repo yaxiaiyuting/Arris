@@ -21,6 +21,7 @@
 
 package com.takahashirinta.ncrust.ui.screen
 
+import android.content.SharedPreferences
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -53,6 +54,7 @@ import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -169,13 +171,18 @@ fun UserScreen(
             }
             item(key = "user.add.widget") {
                 val context = LocalContext.current
-                val prefs = remember { context.getSharedPreferences(PREFS_SETTINGS, 0) }
-                var used by remember { mutableStateOf(prefs.getBoolean(WidgetSettings.HINT_USED, false)) }
+                val prefs = remember(context) { context.getSharedPreferences(PREFS_SETTINGS, 0) }
+                var used by remember(prefs) { mutableStateOf(prefs.getBoolean(WidgetSettings.HINT_USED, false)) }
                 if (!used) {
-                    WidgetAddCard(strings.widget.widgetFeatures) {
-                        used = true
-                        requestLyricsWidget(context)
+                    // The widget page or launcher shortcut can consume the hint over this tab.
+                    DisposableEffect(prefs) {
+                        val listener = SharedPreferences.OnSharedPreferenceChangeListener { store, key ->
+                            if (key == WidgetSettings.HINT_USED) used = store.getBoolean(key, false)
+                        }
+                        prefs.registerOnSharedPreferenceChangeListener(listener)
+                        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
                     }
+                    WidgetAddCard(strings.widget.widgetFeatures) { requestLyricsWidget(context) }
                 }
             }
             item(key = "settings.groups") {
