@@ -134,6 +134,7 @@ internal data class WidgetFrame(val width: Int, val height: Int, val landscape: 
 
     val size = WidgetSizeResolver.resolve(width, height)
     val square = size == WidgetSize.SMALL && width >= 110 && height >= 110
+    val lyricsReplaceCover = size == WidgetSize.SMALL && !square && width < 152
     val spacious = size == WidgetSize.LARGE && height >= 156
     val secondLine = spacious && height >= 190
     val coverDp = when {

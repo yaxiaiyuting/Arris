@@ -176,6 +176,10 @@ internal object WidgetRenderer {
             val artistSize = if (large && frame.height >= 118) 12 else 11
             rv.setTextViewTextSize(R.id.widget_artist, COMPLEX_UNIT_DIP, artistSize * scale)
         }
+        // A launcher can reuse the strip that hid its cover before it was widened.
+        if (frame.size == WidgetSize.SMALL && !frame.square && !frame.lyricsReplaceCover) {
+            rv.visible(R.id.widget_cover, true)
+        }
         if (snapshot.artwork == null) rv.setImageViewResource(R.id.widget_cover, R.drawable.widget_sleeve)
         else rv.setImageViewBitmap(R.id.widget_cover, snapshot.artwork)
 
@@ -245,7 +249,7 @@ internal object WidgetRenderer {
             setInt(R.id.widget_glow, "setDisplayedChild", slot)
         }
         if (frame.size == WidgetSize.MEDIUM) visible(R.id.widget_artist, cue == null)
-        if (frame.size == WidgetSize.SMALL && !frame.square && frame.width < 152) {
+        if (frame.lyricsReplaceCover) {
             visible(R.id.widget_cover, cue == null)
         }
         if (frame.size == WidgetSize.LARGE) {
@@ -295,7 +299,7 @@ internal object WidgetLyricText {
             large -> frame.width - 114
             frame.square -> frame.width - 20
             frame.size == WidgetSize.SMALL -> frame.width - when {
-                frame.width < 152 -> 52
+                frame.lyricsReplaceCover -> 52
                 frame.height < 54 -> 86
                 else -> 111
             }

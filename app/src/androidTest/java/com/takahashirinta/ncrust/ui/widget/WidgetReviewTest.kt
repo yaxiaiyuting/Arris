@@ -131,6 +131,24 @@ class WidgetReviewTest {
         }
     }
 
+    @Test fun wideningTheSameLyricStripRestoresItsCover() = instrumentation.runOnMainSync {
+        val narrow = WidgetFrame(151, 60)
+        val wide = WidgetFrame(152, 60)
+        val state = song.copy(artwork = seaCover())
+        val root = render(app, narrow, state)
+        val cover = root.findViewById<ImageView>(R.id.widget_cover)
+        assertEquals(View.GONE, cover.visibility)
+        WidgetRenderer.build(app, wide, state, strings).transported().reapply(app, root)
+        assertEquals(View.VISIBLE, cover.visibility)
+        assertTrue(cover.drawable is BitmapDrawable)
+        assertTrue(root.findViewById<View>(R.id.widget_play).hasOnClickListeners())
+        WidgetRenderer.build(app, narrow, state, strings).transported().reapply(app, root)
+        assertEquals(View.GONE, cover.visibility)
+        WidgetRenderer.changes(app, narrow, state.copy(cue = null), lyrics = true, progress = false)
+            .transported().reapply(app, root)
+        assertEquals(View.VISIBLE, cover.visibility)
+    }
+
     @Test fun partialUpdateMovesWordAndKeepsCoverAndControls() = instrumentation.runOnMainSync {
         val frame = WidgetFrame(340, 205)
         val cover = seaCover()
