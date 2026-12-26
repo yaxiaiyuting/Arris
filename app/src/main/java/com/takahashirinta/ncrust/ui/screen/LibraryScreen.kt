@@ -34,13 +34,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
@@ -60,8 +57,15 @@ import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
 import com.takahashirinta.ncrust.ui.ResponsiveContent
 import io.github.takahashirinta.kanesumi.anim.sokuou.MetroDefault
 import io.github.takahashirinta.kanesumi.anim.sokuou.rememberMetroFlingBehavior
-import io.github.takahashirinta.kanesumi.controls.MetroProgressIndicator
-import io.github.takahashirinta.kanesumi.controls.MetroTextField
+import com.takahashirinta.ncrust.ui.components.ArrisMasthead
+import com.takahashirinta.ncrust.ui.components.ArrisSearchField
+import com.takahashirinta.ncrust.ui.components.ArrisShortcut
+import com.takahashirinta.ncrust.ui.components.EmptyCollection
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalDensity
+import com.takahashirinta.ncrust.ui.HeightClass
+import com.takahashirinta.ncrust.ui.LocalHeightClass
+import com.takahashirinta.ncrust.ui.i18n.browse
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
 import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
@@ -128,6 +132,9 @@ fun LibraryScreen(
     currentSongId: Long = -1L,
     // 会话失效横幅点击 → 走现有登录流程（窄屏网页登录 / 宽屏扫码）。
     onRelogin: () -> Unit = {},
+    onOpenSearch: (() -> Unit)? = null,
+    openOffline: Boolean = false,
+    onOfflineOpened: () -> Unit = {},
     active: Boolean = true,
 ) {
     val context = LocalContext.current
@@ -153,7 +160,15 @@ fun LibraryScreen(
     var likedTotal by remember { mutableIntStateOf(
         maxOf(LibraryManager.getLikedSongIds(context).size, savedSongs.size)
     ) }
-    var selectedCategory by remember { mutableIntStateOf(0) }
+    var selectedCategory by rememberSaveable { mutableIntStateOf(0) }
+    // Consume this explicit destination only after the library is the settled tab.
+    LaunchedEffect(openOffline, active) {
+        if (openOffline && active) {
+            selectedCategory = 3
+            headerState.snapToEnds(direction = 1)
+            onOfflineOpened()
+        }
+    }
     // 库页「单曲」tab 的搜索关键词。
     //
     // 与下面的 `albumSourceFilter` 同一条理由：状态提到页面级，而不是写在 `0 ->` 分支里 ——
@@ -194,6 +209,7 @@ fun LibraryScreen(
     var playlists by remember { mutableStateOf<List<PlaylistApi.PlaylistInfo>>(emptyList()) }
     var isLoadingPlaylists by remember { mutableStateOf(false) }
     var playlistError by remember { mutableStateOf<String?>(null) }
+    var needsLogin by remember { mutableStateOf(false) }
     // v2.3.0 · B：本地歌单（可编辑、只加不减 + tombstone）。它**不依赖任何网络状态** ——
     // 本地歌单存在的意义之一就是「ncm/QQ 都挂了也能看到自己的歌单」。
     var localPlaylists by remember { mutableStateOf(LocalPlaylistStore.readPlaylists(context)) }
@@ -213,9 +229,10 @@ fun LibraryScreen(
         coroutineScope.launch {
             isLoadingPlaylists = true
             playlistError = null
+            needsLogin = false
             try {
                 if (!CookieManager.hasCookie(context)) {
-                    playlistError = strings.notLoggedInForPlaylists
+                    needsLogin = true
                 } else {
                     val started = CookieManager.snapshot()
                     val userId = PlaylistApi.getCurrentUserId()
@@ -224,9 +241,8 @@ fun LibraryScreen(
                     if (live.loginGeneration == started.loginGeneration) CookieManager.ifCurrent(live) { playlists = result }
                 }
             } catch (e: Exception) {
-                playlistError = if (!CookieManager.hasCookie(context))
-                    strings.notLoggedInForPlaylists
-                else strings.loadFailed(e.message)
+                needsLogin = !CookieManager.hasCookie(context)
+                if (!needsLogin) playlistError = strings.loadFailed(e.message)
             } finally {
                 isLoadingPlaylists = false
             }
@@ -322,59 +338,21 @@ fun LibraryScreen(
     // v3.9.0：`collapsingHeaderScroll` 挂在**整页最外层**。它只在滚动位移里消费「表头那一段」，
     // 点按（tab / 快捷入口 / 列表行）根本不经过嵌套滚动，所以不会吃掉点击。
     Box(modifier = Modifier.fillMaxSize().collapsingHeaderScroll(headerState)) {
-    ResponsiveContent {
-        // 背景由 MainScreen 外层 Box 统一填充，此处不重复画一层
-        //
-        // `statusBarsPadding()` 从「页头」上移到**整列**（v3.9.0）。理由：表头收起到底时页面最上面
-        // 就是列表，若留白仍挂在页头身上，它会跟着表头一起滑走 —— 列表第一行会钻到状态栏底下。
-        // 挂在整列上 ⇒ 展开态与改动前**逐像素相同**（页头本来就是这一列的第一个子节点），
-        // 收起态列表也从状态栏下沿开始。
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-            // ── 可收起表头（v3.9.0）────────────────────────────────────────────────
-            // 整块一起上滑滑出、被裁掉；收起的只是它的**布局高度**，子节点尺寸与内部排版不变，
-            // 所以 tab 条是完整地滑走的，不会被拦腰截断（机制见 CollapsingHeader.kt 的 KDoc）。
-            // 多包一层 Column 不引入任何间距（Column 默认无间隔），四个子节点的排布与改动前一致。
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .collapsingHeader(headerState)
-            ) {
-                // Groove 风大字页头。
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp)
+    ResponsiveContent(tabRoot = true) {
+        val copy = strings.browse
+        val compact = LocalHeightClass.current != HeightClass.Regular || LocalDensity.current.fontScale >= 1.5f
+        Column(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxWidth().collapsingHeader(headerState)) {
+                ArrisMasthead(copy.library)
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    androidx.compose.foundation.layout.Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    ) {
-                        MetroText(
-                            strings.tabLibrary,
-                            color = LocalMetroColors.current.onBackground,
-                            style = LocalMetroTypography.current.pageHeading.copy(fontWeight = FontWeight.SemiBold),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                    ArrisShortcut(copy.recognize, copy.recognizeHint, Icons.Default.Mic,
+                        Modifier.weight(1f).fillMaxHeight(), compact = compact, action = onOpenRecognize)
+                    ArrisShortcut(copy.together, copy.togetherHint, Icons.Default.People,
+                        Modifier.weight(1f).fillMaxHeight(), together = true, compact = compact, action = onOpenTogether)
                 }
-                androidx.compose.foundation.layout.Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
-                ) {
-                    val chinese = com.takahashirinta.ncrust.ui.i18n.currentLanguageCode().startsWith("zh")
-                    com.takahashirinta.ncrust.ui.components.ArrisShortcut(
-                        if (chinese) "听歌识曲" else "Recognize",
-                        if (chinese) "留住偶然的旋律" else "Find that melody",
-                        androidx.compose.material.icons.Icons.Default.Mic, Modifier.weight(1f), onOpenRecognize)
-                    com.takahashirinta.ncrust.ui.components.ArrisShortcut(
-                        if (chinese) "一起听" else "Listen together",
-                        if (chinese) "分享同一个时刻" else "Share this moment",
-                        androidx.compose.material.icons.Icons.Default.People, Modifier.weight(1f), onOpenTogether)
-                }
-                Spacer(Modifier.height(4.dp))
-                // 条件挂载 ⇒ 表头高度会变。高度变化由 `CollapsingHeaderState.onMeasured` 兜住：
-                // 收到底时会跟着新高度重新贴底（不会在列表顶上露一条 tab 条的下边缘），
-                // 反过来（横幅摘掉、表头变矮）则每帧把收起量夹回新区间。
                 if (sessionExpired) {
                     SessionExpiredBanner(onRelogin = onRelogin)
                     Spacer(Modifier.height(4.dp))
@@ -383,7 +361,7 @@ fun LibraryScreen(
                     selected = selectedCategory,
                     items = categories,
                     onSelect = { index -> selectedCategory = index },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
             // 内容区不参与收起：表头变矮后它自然拿到更多高度（`fillMaxSize` 在 Column 里
@@ -445,23 +423,13 @@ fun LibraryScreen(
                         // （它过滤的是 savedSongs）。提升到表头会让歌单 / 专辑 / 离线三个 tab 上
                         // 也挂一个输了没反应的输入框。
                         //
-                        // 两档空态**不搬家**（没有列表可挂，输入框必须留在空态 Box 之上）：
-                        // · 「这次没搜到」那一档必须留着 —— 否则用户没有任何入口清掉关键词，
-                        //   空态变成死胡同。这正是 v3.2.0 搜索页踩过的坑：筛选行用
-                        //   「筛选后的结果」决定自己是否可见，因果反了，点进去就再也出不来；
-                        // · 「库里本来没有歌」那一档也留着 —— savedSongs 由后台刷新重读，
-                        //   输关键词期间它可能被刷成空（换账号 / 云端清空），那时同样
-                        //   只有这个输入框能把人放出去。
+                        // 搜索无结果、后台刷新清空了已有查询或只加载了部分收藏时保留搜索栏。
+                        // 干净的空库没有可过滤内容，改为提供通往全局搜索的入口。
                         if (savedSongs.isEmpty()) {
-                            LibrarySearchFieldBlock(
-                                value = songQuery,
-                                onValueChange = { songQuery = it },
-                                placeholder = strings.search.librarySearchHint,
-                                countText = scopeCountText,
-                            )
-                            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                                MetroText(strings.noSavedSongs, color = LocalMetroColors.current.onSurfaceVariant, style = LocalMetroTypography.current.bodyLarge)
+                            if (songQuery.isNotEmpty() || scopeCountText != null) {
+                                LibrarySearchFieldBlock(songQuery, { songQuery = it }, strings.search.librarySearchHint, scopeCountText)
                             }
+                            EmptyCollection(strings.noSavedSongs, copy.findMusic, onOpenSearch, Modifier.weight(1f))
                         } else if (visibleSongs.isEmpty()) {
                             // 有歌但没命中：这句只描述「这次搜索」，与「库里没有歌」分开 ——
                             // 前者用户的下一步是改关键词，后者是去别处收藏。
@@ -689,7 +657,8 @@ fun LibraryScreen(
                         localPlaylists = localPlaylists,
                         neteasePlaylists = playlists,
                         isLoadingNetease = isLoadingPlaylists,
-                        neteaseError = playlistError,
+                        neteaseError = if (needsLogin) copy.playlistLogin else playlistError,
+                        onLoginNetease = if (needsLogin) onRelogin else null,
                         onRetryNetease = { loadPlaylists() },
                         onCreateNetease = { showCreatePlaylist = true },
                         onNeteaseClick = onPlaylistClick,
@@ -732,9 +701,7 @@ fun LibraryScreen(
                         { AlbumSourceTag.sourceOf(it) },
                     )
                     if (savedAlbums.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            MetroText(strings.noSavedAlbums, color = LocalMetroColors.current.onSurfaceVariant, style = LocalMetroTypography.current.bodyLarge)
-                        }
+                        EmptyCollection(strings.noSavedAlbums, copy.findMusic, onOpenSearch)
                     } else {
                         Column(modifier = Modifier.fillMaxSize()) {
                             if (AlbumSourceTag.shouldShowFilterRow(savedAlbums.size)) {
@@ -821,15 +788,8 @@ private fun LibrarySearchFieldBlock(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        MetroTextField(
-            value = value,
-            onValueChange = onValueChange,
-            placeholder = placeholder,
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp),
-        )
+        ArrisSearchField(value, placeholder, onValueChange,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
         if (countText != null) {
             MetroText(
                 text = countText,

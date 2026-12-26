@@ -161,6 +161,7 @@ fun Modifier.appPressScale(
 fun Modifier.singleShotClick(
     enabled: Boolean = true,
     role: Role? = null,
+    selected: Boolean = false,
     onClick: () -> Unit,
 ): Modifier = composed {
     val feedback = remember { Animatable(0f) }
@@ -171,7 +172,7 @@ fun Modifier.singleShotClick(
         .then(
             if (role != null) {
                 Modifier.selectable(
-                    selected = false,
+                    selected = selected,
                     interactionSource = interaction,
                     indication = null,
                     enabled = enabled,

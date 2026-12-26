@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 /**
  * 内容容器。手机与大屏走两套策略：
  *
- * - < 600dp（手机）→ 保持既有窄屏视觉：上限 360dp、居中。
+ * - < 600dp（手机）→ 主标签页用满可用宽度，阅读型页面保留原有的 360dp 限宽。
  * - >= 600dp（平板 / 折叠展开 / 车机）→ 默认**不再居中限宽**，内容铺满内容栏，
  *   仅留左右 24dp 内边距（配合自适应栅格，专辑/歌单随宽度多列铺开）。
  *   若传入 [maxWidth]（文本为主的页面，如关于/单曲详情），则宽屏也居中限宽，
@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 fun ResponsiveContent(
     modifier: Modifier = Modifier,
     maxWidth: Dp? = null,
+    tabRoot: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val windowWidthDp = LocalConfiguration.current.screenWidthDp
@@ -49,6 +50,8 @@ fun ResponsiveContent(
                 content()
             }
         }
+    } else if (tabRoot) {
+        Box(modifier.fillMaxSize()) { content() }
     } else {
         Box(
             modifier = modifier.fillMaxSize(),

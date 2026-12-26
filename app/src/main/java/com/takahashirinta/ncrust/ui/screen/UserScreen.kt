@@ -30,7 +30,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.Color
+import com.takahashirinta.ncrust.R
+import com.takahashirinta.ncrust.ui.components.ArrisMasthead
+import com.takahashirinta.ncrust.ui.components.arrisPine
+import com.takahashirinta.ncrust.ui.theme.AppShapes
+import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
@@ -46,9 +61,7 @@ import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
 import com.takahashirinta.ncrust.ui.components.SessionExpiredBanner
-import com.takahashirinta.ncrust.ui.components.SettingsCardDivider
 import com.takahashirinta.ncrust.ui.components.UpdateAvailableBanner
-import com.takahashirinta.ncrust.ui.components.SettingsGroupCard
 import com.takahashirinta.ncrust.ui.components.SettingsRow
 import com.takahashirinta.ncrust.ui.components.arrisSurface
 import com.takahashirinta.ncrust.ui.components.settingsGroupIcon
@@ -56,16 +69,16 @@ import com.takahashirinta.ncrust.ui.components.settingsGroupSubtitle
 import com.takahashirinta.ncrust.ui.components.settingsGroupTitle
 import com.takahashirinta.ncrust.ui.components.vipStatusText
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.i18n.browse
 import com.takahashirinta.ncrust.ui.settings.SettingsGroup
 import com.takahashirinta.ncrust.ui.settings.SettingsRenderPlan
 import com.takahashirinta.ncrust.update.UpdateService
 import io.github.takahashirinta.kanesumi.anim.sokuou.rememberMetroFlingBehavior
-import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
 import io.github.takahashirinta.kanesumi.core.theme.MetroText
 
 /**
- * 设置一级页：Groove 大字页头 + 7 张分组卡片（图标 + 标题 + 副标题 + 箭头）。
+ * 设置一级页：账户入口显示当前会员状态，其余设置沿用注册表顺序。
  *
  * [onOpenSettingsGroup] 由 `MainScreen` 接上 `navController.navigate(NavRoutes.settingsGroup(id))`
  * —— 一级页不认识导航库，也不认识二级页需要哪些状态（那些提升在 MainScreen / MainActivity）。
@@ -99,19 +112,8 @@ fun UserScreen(
             flingBehavior = rememberMetroFlingBehavior()
         ) {
             item(key = "user.header") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp)
-                ) {
-                    MetroText(
-                        strings.tabUser,
-                        color = LocalMetroColors.current.onBackground,
-                        style = LocalMetroTypography.current.pageHeading.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.6).sp),
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
+                ArrisMasthead(strings.browse.profileTab)
+                Spacer(Modifier.height(10.dp))
             }
 
             // v3.4.13：发现新版本时，在页头下加一行「发现新版本 X · 查看」。
@@ -132,34 +134,41 @@ fun UserScreen(
                     Spacer(Modifier.height(8.dp))
                 }
             }
-            if (vipText != null) {
-                item(key = "user.vip_status") {
-                    MetroText(
-                        vipText,
-                        color = LocalMetroColors.current.onSurfaceVariant,
-                        style = LocalMetroTypography.current.bodySmall,
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-                    )
+            val groups = SettingsRenderPlan.cardGroups()
+            if (SettingsGroup.ACCOUNT in groups) {
+                item(key = "user.account") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                            .clip(AppShapes.large).background(arrisPine())
+                            .clickable(role = Role.Button) { onOpenSettingsGroup(SettingsGroup.ACCOUNT) }
+                            .padding(horizontal = 18.dp, vertical = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Image(painterResource(R.drawable.tux_listener), contentDescription = null,
+                            modifier = Modifier.size(64.dp).background(Color(0xffe4efd1), AppShapes.full).padding(6.dp))
+                        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                            MetroText(settingsGroupTitle(strings, SettingsGroup.ACCOUNT), color = Color.White,
+                                style = TextStyle(fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold))
+                            Spacer(Modifier.height(5.dp))
+                            MetroText(vipText ?: settingsGroupSubtitle(strings, SettingsGroup.ACCOUNT),
+                                color = Color.White.copy(.82f), style = LocalMetroTypography.current.bodySmall)
+                        }
+                        MetroIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = Color.White, sizeDp = 20.dp)
+                    }
+                    Spacer(Modifier.height(14.dp))
                 }
             }
-
-            // 分组顺序 = registry 的枚举声明顺序（一级页卡片列表 == SettingsRenderPlan.cardGroups()，
-            // 由 SettingsRenderPlanTest 断言）。
-            // 所有分组放进**同一张**表面，行间用 hairline 分隔（Linear / Notion 的分组列表做法）。
-            // 一行一张卡在 130% 字号下首屏只剩 5 行，而且"卡片即页面结构"是最容易显偷懒的排版。
             item(key = "settings.groups") {
-                val groups = SettingsRenderPlan.cardGroups()
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    Column(Modifier.fillMaxWidth().arrisSurface()) {
-                        groups.forEachIndexed { index, group ->
-                            SettingsRow(
-                                icon = settingsGroupIcon(group.iconName),
-                                title = settingsGroupTitle(strings, group),
-                                subtitle = settingsGroupSubtitle(strings, group),
-                                onClick = { onOpenSettingsGroup(group) },
-                                showDivider = index != groups.lastIndex,
-                            )
-                        }
+                val preferences = groups.filterNot { it == SettingsGroup.ACCOUNT }
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).arrisSurface()) {
+                    preferences.forEachIndexed { index, group ->
+                        SettingsRow(
+                            icon = settingsGroupIcon(group.iconName),
+                            title = settingsGroupTitle(strings, group),
+                            subtitle = settingsGroupSubtitle(strings, group),
+                            onClick = { onOpenSettingsGroup(group) },
+                            showDivider = index != preferences.lastIndex,
+                        )
                     }
                 }
                 Spacer(Modifier.height(12.dp))

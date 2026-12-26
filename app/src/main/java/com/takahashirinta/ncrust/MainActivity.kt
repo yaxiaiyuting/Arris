@@ -149,6 +149,7 @@ import com.takahashirinta.ncrust.ui.player.PlayerCardOverlay
 import com.takahashirinta.ncrust.ui.screen.*
 import com.takahashirinta.ncrust.ui.components.QrLoginDialog
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.i18n.browse
 import com.takahashirinta.ncrust.ui.i18n.Strings
 // 临时 shim：update 文案先由 UpdateStrings.kt 提供，合并进 Strings.update 后删除。
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
@@ -1118,13 +1119,16 @@ private fun MainScreen(
     // v3.3.0 · 用户需求第 10 条：**「统计」是第 5 项，追加在末尾**。
     // 为什么不插在中间：SEARCH_TAB_INDEX = 2 被「跳搜索兜底」与导航栏本身两处消费
     // （见该常量的 KDoc）—— 插队会让它静默指到错的页；追加则一个既有下标都不用改。
-    val navTabs = listOf(
-        Icons.Default.Home to navStrings.tabHome,
-        Icons.Default.LibraryMusic to navStrings.tabLibrary,
-        Icons.Default.Search to navStrings.tabSearch,
-        Icons.Default.Person to navStrings.tabUser,
-        Icons.Default.BarChart to navStrings.stats.title,
-    )
+    val navTabs = remember(navStrings) {
+        val browse = navStrings.browse
+        listOf(
+            Icons.Default.Home to browse.discoverTab,
+            Icons.Default.LibraryMusic to browse.library,
+            Icons.Default.Search to navStrings.tabSearch,
+            Icons.Default.Person to browse.profileTab,
+            Icons.Default.BarChart to browse.statsTab,
+        )
+    }
 
     val tabPager = rememberPagerState(initialPage = 1) { navTabs.size }
     // 页面副作用等手势停稳；导航的视觉位置直接从 PagerState 取。
@@ -2718,6 +2722,11 @@ private fun MainScreen(
         tabPager.requestScrollToPage(tab)
         if (!isInMain) navController.popBackStack(NavRoutes.HOME, false)
     }
+    var openOffline by rememberSaveable { mutableStateOf(false) }
+    val goToOffline: () -> Unit = {
+        openOffline = true
+        onNavSelected(1)
+    }
     // v3.4.12：高度档覆盖整棵主内容树（NavHost / 播放器 / 覆盖页），
     // 后续页头 / 底栏按档调整时不必再搬 provider。
     CompositionLocalProvider(LocalHeightClass provides heightClass) {
@@ -2859,6 +2868,7 @@ private fun MainScreen(
                 MainTabPager(tabPager, isInMain && !bigScreen, progress) { page ->
                     when (page) {
                         0 -> HomeScreen(
+                            onOpenOffline = goToOffline,
                             active = settledTab == page,
                             onSongClick = { playSongItem(it) },
                             // 会话失效横幅点击 → 现有登录流程。
@@ -2896,6 +2906,9 @@ private fun MainScreen(
 
                         1 -> LibraryScreen(
                             active = settledTab == page,
+                            onOpenSearch = { onNavSelected(SEARCH_TAB_INDEX) },
+                            openOffline = openOffline,
+                            onOfflineOpened = { openOffline = false },
                             onOpenRecognize = { showRecognize = true },
                             onOpenTogether = { showTogether = true },
                             onSongClick = { playSongItem(it) },
@@ -2937,6 +2950,8 @@ private fun MainScreen(
                         )
 
                         2 -> SearchScreen(
+                            onOpenOffline = goToOffline,
+                            onOpenRecognize = { showRecognize = true },
                             onSongClick = { playSongItem(it) },
                             onAlbumClick = { albumId -> navController.navigate(NavRoutes.album(albumId)) },
                             // v2.6.1 · P0：搜索页的艺人 tab 至今**只**由 ncm 的

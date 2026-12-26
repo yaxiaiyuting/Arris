@@ -74,7 +74,12 @@ import com.takahashirinta.ncrust.ui.components.appPressScale
 import com.takahashirinta.ncrust.ui.components.listItemAppear
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.Strings
-import com.takahashirinta.ncrust.ui.components.ArrisHomeIdentity
+import com.takahashirinta.ncrust.ui.components.ArrisMasthead
+import com.takahashirinta.ncrust.ui.components.RecordSleeve
+import com.takahashirinta.ncrust.ui.components.drawVinyl
+import com.takahashirinta.ncrust.ui.components.arrisPine
+import com.takahashirinta.ncrust.ui.i18n.browse
+import androidx.compose.ui.text.TextStyle
 import com.takahashirinta.ncrust.ui.components.ArrisButton
 import com.takahashirinta.ncrust.ui.components.DetailScaffold
 import com.takahashirinta.ncrust.ui.components.MetroIconButtonSurface
@@ -106,6 +111,7 @@ internal fun HomeScreen(
     onSongAppendToQueue: (SongItem) -> Unit = {},
     onShowSongMenu: (SongItem, List<SongMenuAction>) -> Unit = { _, _ -> },
     onPlayFm: (() -> Unit)? = null,
+    onOpenOffline: (() -> Unit)? = null,
     // v1.4.0 · 音乐人推荐：非空时在推荐流里插入一张艺人卡（取值见 ArtistReco.shouldShow）。
     artistRecoArtistId: Long? = null,
     onArtistRecoClick: (Long) -> Unit = {},
@@ -286,7 +292,7 @@ internal fun HomeScreen(
                 MetroProgressIndicator(color = LocalMetroColors.current.primary)
             }
         } else {
-            ResponsiveContent {
+            ResponsiveContent(tabRoot = true) {
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Adaptive(minSize = 148.dp),
@@ -298,11 +304,7 @@ internal fun HomeScreen(
                     flingBehavior = rememberMetroFlingBehavior()
                 ) {
                     item(key = "home-header", span = { GridItemSpan(maxLineSpan) }) {
-                        ArrisHomeIdentity(
-                            title = strings.tabHome,
-                            modifier = Modifier.statusBarsPadding()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
+                        ArrisMasthead(strings.browse.discover)
                     }
 
                     // 登录失效横幅：放在页头之下、内容之上（列表第一个内容项），点击进登录流程。
@@ -319,6 +321,7 @@ internal fun HomeScreen(
                                 title = if (offline) strings.networkOfflineTitle else strings.loadFailed(error),
                                 retryLabel = strings.retry,
                                 onRetry = { retryCount++ },
+                                onOpenOffline = onOpenOffline,
                             )
                         }
                         return@LazyVerticalGrid
@@ -491,49 +494,66 @@ private fun DailyMixFeature(
     onPlayAll: (() -> Unit)?,
     onOpen: (() -> Unit)? = null,
 ) {
-    val colors = LocalMetroColors.current
-    val type = LocalMetroTypography.current
+    val pine = arrisPine()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Row(
         modifier = modifier
-            .arrisSurface(emphasized = true)
+            .clip(AppShapes.extraLarge)
+            .background(pine)
             .then(if (onOpen == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen))
             .drawWithCache {
-                val inset = 16.dp.toPx() + coverSize.toPx() / 2f
+                val inset = coverSize.toPx() * .42f
                 val center = Offset(if (rtl) inset else size.width - inset, size.height / 2f)
-                val radius = coverSize.toPx() * 1.45f
-                val wash = Brush.radialGradient(
-                    colors = listOf(colors.primary.copy(alpha = .16f), Color.Transparent),
-                    center = center,
-                    radius = radius,
-                )
-                val ink = lerp(colors.surface, colors.onBackground, .44f)
+                val radius = coverSize.toPx() * 1.55f
+                val wash = Brush.radialGradient(listOf(Color(0xff90bb8c).copy(.64f), Color.Transparent), center, radius)
                 onDrawBehind {
                     drawRect(wash)
-                    drawArrisGrooves(center, radius * .83f, ink)
+                    drawArrisGrooves(center, radius, Color.White)
                 }
             }
-            .padding(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(start = 20.dp, end = 12.dp, top = 22.dp, bottom = 22.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                MetroText(title, color = colors.onBackground, style = type.titleLarge,
+                MetroText(title, color = Color.White,
+                    style = TextStyle(fontSize = 23.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold),
                     modifier = Modifier.weight(1f, fill = false))
                 if (onOpen != null) {
-                    Spacer(Modifier.width(6.dp))
-                    MetroIcon(Icons.AutoMirrored.Filled.ArrowForward, null,
-                        tint = colors.onSurfaceVariant, sizeDp = 16.dp)
+                    Spacer(Modifier.width(5.dp))
+                    MetroIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = Color.White, sizeDp = 17.dp)
                 }
             }
-            MetroText(detail, color = colors.onSurfaceVariant, style = type.bodySmall)
+            Spacer(Modifier.height(5.dp))
+            MetroText(detail, color = Color.White.copy(.82f), style = LocalMetroTypography.current.bodySmall)
             if (onPlayAll != null) {
-                Spacer(Modifier.height(2.dp))
-                ArrisButton(text = LocalStrings.current.playAllButton, onClick = onPlayAll)
+                Spacer(Modifier.height(17.dp))
+                Row(Modifier.clip(AppShapes.full).background(Color(0xffe2f2c8))
+                    .clickable(role = Role.Button, onClick = onPlayAll)
+                    .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    MetroIcon(Icons.Default.PlayArrow, null, tint = pine, sizeDp = 20.dp)
+                    MetroText(LocalStrings.current.playAllButton, color = pine,
+                        style = TextStyle(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold))
+                }
             }
         }
-        HomeArtwork(coverUrl, coverSize)
+        if (coverUrl.isNullOrBlank()) {
+            RecordSleeve(Modifier.width(coverSize * 1.34f))
+        } else {
+            Box(
+                Modifier.width(coverSize * 1.28f).height(coverSize).drawWithCache {
+                    val radius = size.height * .47f
+                    val center = Offset(if (rtl) radius else size.width - radius, size.height / 2f)
+                    onDrawBehind { drawVinyl(center, radius, Color(0xffed9864)) }
+                },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                HomeArtwork(coverUrl, coverSize)
+            }
+        }
     }
 }
 
@@ -833,28 +853,41 @@ private fun HomeDegradedState(
     title: String,
     retryLabel: String,
     onRetry: () -> Unit,
+    onOpenOffline: (() -> Unit)?,
 ) {
     val colors = LocalMetroColors.current
     val type = LocalMetroTypography.current
+    val copy = LocalStrings.current.browse
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-            .arrisSurface().padding(24.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        MetroIcon(
-            imageVector = if (offline) Icons.Default.CloudOff else Icons.Default.Refresh,
-            contentDescription = null,
-            tint = colors.onSurfaceVariant,
-            sizeDp = 36.dp,
-        )
-        Spacer(Modifier.height(12.dp))
-        MetroText(title, color = colors.onBackground, style = type.titleLarge.copy(textAlign = TextAlign.Center))
-        Spacer(Modifier.height(16.dp))
-        ArrisButton(text = retryLabel, onClick = onRetry)
+        RecordSleeve(Modifier.width(184.dp))
+        Spacer(Modifier.height(22.dp))
+        MetroText(title, color = colors.onBackground,
+            style = type.titleLarge.copy(textAlign = TextAlign.Center, fontWeight = FontWeight.Bold))
+        if (offline && onOpenOffline != null) {
+            Spacer(Modifier.height(8.dp))
+            MetroText(copy.offlineHint, color = colors.onSurfaceVariant,
+                modifier = Modifier.widthIn(max = 296.dp), style = type.body.copy(textAlign = TextAlign.Center))
+        }
+        Spacer(Modifier.height(20.dp))
+        if (onOpenOffline != null) {
+            ArrisButton(text = LocalStrings.current.offlineCacheTitle, onClick = onOpenOffline)
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.clip(AppShapes.full).clickable(role = Role.Button, onClick = onRetry)
+                .heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                MetroIcon(Icons.Default.Refresh, null, tint = arrisAccentInk(), sizeDp = 17.dp)
+                Spacer(Modifier.width(6.dp))
+                MetroText(retryLabel, color = arrisAccentInk(), style = type.bodyMedium)
+            }
+        } else {
+            ArrisButton(text = retryLabel, onClick = onRetry)
+        }
     }
 }
 
-/** v1.5.1 · C：首页转圈的最长陪跑时间（半死网络下不再一路等到 OkHttp 的 30s）。 */
 private const val HOME_LOAD_TIMEOUT_MS = 8_000L
 
 private const val LOCAL_HOME_WAIT_MS = 700L

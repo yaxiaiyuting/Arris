@@ -11,7 +11,6 @@ package com.takahashirinta.ncrust.ui.screen
 import com.takahashirinta.ncrust.cache.OfflineCacheDownload
 import com.takahashirinta.ncrust.ui.components.SettingActionRow
 
-import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,6 +59,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
+import com.takahashirinta.ncrust.ui.components.EmptyCollection
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineTrack
@@ -521,13 +521,7 @@ internal fun OfflineLibraryTab(
                 MetroProgressIndicator()
             }
         } else if (tracks.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                MetroText(
-                    strings.offlineCacheEmpty,
-                    color = metro.onSurfaceVariant,
-                    style = LocalMetroTypography.current.bodyLarge,
-                )
-            }
+            EmptyCollection(title = strings.offlineCacheTitle, detail = strings.offlineCacheEmpty)
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),

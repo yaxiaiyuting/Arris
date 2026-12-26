@@ -1,10 +1,9 @@
 /* Arris app visual system. Copyright (c) 2026 yaxiaiyuting, GPLv3. */
 package com.takahashirinta.ncrust.ui.components
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.animation.core.Animatable
@@ -27,8 +26,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.res.painterResource
+import com.takahashirinta.ncrust.ui.HeightClass
+import com.takahashirinta.ncrust.ui.LocalHeightClass
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -91,10 +97,8 @@ private fun ArrisSelection(selected: Boolean, modifier: Modifier = Modifier) {
 
 @Composable
 private fun ArrisSelectionMark(modifier: Modifier) {
-    val ink = LocalMetroColors.current.onBackground
-    Box(modifier.background(ink.copy(alpha = .065f), AppShapes.medium)) {
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp)
-            .size(12.dp, 2.dp).background(ink.copy(alpha = .65f), AppShapes.full))
+    Box(modifier, contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.padding(bottom = 2.dp).size(26.dp, 3.dp).background(arrisAccentInk(), AppShapes.full))
     }
 }
 
@@ -108,24 +112,28 @@ internal fun ArrisSegmentedTabs(
     enabled: List<Boolean>? = null,
 ) {
     val c = LocalMetroColors.current
-    Row(modifier.fillMaxWidth().selectableGroup().arrisSurface().padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(modifier.fillMaxWidth().selectableGroup().height(IntrinsicSize.Min).drawWithCache {
+        onDrawBehind {
+            drawLine(c.divider, Offset(0f, size.height - .5f), Offset(size.width, size.height - .5f), 1f)
+        }
+    }) {
         items.forEachIndexed { index, label ->
             val active = selected == index
             val usable = enabled?.getOrNull(index) ?: true
-            Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(AppShapes.medium)
-                .singleShotClick(enabled = usable, role = Role.Tab) { onSelect(index) },
+            Box(Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp).clip(AppShapes.small)
+                .singleShotClick(enabled = usable, role = Role.Tab, selected = active) { onSelect(index) },
                 contentAlignment = Alignment.Center) {
                 ArrisSelection(active, Modifier.matchParentSize())
                 MetroText(label,
                     color = when {
                         !usable -> c.onSurfaceVariant.copy(alpha = .45f)
-                        active -> c.onBackground
+                        active -> arrisAccentInk()
                         else -> c.onSurfaceVariant
                     },
-                    style = TextStyle(fontSize = 13.sp, lineHeight = 19.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                    style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 12.dp),
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -139,7 +147,7 @@ internal fun ArrisChip(
     val c = LocalMetroColors.current
     // The drawn capsule is inset; the whole 48dp height remains accessible to touch.
     Box(modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).clip(AppShapes.full)
-        .singleShotClick(role = Role.Tab, onClick = onClick), contentAlignment = Alignment.Center) {
+        .singleShotClick(role = Role.Tab, selected = selected, onClick = onClick), contentAlignment = Alignment.Center) {
         Box(Modifier.matchParentSize().padding(vertical = 6.dp).clip(AppShapes.full)
             .background(if (selected) c.onBackground.copy(alpha = .065f) else Color.Transparent)
             .border(.7.dp, c.onBackground.copy(alpha = if (selected) .20f else .08f), AppShapes.full))
@@ -205,7 +213,7 @@ internal fun ArrisBottomNav(
     val selected = pagerState.currentPage
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp)) {
-        ArrisSelectionMark(
+        Box(
             Modifier.align(Alignment.TopStart)
                 .width(maxWidth / items.size)
                 .fillMaxHeight()
@@ -215,25 +223,31 @@ internal fun ArrisBottomNav(
                     val position = pagerState.currentPage + pagerState.currentPageOffsetFraction
                     translationX = size.width * position.coerceIn(0f, items.lastIndex.toFloat()) * direction
                 }
-                .padding(horizontal = 5.dp, vertical = 2.dp),
-        )
+                .padding(top = 1.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Box(Modifier.size(48.dp, 26.dp).background(lerp(c.surfaceVariant, c.primary, .13f), AppShapes.full))
+        }
         Row(Modifier.fillMaxSize().selectableGroup()) {
             items.forEachIndexed { index, (icon, label) ->
                 val active = selected == index
                 Box(
                     Modifier.weight(1f).fillMaxHeight().clip(AppShapes.large)
-                        .singleShotClick(role = Role.Tab) { onSelect(index) },
+                        .singleShotClick(role = Role.Tab, selected = active) { onSelect(index) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        val ink = if (active) c.onBackground else c.onSurfaceVariant
-                        MetroIcon(icon, null, tint = ink, sizeDp = 20.dp)
+                        val ink = if (active) arrisAccentInk() else c.onSurfaceVariant
+                        Box(Modifier.height(28.dp), contentAlignment = Alignment.Center) {
+                            MetroIcon(icon, null, tint = if (active) c.onBackground else ink, sizeDp = 21.dp)
+                        }
                         MetroText(label, color = ink,
-                            style = TextStyle(fontSize = 10.sp, lineHeight = 16.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal), maxLines = 1)
+                            style = TextStyle(fontSize = 11.sp, lineHeight = 16.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -242,57 +256,81 @@ internal fun ArrisBottomNav(
 }
 
 @Composable
-internal fun ArrisShortcut(title: String, detail: String, icon: ImageVector, modifier: Modifier, action: () -> Unit) {
-    val colors = LocalMetroColors.current
-    Column(
-        modifier.appPressScale(pressedScale = AppMotion.BROWSE_PRESS_SCALE).arrisSurface()
-            .clickable(role = Role.Button, onClick = action)
-            .padding(16.dp),
-    ) {
-        Box(
-            Modifier.size(34.dp).background(colors.primary.copy(alpha = 0.11f), AppShapes.medium),
-            contentAlignment = Alignment.Center,
-        ) {
-            MetroIcon(icon, null, tint = arrisAccentInk(), sizeDp = 20.dp)
+internal fun ArrisShortcut(
+    title: String,
+    detail: String,
+    icon: ImageVector,
+    modifier: Modifier,
+    together: Boolean = false,
+    compact: Boolean = false,
+    action: () -> Unit,
+) {
+    val c = LocalMetroColors.current
+    val pine = arrisPine()
+    val ink = if (together) c.onBackground else Color.White
+    val base = if (together) lerp(c.surfaceVariant, c.primary, .11f) else pine
+    val panel = modifier.appPressScale(pressedScale = AppMotion.BROWSE_PRESS_SCALE)
+        .clip(AppShapes.large).background(base).clickable(role = Role.Button, onClick = action)
+    if (compact) {
+        Row(panel.heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetroIcon(icon, null, tint = ink, sizeDp = 21.dp)
+            MetroText(title, color = ink, style = TextStyle(fontSize = 15.sp, lineHeight = 20.sp,
+                fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Spacer(Modifier.height(14.dp))
-        MetroText(title, color = colors.onBackground, style = LocalMetroTypography.current.titleMedium)
-        Spacer(Modifier.height(4.dp))
-        MetroText(detail, color = colors.onSurfaceVariant, style = LocalMetroTypography.current.caption)
+        return
+    }
+    Column(panel.shortcutPrint(together, lerp(pine, Color(0xff74aa78), .52f)).padding(16.dp)) {
+        MetroIcon(icon, null, tint = ink, sizeDp = 24.dp)
+        Spacer(Modifier.height(18.dp))
+        MetroText(title, color = ink, style = TextStyle(fontSize = 18.sp, lineHeight = 24.sp,
+            fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(3.dp))
+        MetroText(detail, color = lerp(base, ink, .79f),
+            style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
+/** Deep ink for the printed panels, including when the user's accent is nearly white. */
 @Composable
-internal fun ArrisHomeIdentity(title: String, modifier: Modifier = Modifier) {
-    val colors = LocalMetroColors.current
-    val chinese = com.takahashirinta.ncrust.ui.i18n.currentLanguageCode().startsWith("zh")
+internal fun arrisPine(): Color = lerp(Color(0xff113c31), LocalMetroColors.current.primary, .19f)
+
+/** All five tab roots already sit inside MainTabPager's system bar insets. */
+@Composable
+internal fun ArrisMasthead(title: String, modifier: Modifier = Modifier) {
+    val c = LocalMetroColors.current
+    val ink = arrisAccentInk()
+    val tiny = LocalHeightClass.current == HeightClass.Tiny
+    val showWordmark = LocalDensity.current.fontScale < 1.4f
     Row(
-        modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 12.dp),
+        modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            .padding(top = if (tiny) 6.dp else 18.dp, bottom = if (tiny) 2.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            MetroText(
-                title,
-                color = colors.onBackground,
-                style = LocalMetroTypography.current.pageHeading.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.8).sp,
-                ),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(4.dp))
-            MetroText(
-                if (chinese) "喜欢的音乐，都在这里。" else "Your music, all in one place.",
-                color = colors.onSurfaceVariant,
-                style = LocalMetroTypography.current.bodySmall,
-            )
-        }
+        MetroText(title, color = c.onBackground,
+            style = LocalMetroTypography.current.pageHeading.copy(
+                fontSize = if (tiny) 24.sp else 31.sp, lineHeight = if (tiny) 31.sp else 39.sp,
+                fontWeight = FontWeight.Bold, letterSpacing = (-.8).sp,
+            ),
+            modifier = Modifier.weight(1f).semantics { heading() },
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(12.dp))
-        Image(
-            painter = painterResource(R.drawable.tux_listener),
-            contentDescription = null,
-            modifier = Modifier.size(64.dp),
-        )
+        Row(Modifier.clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
+            val lengths = remember { floatArrayOf(.28f, .68f, 1f, .54f, .34f) }
+            Canvas(Modifier.size(21.dp, 20.dp)) {
+                lengths.forEachIndexed { i, height ->
+                    val x = size.width * (.09f + i * .205f)
+                    val dy = height * size.height * .41f
+                    drawLine(ink, Offset(x, center.y - dy), Offset(x, center.y + dy),
+                        size.width * .126f, StrokeCap.Round)
+                }
+            }
+            if (showWordmark) {
+                Spacer(Modifier.width(6.dp))
+                MetroText(stringResource(R.string.app_name), color = ink,
+                    style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.45).sp))
+            }
+        }
     }
 }

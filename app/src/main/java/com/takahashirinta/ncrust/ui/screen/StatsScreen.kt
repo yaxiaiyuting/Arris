@@ -27,7 +27,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import com.takahashirinta.ncrust.ui.components.ArrisMasthead
+import com.takahashirinta.ncrust.ui.components.arrisPine
+import com.takahashirinta.ncrust.ui.components.shortcutPrint
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -41,7 +43,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -110,14 +116,9 @@ private val STATS_MAX_WIDTH = 560.dp
 @Composable
 fun StatsScreen() {
     val context = LocalContext.current
-    val strings = LocalStrings.current
-    val s = strings.stats
+    val s = LocalStrings.current.stats
     val metro = LocalMetroColors.current
     val typo = LocalMetroTypography.current
-
-    // 时区在进入页面时取一次。系统改时区会让页面重组（Configuration 变更），
-    // 那时这里会重新求值 —— 不需要额外的监听。
-    val zone = remember { TimeZone.getDefault() }
 
     var reload by remember { mutableIntStateOf(0) }
     var snapshot by remember { mutableStateOf(StatsSnapshot.EMPTY) }
@@ -130,6 +131,57 @@ fun StatsScreen() {
         loaded = true
     }
 
+    StatsContent(snapshot, loaded) { showClear = true }
+
+    if (showClear) {
+        MetroDialog(onDismissRequest = { showClear = false }) {
+            Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+                MetroText(
+                    text = s.clearTitle,
+                    color = metro.onSurface,
+                    style = typo.titleMedium,
+                )
+                Spacer(Modifier.height(10.dp))
+                MetroText(
+                    text = s.clearMessage,
+                    color = metro.onSurfaceVariant,
+                    style = typo.body,
+                )
+            }
+            MetroDivider()
+            Row(modifier = Modifier.fillMaxWidth()) {
+                MetroButton(
+                    text = s.clearCancel,
+                    onClick = { showClear = false },
+                    containerColor = metro.surfaceVariant,
+                    contentColor = metro.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                MetroButton(
+                    text = s.clearConfirm,
+                    onClick = {
+                        StatsStore.clear(context)
+                        showClear = false
+                        // 立刻重读：清空后要让页面马上回到空态，不能等下次进页面。
+                        reload += 1
+                        Toast.makeText(context, s.cleared, Toast.LENGTH_SHORT).show()
+                    },
+                    containerColor = metro.primary,
+                    contentColor = metro.onPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/** Keep rendering independent of disk reads and the confirmation that clears the store. */
+@Composable
+internal fun StatsContent(snapshot: StatsSnapshot, loaded: Boolean, onRequestClear: () -> Unit) {
+    val s = LocalStrings.current.stats
+    val metro = LocalMetroColors.current
+    val typo = LocalMetroTypography.current
+    val zone = remember { TimeZone.getDefault() }
     val songRows: List<SongStat> = remember(snapshot) {
         StatsMath.topN(snapshot.songs.values, StatsLimits.TOP_SONGS) { it.ms }
     }
@@ -148,32 +200,18 @@ fun StatsScreen() {
         )
     }
 
-    ResponsiveContent(maxWidth = STATS_MAX_WIDTH) {
+    ResponsiveContent(maxWidth = STATS_MAX_WIDTH, tabRoot = true) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             // 底部一律交给 BottomOverlayInsetDp（窄屏 168dp / 宽屏 88dp）：
             // 托盘与底部导航是**独立图层**，会盖在列表最后一项上。手加 Spacer 是禁止的。
             contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
         ) {
-            // Groove 风页头：statusBar + 大字页面名（与首页同款，不引入 TopAppBar）。
+            // 主页面共用外层系统栏留白和标题。
             item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp)
-                ) {
-                    MetroText(
-                        text = s.title,
-                        color = metro.onBackground,
-                        style = typo.pageHeading,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    MetroText(
-                        text = s.subtitle,
-                        color = metro.onSurfaceVariant,
-                        style = typo.caption,
-                    )
+                ArrisMasthead(s.title)
+                Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 20.dp)) {
+                    MetroText(text = s.subtitle, color = metro.onSurfaceVariant, style = typo.bodySmall)
                     snapshot.firstDayKey?.let { first ->
                         Spacer(Modifier.height(2.dp))
                         MetroText(
@@ -192,56 +230,44 @@ fun StatsScreen() {
                 // 页头已经画出来了，这里刻意保持为空。
             } else if (snapshot.isEmpty) {
                 item {
-                    Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
-                        MetroText(
-                            text = s.empty,
-                            color = metro.onBackground,
-                            style = typo.title,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        MetroText(
-                            text = s.emptyHint,
-                            color = metro.onSurfaceVariant,
-                            style = typo.body,
-                        )
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                        .clip(AppShapes.large).background(arrisPine())
+                        .shortcutPrint(together = false, accent = metro.primary)
+                        .padding(20.dp)) {
+                        Spacer(Modifier.height(70.dp))
+                        MetroText(s.empty, color = Color.White, style = typo.title.copy(fontWeight = FontWeight.Bold))
+                        Spacer(Modifier.height(6.dp))
+                        MetroText(s.emptyHint, color = Color.White.copy(.84f), style = typo.body)
                     }
                 }
             } else {
                 // ---- 总览 ----
                 item {
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatTile(
-                                label = s.totalLabel,
-                                value = statsDurationText(snapshot.totalMs, s),
-                                modifier = Modifier.weight(1f),
-                            )
-                            StatTile(
-                                label = s.playsLabel,
-                                value = snapshot.totalPlays.toString(),
-                                modifier = Modifier.weight(1f),
-                            )
+                        Column(Modifier.fillMaxWidth().clip(AppShapes.large).background(arrisPine())
+                            .padding(horizontal = 20.dp, vertical = 18.dp)) {
+                            MetroText(s.totalLabel, color = Color.White.copy(.8f), style = typo.bodySmall)
+                            Spacer(Modifier.height(4.dp))
+                            MetroText(statsDurationText(snapshot.totalMs, s), color = Color.White,
+                                style = typo.pageHeading.copy(fontWeight = FontWeight.Bold, fontSize = 32.sp, lineHeight = 40.sp))
+                            Spacer(Modifier.height(14.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                listOf(s.playsLabel to snapshot.totalPlays, s.activeDaysLabel to snapshot.activeDays)
+                                    .forEach { (label, count) ->
+                                        Column(Modifier.weight(1f)) {
+                                            MetroText(label, color = Color.White.copy(.8f), style = typo.bodySmall)
+                                            MetroText(count.toString(), color = Color.White, style = typo.titleMedium)
+                                        }
+                                    }
+                            }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatTile(
-                                label = s.activeDaysLabel,
-                                value = snapshot.activeDays.toString(),
-                                modifier = Modifier.weight(1f),
-                            )
-                            StatTile(
-                                label = s.dailyAverageLabel,
-                                value = statsDurationText(
-                                    StatsMath.averagePerActiveDay(
-                                        snapshot.totalMs,
-                                        snapshot.activeDays,
-                                    ),
-                                    s,
-                                ),
-                                hint = s.dailyAverageHint,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                        Spacer(Modifier.height(10.dp))
+                        StatTile(
+                            label = s.dailyAverageLabel,
+                            value = statsDurationText(StatsMath.averagePerActiveDay(snapshot.totalMs, snapshot.activeDays), s),
+                            hint = s.dailyAverageHint,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
 
@@ -271,12 +297,13 @@ fun StatsScreen() {
                     // 槽位算法必须一致，交给同一套 weight 就不会出现「标签与柱子错位半格」。
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                         chartPoints.forEach { point ->
+                            val description = point.dayKey + " · " + statsDurationText(point.ms, s)
                             MetroText(
                                 text = StatsMath.dayAxisLabel(point.dayKey),
                                 color = metro.onSurfaceVariant,
-                                style = typo.label.copy(textAlign = TextAlign.Center),
+                                style = typo.label.copy(textAlign = TextAlign.Center, fontSize = 11.sp),
                                 maxLines = 1,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).clearAndSetSemantics { contentDescription = description },
                             )
                         }
                     }
@@ -329,7 +356,7 @@ fun StatsScreen() {
             // ---- 统计口径 ----
             item {
                 SectionHeader(title = s.methodTitle, topPadding = 28.dp)
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).arrisSurface().padding(16.dp)) {
                     MethodLine(s.methodListen)
                     MethodLine(s.methodPlayThreshold)
                     MethodLine(s.methodFlush)
@@ -341,12 +368,12 @@ fun StatsScreen() {
             }
 
             // ---- 清除 ----
-            item {
+            if (loaded && !snapshot.isEmpty) item {
                 Spacer(Modifier.height(20.dp))
                 Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     MetroButton(
                         text = s.clearLabel,
-                        onClick = { showClear = true },
+                        onClick = onRequestClear,
                         containerColor = metro.surfaceVariant,
                         contentColor = metro.onSurface,
                         leadingIcon = Icons.Default.Delete,
@@ -354,47 +381,6 @@ fun StatsScreen() {
                     )
                 }
                 Spacer(Modifier.height(16.dp))
-            }
-        }
-    }
-
-    if (showClear) {
-        MetroDialog(onDismissRequest = { showClear = false }) {
-            Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
-                MetroText(
-                    text = s.clearTitle,
-                    color = metro.onSurface,
-                    style = typo.titleMedium,
-                )
-                Spacer(Modifier.height(10.dp))
-                MetroText(
-                    text = s.clearMessage,
-                    color = metro.onSurfaceVariant,
-                    style = typo.body,
-                )
-            }
-            MetroDivider()
-            Row(modifier = Modifier.fillMaxWidth()) {
-                MetroButton(
-                    text = s.clearCancel,
-                    onClick = { showClear = false },
-                    containerColor = metro.surfaceVariant,
-                    contentColor = metro.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                MetroButton(
-                    text = s.clearConfirm,
-                    onClick = {
-                        StatsStore.clear(context)
-                        showClear = false
-                        // 立刻重读：清空后要让页面马上回到空态，不能等下次进页面。
-                        reload += 1
-                        Toast.makeText(context, s.cleared, Toast.LENGTH_SHORT).show()
-                    },
-                    containerColor = metro.primary,
-                    contentColor = metro.onPrimary,
-                    modifier = Modifier.weight(1f),
-                )
             }
         }
     }
@@ -509,8 +495,8 @@ private fun DayBarChart(
         if (points.isEmpty()) return@Canvas
         val peak = points.maxOf { it.ms }
         val slot = size.width / points.size
-        // 柱子占槽位的 72%，其余是间隙：Kanesumi 是直角风格，间隙是唯一的呼吸感来源。
-        val gap = slot * 0.28f
+        // The date labels use the same slots. A zero day retains its baseline.
+        val gap = slot * 0.36f
         val barWidth = slot - gap
         val baseline = 2.dp.toPx()
         val usable = size.height - baseline
@@ -522,9 +508,10 @@ private fun DayBarChart(
                 size = Size(barWidth, baseline),
             )
             if (peak > 0L && point.ms > 0L) {
-                val h = usable * (point.ms.toFloat() / peak.toFloat())
-                drawRect(
+                val h = baseline + usable * (point.ms.toFloat() / peak.toFloat())
+                drawRoundRect(
                     color = barColor,
+                    cornerRadius = CornerRadius(minOf(barWidth * .32f, h / 2f)),
                     topLeft = Offset(x, size.height - h),
                     size = Size(barWidth, h),
                 )

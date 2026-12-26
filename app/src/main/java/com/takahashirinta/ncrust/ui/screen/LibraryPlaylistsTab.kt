@@ -14,6 +14,12 @@ package com.takahashirinta.ncrust.ui.screen
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.ui.semantics.Role
+import com.takahashirinta.ncrust.ui.components.arrisAccentInk
+import com.takahashirinta.ncrust.ui.components.arrisSurface
+import com.takahashirinta.ncrust.ui.components.singleShotClick
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -23,7 +29,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -144,6 +149,7 @@ fun LibraryPlaylistsTab(
     // v2.6.0 · P2：三个区块的折叠状态。同上，状态的归属在 LibraryScreen。
     fold: LibrarySectionFold = LibrarySectionFold.ALL_EXPANDED,
     onToggleSection: (LibrarySection) -> Unit = {},
+    onLoginNetease: (() -> Unit)? = null,
 ) {
     val strings = LocalStrings.current
     val colors = LocalMetroColors.current
@@ -230,22 +236,34 @@ fun LibraryPlaylistsTab(
             )
         }
         if (!collapsedLocal) {
-            if (localPlaylists.isEmpty()) {
-                item(key = "local-empty", span = { GridItemSpan(maxLineSpan) }) {
-                    SectionHint(strings.localPlaylistEmpty, colors, typography)
-                }
-            }
-            item(key = "local-create", span = { gridSpan(listMode) }) {
-                NewPlaylistGridItem(
-                    modifier = Modifier.fillMaxWidth().animateItem(
-                        fadeInSpec = tween(150, easing = MetroDefault),
-                        placementSpec = tween(220, easing = MetroDefault),
-                        fadeOutSpec = tween(120, easing = MetroDefault),
-                    ),
-                    listMode = listMode,
-                    onClick = onCreateLocal,
-                    label = strings.localPlaylistNew,
+            item(key = "local-create", span = {
+                if (localPlaylists.isEmpty()) GridItemSpan(maxLineSpan) else gridSpan(listMode)
+            }) {
+                val animated = Modifier.fillMaxWidth().animateItem(
+                    fadeInSpec = tween(150, easing = MetroDefault),
+                    placementSpec = tween(220, easing = MetroDefault),
+                    fadeOutSpec = tween(120, easing = MetroDefault),
                 )
+                if (localPlaylists.isEmpty()) {
+                    Row(animated.padding(horizontal = 16.dp).arrisSurface(emphasized = true)
+                        .clickable(role = Role.Button, onClick = onCreateLocal).padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Box(Modifier.size(48.dp).background(colors.primary, AppShapes.full),
+                            contentAlignment = Alignment.Center) {
+                            MetroIcon(Icons.Default.Add, null, tint = colors.onPrimary, sizeDp = 26.dp)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            MetroText(strings.localPlaylistNew, color = colors.onBackground,
+                                style = typography.bodyLarge.copy(fontWeight = FontWeight.Bold))
+                            MetroText(strings.localPlaylistEmpty, color = colors.onSurfaceVariant,
+                                style = typography.bodySmall)
+                        }
+                    }
+                } else {
+                    NewPlaylistGridItem(modifier = animated, listMode = listMode,
+                        onClick = onCreateLocal, label = strings.localPlaylistNew)
+                }
             }
             items(localPlaylists, key = { "local-" + it.key.tag }, span = { gridSpan(listMode) }) { pl ->
                 // 本地歌单没有远端封面：取第一首可见歌的专辑图（每张歌单只读一次，按 tag 缓存）。
@@ -292,11 +310,17 @@ fun LibraryPlaylistsTab(
                 }
                 neteaseError != null && neteasePlaylists.isEmpty() -> {
                     item(key = "ne-error", span = { GridItemSpan(maxLineSpan) }) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            MetroText(neteaseError, color = colors.onSurfaceVariant, style = typography.bodyMedium)
-                            Spacer(Modifier.height(6.dp))
-                            Box(Modifier.clickable(onClick = onRetryNetease).padding(vertical = 6.dp)) {
-                                MetroText(strings.retry, color = colors.primary, style = typography.bodyMedium)
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).arrisSurface()
+                            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            MetroText(neteaseError, modifier = Modifier.weight(1f),
+                                color = colors.onSurfaceVariant, style = typography.bodyMedium)
+                            Box(Modifier.clip(AppShapes.full).clickable(role = Role.Button,
+                                onClick = onLoginNetease ?: onRetryNetease)
+                                .heightIn(min = 48.dp).padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center) {
+                                MetroText(if (onLoginNetease == null) strings.retry else strings.loginHint,
+                                    color = arrisAccentInk(), style = typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
                             }
                         }
                     }
@@ -342,18 +366,19 @@ fun LibraryPlaylistsTab(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onToggleSection(LibrarySection.QQMUSIC) }
-                    .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+                    .clickable(role = Role.Button) { onToggleSection(LibrarySection.QQMUSIC) }
+                    .padding(start = 16.dp, end = 6.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                MetroText(strings.sourceQqMusic, color = colors.onSurfaceVariant, style = typography.caption)
-                SectionFoldAction(collapsedQq, qqOrdered.size, colors, typography)
-                Spacer(Modifier.weight(1f))
+                MetroText(strings.sourceQqMusic, modifier = Modifier.weight(1f), color = colors.onBackground,
+                    style = typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                SectionFoldAction(collapsedQq, qqOrdered.size, typography)
                 // 手动刷新：与 QQ 歌单独立页面同一个入口形状（v2.2.0 的约定）。
                 Box(
                     modifier = Modifier
-                        .clickable(enabled = !qqLoading) { qqReloadTick++ }
-                        .padding(6.dp),
+                        .size(48.dp).clip(AppShapes.full)
+                        .clickable(enabled = !qqLoading, role = Role.Button) { qqReloadTick++ },
+                    contentAlignment = Alignment.Center,
                 ) {
                     MetroIcon(
                         imageVector = Icons.Default.Refresh,
@@ -458,31 +483,26 @@ private fun SectionHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier)
-            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+            .then(if (onToggle != null) Modifier.clickable(role = Role.Button, onClick = onToggle) else Modifier)
+            .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MetroText(text, color = colors.onSurfaceVariant, style = typography.caption)
-        if (onToggle != null) {
-            SectionFoldAction(collapsed, count, colors, typography)
-        }
-        Spacer(Modifier.weight(1f))
+        MetroText(text, modifier = Modifier.weight(1f), color = colors.onBackground,
+            style = typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+        if (onToggle != null) SectionFoldAction(collapsed, count, typography)
     }
 }
 
 /** 区块内的说明 / 空状态。**不是**居中大空态 —— 它只是这一块没有内容，别的块还有。 */
 @Composable
 private fun SectionHint(text: String, colors: MetroColors, typography: MetroTypography) {
-    Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 2.dp, top = 2.dp, bottom = 8.dp)) {
+    Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp)) {
         MetroText(text, color = colors.onSurfaceVariant, style = typography.bodySmall)
     }
 }
 
 /**
  * 折叠状态的**可见指示**（v2.6.0 · P2）。
- *
- * 样式逐值沿用 [SectionHint]（`onSurfaceVariant` + `bodySmall`、同样的内外边距），
- * 只多一个 primary 色 —— 它是可点的动作，颜色是这里唯一的「能点」提示。
  *
  * **不用 `Icons.ExpandMore` 之类的箭头**：本仓库的图标语义表里没有「展开/收起」
  * （探针 §6 的检索结果：`expandVertically`/`shrinkVertically` 全仓 0 命中），
@@ -495,14 +515,13 @@ private fun SectionHint(text: String, colors: MetroColors, typography: MetroTypo
 private fun SectionFoldAction(
     collapsed: Boolean,
     count: Int,
-    colors: MetroColors,
     typography: MetroTypography,
 ) {
     val strings = LocalStrings.current
     Spacer(Modifier.width(8.dp))
     MetroText(
         if (collapsed) strings.playlists.sectionExpandAll(count) else strings.playlists.sectionCollapse,
-        color = colors.primary,
+        color = arrisAccentInk(),
         style = typography.bodySmall,
     )
 }
@@ -528,7 +547,7 @@ private fun PlaylistLayoutSwitch(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+            .selectableGroup().padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.End,
     ) {
@@ -563,18 +582,19 @@ private fun LayoutSwitchChip(
     typography: MetroTypography,
     onClick: () -> Unit,
 ) {
-    val tint = if (selected) colors.primary else colors.onSurfaceVariant
+    val tint = if (selected) arrisAccentInk() else colors.onSurfaceVariant
     Row(
-        modifier = Modifier
-            // 触摸区只增不减（AGENTS.md 的 Compose 触摸陷阱第 7 条）：视觉上的图标只有
-            // 18dp，命中区靠 vertical = 10dp 撑到 ≈38dp 高、并自带横向 8dp 余量。
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+        modifier = Modifier.clip(AppShapes.full)
+            .singleShotClick(role = Role.RadioButton, selected = selected, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(vertical = 6.dp)
+            .then(if (selected) Modifier.background(colors.surfaceVariant, AppShapes.full) else Modifier)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MetroIcon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = tint,
             sizeDp = 18.dp,
         )

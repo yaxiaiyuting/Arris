@@ -5,7 +5,6 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -14,30 +13,28 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import com.takahashirinta.ncrust.ui.components.ArrisMasthead
+import com.takahashirinta.ncrust.ui.components.ArrisSearchField
+import com.takahashirinta.ncrust.ui.components.ArrisShortcut
+import com.takahashirinta.ncrust.ui.i18n.browse
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.ui.semantics.Role
+import com.takahashirinta.ncrust.ui.components.RecordSleeve
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.runtime.*
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,8 +44,6 @@ import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.library.SearchHistoryManager
 import com.takahashirinta.ncrust.library.SearchHistoryMigration
 import com.takahashirinta.ncrust.network.SongItem
-import com.takahashirinta.ncrust.network.model.AlbumItem
-import com.takahashirinta.ncrust.network.model.ArtistItem
 import com.takahashirinta.ncrust.auth.CookieManager
 import com.takahashirinta.ncrust.cache.ContentCache
 import com.takahashirinta.ncrust.warmup.HomeFeed
@@ -76,14 +71,11 @@ import com.takahashirinta.ncrust.ui.components.appCoverFrame
 import com.takahashirinta.ncrust.ui.components.listItemAppear
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.theme.AppShapes
-import com.takahashirinta.ncrust.ui.theme.desaturateColor
-import com.takahashirinta.ncrust.ui.theme.themeColorForIndex
 import com.takahashirinta.ncrust.ui.viewmodel.SearchViewModel
 import io.github.takahashirinta.kanesumi.anim.sokuou.SokuouTweens
 import io.github.takahashirinta.kanesumi.anim.sokuou.rememberMetroFlingBehavior
 import io.github.takahashirinta.kanesumi.controls.MetroDropdownMenu
 import io.github.takahashirinta.kanesumi.controls.MetroDropdownMenuItem
-import io.github.takahashirinta.kanesumi.controls.MetroIconButton
 import io.github.takahashirinta.kanesumi.controls.MetroProgressIndicator
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
@@ -96,10 +88,30 @@ import kotlinx.coroutines.CancellationException
 enum class BatchQueueAction { PLAY_NOW, INSERT_NEXT, APPEND }
 
 @Composable
+private fun OfflineSearchLink(onClick: () -> Unit) {
+    val strings = LocalStrings.current
+    val c = LocalMetroColors.current
+    val type = LocalMetroTypography.current
+    Row(
+        Modifier.fillMaxWidth().arrisSurface().clickable(role = Role.Button, onClick = onClick).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RecordSleeve(Modifier.width(76.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            MetroText(strings.offlineCacheTitle, color = c.onBackground, style = type.bodyLarge.copy(fontWeight = FontWeight.Bold))
+            MetroText(strings.browse.offlineHint, color = c.onSurfaceVariant, style = type.bodySmall)
+        }
+        MetroIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = c.onSurfaceVariant, sizeDp = 20.dp)
+    }
+}
+
+@Composable
 fun SearchScreen(
     onSongClick: (SongItem) -> Unit,
     onAlbumClick: (Long) -> Unit,
     onArtistClick: (Long) -> Unit,
+    onOpenRecognize: (() -> Unit)? = null,
+    onOpenOffline: (() -> Unit)? = null,
     onInsertNext: (SongItem) -> Unit = {},
     onAppendToQueue: (SongItem) -> Unit = {},
     onShowSongMenu: (SongItem, List<SongMenuAction>) -> Unit = { _, _ -> },
@@ -292,78 +304,19 @@ fun SearchScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         // 背景由 MainScreen 外层 Box 统一填充，此处不重复画一层
         Column(modifier = Modifier.fillMaxSize()) {
-            // Search input
-            // BasicTextField 本身没有 M3 TextField 的隐式 56dp min-height 与内 padding，
-            // 得手动在 decorationBox 里补齐——heightIn(min=56.dp) 保住触控区高度，内容
-            // 纵向居中、左右 16dp 内边距对齐 M3 视觉。否则搜索框会塌成一条 20dp 高的
-            // 细条，看着像被压扁的 Chip。
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .widthIn(max = 760.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .arrisSurface(shape = AppShapes.large)
-            ) {
-                BasicTextField(
+            Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 760.dp).fillMaxWidth()) {
+                if (queryEmpty) ArrisMasthead(strings.tabSearch)
+                ArrisSearchField(
                     value = query,
-                    onValueChange = { viewModel.onQueryChanged(it) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    keyboardActions = KeyboardActions(onDone = { dismissKeyboard() }),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    textStyle = TextStyle(color = LocalMetroColors.current.onBackground, fontSize = 16.sp),
-                    cursorBrush = SolidColor(LocalMetroColors.current.primary),
-                    decorationBox = { innerTextField ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .padding(start = 16.dp, end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            MetroIcon(
-                                Icons.Outlined.Search,
-                                contentDescription = null,
-                                tint = LocalMetroColors.current.onSurfaceVariant,
-                                sizeDp = 21.dp,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            // Reserve real space for actions so long queries never sit under them.
-                            Box(Modifier.weight(1f).padding(vertical = 12.dp)) {
-                                if (query.isEmpty()) {
-                                    MetroText(
-                                        text = strings.searchPlaceholder,
-                                        color = LocalMetroColors.current.onSurfaceVariant,
-                                        style = TextStyle(fontSize = 16.sp),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                innerTextField()
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (isLoading) MetroProgressIndicator(
-                                    sizeDp = 24.dp,
-                                    color = currentThemeColor,
-                                )
-                                if (query.isNotEmpty()) MetroIconButton(onClick = { viewModel.clearQuery() }) {
-                                    MetroIcon(
-                                        imageVector = Icons.Default.Clear,
-                                        contentDescription = strings.clearSearchButton,
-                                        tint = LocalMetroColors.current.onBackground.copy(alpha = 0.7f),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    hint = strings.searchPlaceholder,
+                    onValueChange = viewModel::onQueryChanged,
+                    loading = isLoading,
+                    onClear = { viewModel.clearQuery() },
+                    onDone = { dismissKeyboard() },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 )
             }
 
-            // 三态过渡：History（有历史时空 query）/ Results（输入非空）/ Empty（空 query 无历史）。
-                // 用 Crossfade + SokuouTweens.CoverFade 消除清空搜索框时"结果列表 → 历史"的硬切。
                 val searchContentState = when {
                     showHistory -> SearchContentState.History
                     query.isNotEmpty() -> SearchContentState.Results
@@ -902,7 +855,30 @@ fun SearchScreen(
                             }
                         }
                         if (toplists.isEmpty()) {
-                            Spacer(Modifier.fillMaxSize())
+                            val copy = strings.browse
+                            LazyColumn(
+                                Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = BottomOverlayInsetDp),
+                                flingBehavior = rememberMetroFlingBehavior(),
+                            ) {
+                                if (onOpenRecognize != null) {
+                                    item(key = "recognize") {
+                                        ArrisShortcut(copy.recognize, copy.recognizeHint, Icons.Default.Mic,
+                                            Modifier.fillMaxWidth()) {
+                                            dismissKeyboard()
+                                            onOpenRecognize()
+                                        }
+                                    }
+                                }
+                                if (onOpenOffline != null) {
+                                    item(key = "offline") {
+                                        OfflineSearchLink {
+                                            dismissKeyboard()
+                                            onOpenOffline()
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
