@@ -7353,6 +7353,31 @@ class BackgroundQueueTest {
                 }
                 click(R.id.widget_prev)
                 awaitPlaying(tracks.first().id)
+
+                // The offline fixture has no artist. Before a media item exists the
+                // saved selection alone must keep the widget transport reachable.
+                val idToRestore = tracks.first().id
+                main { service.stopSelf() }
+                await("Paused card after teardown") {
+                    PlaybackService.instance == null && WidgetStateStore.keyFor(id)?.showPause == false
+                }
+                assertTrue(OfflineAudioCache.removeSong(app, idToRestore))
+                try {
+                    click(R.id.widget_play)
+                    await("Widget can pause an offline restart with no artist") {
+                        val key = WidgetStateStore.keyFor(id)
+                        PlaybackService.instance?.offersPause() == true && key?.songId == idToRestore &&
+                            key.hasContent && key.showPause && primaryForeground()
+                    }
+                    click(R.id.widget_play)
+                    await("Widget cancels pending restart") {
+                        PlaybackService.instance?.offersPause() == false && WidgetStateStore.keyFor(id)?.showPause == false
+                    }
+                } finally {
+                    cacheSilence(idToRestore)
+                }
+                SystemClock.sleep(750L)
+                assertFalse(onMain { PlaybackService.instance?.hasPlayableItem() == true })
             }
         } finally {
             prefs.edit().putString(WidgetSettings.MODE, oldMode).apply {

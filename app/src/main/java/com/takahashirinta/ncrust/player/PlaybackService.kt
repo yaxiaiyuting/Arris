@@ -4683,7 +4683,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun refreshPlaybackWidget() {
-        if (instance !== this || !::player.isInitialized || mediaSongId == null) return
+        if (instance !== this || !::player.isInitialized) return
+        if (mediaSongId == null && pendingServiceRestart == null) return
         pushWidgetUpdate()
     }
 
@@ -4702,13 +4703,15 @@ class PlaybackService : MediaLibraryService() {
             // SCREEN_OFF can trail the power transition by seconds. Suppress the
             // intervening word callbacks too, without changing audio offload policy.
             val widgetInteractive = screenInteractive.value && screenPower?.isInteractive != false
-            val track = mediaSongId?.let { TrackKey.of(mediaSourceKey, it) }
+            // The saved selection has an identity even before a media item exists. Missing
+            // artist metadata must not turn its cancellable wait into an empty launcher card.
+            val track = mediaSongId?.let { TrackKey.of(mediaSourceKey, it) } ?: pendingServiceRestart?.track
             val playing = player.isPlaying
             val current = currentArtwork?.takeIf { it.url == currentArtworkUrl }
             var readLyrics = false
             val nextAt = NcrustWidgetProvider.push(
                 context = this,
-                songId = mediaSongId ?: -1L,
+                songId = track?.id ?: -1L,
                 title = mediaTitle,
                 artist = mediaArtist,
                 isPlaying = playing,
