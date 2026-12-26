@@ -24,7 +24,11 @@ package com.takahashirinta.ncrust.ui.player
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
+import com.takahashirinta.ncrust.ui.theme.AppShapes
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -119,8 +123,9 @@ internal fun PlayerCardTray(
             }
             .drawWithCache {
                 val edge = 1.dp.toPx()
+                val tint = Brush.horizontalGradient(listOf(lerp(colors.surface, colors.primary, .085f), colors.surface))
                 onDrawBehind {
-                    drawRect(colors.surface)
+                    drawRect(tint)
                     drawLine(colors.divider.copy(alpha = 0.65f), Offset(0f, edge / 2f), Offset(size.width, edge / 2f), edge)
                 }
             }
@@ -347,11 +352,16 @@ private fun RowScope.TrayControls(
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             onPlayPause()
         }) {
-            MetroIcon(
-                imageVector = if (isPlaying) PlayerGlyphs.Pause else PlayerGlyphs.Play,
-                contentDescription = if (isPlaying) strings.pauseButton else strings.playButton,
-                tint = onBackground
-            )
+            // Only the ink changes. The button and its expanded-state placeholder still occupy 48dp.
+            Box(Modifier.size(40.dp).background(LocalMetroColors.current.primary, AppShapes.full),
+                contentAlignment = Alignment.Center) {
+                MetroIcon(
+                    imageVector = if (isPlaying) PlayerGlyphs.Pause else PlayerGlyphs.Play,
+                    contentDescription = if (isPlaying) strings.pauseButton else strings.playButton,
+                    tint = LocalMetroColors.current.onPrimary,
+                    sizeDp = 22.dp,
+                )
+            }
         }
         // 下一首
         MetroIconButton(onClick = {
