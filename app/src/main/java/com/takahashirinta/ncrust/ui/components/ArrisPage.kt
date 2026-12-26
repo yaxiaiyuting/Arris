@@ -115,6 +115,7 @@ internal fun ArrisSegmentedTabs(
     modifier: Modifier = Modifier,
     /** 个别项不可用（例如"跟随系统"在系统取色不可用时）。null = 全部可用。 */
     enabled: List<Boolean>? = null,
+    labelSize: TextUnit = 14.sp,
 ) {
     val c = LocalMetroColors.current
     Row(modifier.fillMaxWidth().selectableGroup().height(IntrinsicSize.Min).drawWithCache {
@@ -135,7 +136,7 @@ internal fun ArrisSegmentedTabs(
                         active -> arrisAccentInk()
                         else -> c.onSurfaceVariant
                     },
-                    style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp,
+                    style = TextStyle(fontSize = labelSize, lineHeight = 20.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium),
                     modifier = Modifier.padding(horizontal = 3.dp, vertical = 12.dp),

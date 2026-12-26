@@ -269,6 +269,28 @@ class ArrisVisualReviewTest {
         }
     }
 
+    @Test fun narrowEnglishLibraryKeepsActionsAndCategoriesWhole() {
+        assumeFalse(NetworkAvailability.isOnline(compose.activity))
+        var actions = 0
+        showTab(dark = true, scale = 1.6f) {
+            CompositionLocalProvider(LocalStrings provides en) {
+                Box(Modifier.widthIn(max = 320.dp)) {
+                    LibraryScreen(onSongClick = {}, onAlbumClick = {}, onPlayAlbum = {},
+                        onOpenRecognize = { actions += 1 }, onOpenTogether = { actions += 10 })
+                }
+            }
+        }
+        for (label in listOf(en.browse.recognize, en.browse.together)) {
+            assertFullLabel(label, singleLine = true)
+            compose.onNodeWithText(label).performClick()
+        }
+        compose.runOnIdle { assertTrue(actions == 11) }
+        for (category in listOf(en.categoryTracks, en.categoryPlaylists, en.categoryAlbums, en.categoryOffline)) {
+            assertFullLabel(category, singleLine = true)
+        }
+        compose.onNodeWithText(en.categoryOffline).performClick().assertIsSelected()
+    }
+
     @Test fun libraryActionsAndTabsStayReachable() {
         assumeFalse(NetworkAvailability.isOnline(compose.activity))
         val copy = zhCN.browse

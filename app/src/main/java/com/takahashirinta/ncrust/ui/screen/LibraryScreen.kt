@@ -38,6 +38,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.takahashirinta.ncrust.account.SessionMonitor
 import com.takahashirinta.ncrust.account.SessionState
@@ -60,6 +61,8 @@ import io.github.takahashirinta.kanesumi.anim.sokuou.rememberMetroFlingBehavior
 import com.takahashirinta.ncrust.ui.components.ArrisMasthead
 import com.takahashirinta.ncrust.ui.components.ArrisSearchField
 import com.takahashirinta.ncrust.ui.components.ArrisShortcut
+import com.takahashirinta.ncrust.ui.components.fittedTabSize
+import com.takahashirinta.ncrust.ui.components.widestBoldLabel
 import com.takahashirinta.ncrust.ui.components.EmptyCollection
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalDensity
@@ -342,27 +345,41 @@ fun LibraryScreen(
         val copy = strings.browse
         val compact = LocalHeightClass.current != HeightClass.Regular || LocalDensity.current.fontScale >= 1.5f
         Column(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxWidth().collapsingHeader(headerState)) {
-                ArrisMasthead(copy.library)
-                Row(
-                    Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+            BoxWithConstraints(Modifier.fillMaxWidth().collapsingHeader(headerState)) {
+                val innerWidth = maxWidth - 32.dp
+                // Two compact tiles share a 12 dp gap. Each needs its icon, gap and insets.
+                val textWidth = (innerWidth - 12.dp) / 2 - (21 + 8 + 24).dp
+                val stacked = compact && widestBoldLabel(listOf(copy.recognize, copy.together), 15.sp) > textWidth
+                val shortcuts: @Composable (Modifier) -> Unit = { tile ->
                     ArrisShortcut(copy.recognize, copy.recognizeHint, Icons.Default.Mic,
-                        Modifier.weight(1f).fillMaxHeight(), compact = compact, action = onOpenRecognize)
+                        tile, compact = compact, action = onOpenRecognize)
                     ArrisShortcut(copy.together, copy.togetherHint, Icons.Default.People,
-                        Modifier.weight(1f).fillMaxHeight(), together = true, compact = compact, action = onOpenTogether)
+                        tile, together = true, compact = compact, action = onOpenTogether)
                 }
-                if (sessionExpired) {
-                    SessionExpiredBanner(onRelogin = onRelogin)
-                    Spacer(Modifier.height(4.dp))
+                Column(Modifier.fillMaxWidth()) {
+                    ArrisMasthead(copy.library)
+                    val panel = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                    if (stacked) {
+                        Column(panel, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            shortcuts(Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        Row(panel.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            shortcuts(Modifier.weight(1f).fillMaxHeight())
+                        }
+                    }
+                    if (sessionExpired) {
+                        SessionExpiredBanner(onRelogin = onRelogin)
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    ArrisSegmentedTabs(
+                        selected = selectedCategory,
+                        items = categories,
+                        onSelect = { index -> selectedCategory = index },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        labelSize = fittedTabSize(categories, innerWidth / categories.size - 8.dp, 14.sp),
+                    )
                 }
-                ArrisSegmentedTabs(
-                    selected = selectedCategory,
-                    items = categories,
-                    onSelect = { index -> selectedCategory = index },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                )
             }
             // 内容区不参与收起：表头变矮后它自然拿到更多高度（`fillMaxSize` 在 Column 里
             // 拿的就是**剩余**高度，等价于 weight(1f)），所以这里既不加 padding 也不加 offset。
