@@ -12,12 +12,12 @@ internal data class FirstRunStrings(
 
 internal fun firstRunStringsForCode(code: String): FirstRunStrings = when (code) {
     "zh-CN" -> FirstRunStrings(
-        "欢迎使用 Arris", "可以先登录音源，再按喜好配置播放和界面。所有选项都能在「用户」页随时调整。",
+        "欢迎使用 Arris", "可以先登录音源，再按喜好配置播放和界面。以后也能在「我的」里调整。",
         "连接网易云音乐或 QQ 音乐", "按网络选择音质和播放偏好",
         "主题配色、波形和界面律动", "开始听歌", "稍后设置",
     )
     "zh-TW" -> FirstRunStrings(
-        "歡迎使用 Arris", "可以先登入音源，再依喜好設定播放與介面。所有選項都能在「使用者」頁隨時調整。",
+        "歡迎使用 Arris", "可以先登入音源，再依喜好設定播放與介面。之後也能在「我的」裡調整。",
         "連接網易雲音樂或 QQ 音樂", "依網路選擇音質與播放偏好",
         "主題配色、波形和介面律動", "開始聽歌", "稍後設定",
     )
@@ -42,7 +42,7 @@ internal fun firstRunStringsForCode(code: String): FirstRunStrings = when (code)
         "Тема, волна и ритм", "Начать слушать", "Настроить позже",
     )
     else -> FirstRunStrings(
-        "Welcome to Arris", "Connect a music account and set up playback and appearance. You can change these choices anytime in Settings.",
+        "Welcome to Arris", "Connect a music account and set up playback and appearance. You can change these settings anytime in Profile.",
         "Connect NetEase Cloud Music or QQ Music", "Audio quality by network and playback preferences",
         "Theme, waveform and interface rhythm", "Start listening", "Set up later",
     )
