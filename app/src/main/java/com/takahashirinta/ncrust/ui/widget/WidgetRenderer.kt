@@ -102,6 +102,24 @@ internal object WidgetRenderer {
             val night = context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
             val dark = large || night == android.content.res.Configuration.UI_MODE_NIGHT_YES
             rv.setImageViewBitmap(R.id.widget_accent, WidgetBackground.image(frame, snapshot.accent, dark))
+            // A launcher can reinflate night XML around a cached daytime bitmap while
+            // playback is paused. Keep its ink paired with that bitmap until the next full render.
+            if (!large) {
+                val ink = context.getColor(R.color.widget_ink)
+                val muted = context.getColor(R.color.widget_muted)
+                if (empty) {
+                    rv.setTextColor(R.id.widget_empty_text, ink)
+                    rv.setTextColor(R.id.widget_empty_hint, muted)
+                    rv.setInt(R.id.widget_empty_wave, "setColorFilter", ink)
+                } else {
+                    rv.setTextColor(R.id.widget_title, ink)
+                    if (caps.showArtist) rv.setTextColor(R.id.widget_artist, muted)
+                    if (caps.showTransport) {
+                        rv.setInt(R.id.widget_prev, "setColorFilter", ink)
+                        rv.setInt(R.id.widget_next, "setColorFilter", ink)
+                    }
+                }
+            }
         }
         rv.setOnClickPendingIntent(R.id.widget_root, WidgetIntents.openApp(context))
         rv.setContentDescription(R.id.widget_root, strings.widgetOpenApp)

@@ -210,6 +210,22 @@ class WidgetReviewTest {
         assertFalse(glow.isFlipping)
     }
 
+    @Test fun cachedDaytimeBackgroundKeepsItsInkWhenTheLauncherReinflatesAtNight() {
+        instrumentation.runOnMainSync {
+            fun themed(mode: Int): Context {
+                val config = Configuration(app.resources.configuration)
+                config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
+                return app.createConfigurationContext(config)
+            }
+            val day = themed(Configuration.UI_MODE_NIGHT_NO)
+            val night = themed(Configuration.UI_MODE_NIGHT_YES)
+            val views = WidgetRenderer.build(day, WidgetFrame(320, 190), WidgetSnapshot.empty(), strings)
+            val root = views.transported().apply(night, android.widget.FrameLayout(night))
+            val label = root.findViewById<TextView>(R.id.widget_empty_text)
+            assertEquals(day.getColor(R.color.widget_ink), label.currentTextColor)
+        }
+    }
+
     @Test fun launcherShortcutResolvesToTheWidgetRequest() {
         val shortcut = app.getSystemService(android.content.pm.ShortcutManager::class.java)!!
             .manifestShortcuts.single { it.id == "arris_add_lyrics" }
