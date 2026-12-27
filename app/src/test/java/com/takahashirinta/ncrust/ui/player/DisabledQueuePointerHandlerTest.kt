@@ -46,17 +46,18 @@ class DisabledQueuePointerHandlerTest {
                 else -> null
             }
         } as PointerInputScope
-        // 4.0.0（Kotlin 2.0）：lambda 类名变了 —— 按候选名 + Function2 形状搜索，找不到就跳过
+        // Newer Compose emits a PointerInputEventHandler SAM instead of a Function2.
         val candidates = listOf(
             "com.takahashirinta.ncrust.ui.player.QueueViewKt\$QueueView\$dragGesturesModifier\$1",
             "com.takahashirinta.ncrust.ui.player.QueueViewKt\$QueueView\$dragGesturesModifier\$1\$1",
         )
-        val found = candidates.firstNotNullOfOrNull { name ->
-            runCatching { Class.forName(name) }.getOrNull()
-                ?.takeIf { kotlin.jvm.functions.Function2::class.java.isAssignableFrom(it) }
-        }
-        org.junit.Assume.assumeTrue("Kotlin 2 改变了 lambda 类名：$candidates", found != null)
-        val cls = found!!
+        val cls = candidates.firstNotNullOfOrNull { name ->
+            val handler = try { Class.forName(name) } catch (_: ClassNotFoundException) { return@firstNotNullOfOrNull null }
+            handler.takeIf {
+                PointerInputEventHandler::class.java.isAssignableFrom(it) ||
+                    Function2::class.java.isAssignableFrom(it)
+            }
+        } ?: error("未找到队列拖动处理器，需核对编译产物 $candidates")
         val constructor = cls.declaredConstructors.single().apply { isAccessible = true }
         val args = constructor.parameterTypes.map { type ->
             when {
@@ -67,9 +68,12 @@ class DisabledQueuePointerHandlerTest {
                 else -> null
             }
         }.toTypedArray()
-        val actual = constructor.newInstance(*args) as (suspend PointerInputScope.() -> Unit)
+        val actual = constructor.newInstance(*args)
         var bounded = false
-        try { actual.invoke(pointerScope) } catch (_: BoundedStop) { bounded = true }
+        try {
+            if (actual is PointerInputEventHandler) with(actual) { pointerScope.invoke() }
+            else (actual as (suspend PointerInputScope.() -> Unit)).invoke(pointerScope)
+        } catch (_: BoundedStop) { bounded = true }
         assertFalse("disabled handler must return normally", bounded)
         assertEquals(0, reads)
         assertEquals(0, awaits)
