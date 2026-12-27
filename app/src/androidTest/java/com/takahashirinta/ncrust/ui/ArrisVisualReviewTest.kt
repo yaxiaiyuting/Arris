@@ -146,6 +146,7 @@ class ArrisVisualReviewTest {
         compose.onNodeWithText("Microphone").assertIsSelected()
         compose.onNodeWithText("Device audio").performClick().assertIsSelected()
         compose.onNodeWithText(RecognitionText.KEEP_PLAYING.text(en)).assertIsDisplayed()
+        assertFullLabel(RecognitionText.BUDGET.text(en), singleLine = true)
         screenshot("recognition-device-english-large")
         compose.onNodeWithText("Start listening").assertIsDisplayed().performClick()
         compose.onNodeWithText(RecognitionText.LOGIN.text(en)).assertIsDisplayed()

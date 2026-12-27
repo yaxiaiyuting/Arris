@@ -66,9 +66,9 @@ internal enum class RecognitionText(
         "Android запросит разрешение на запись и передачу. Arris запишет только разрешённый для записи медиазвук и отправит фрагмент в NetEase Cloud Music. Распознавание остановится при выходе со страницы или смене приложения.",
     ),
     BUDGET(
-        "10 秒聆听 · 网易云账号识别",
-        "聆聽 10 秒 · 需網易雲帳號",
-        "10 seconds · NetEase account required",
+        "录音 10 秒 · 需登录网易云音乐",
+        "錄音 10 秒 · 需登入網易雲音樂",
+        "10s · NetEase login required",
         "10秒間録音・NetEaseアカウントが必要です",
         "10초 녹음 · NetEase 계정 필요",
         "10 Sekunden · NetEase-Konto erforderlich",

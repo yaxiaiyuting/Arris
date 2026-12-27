@@ -354,9 +354,11 @@ private fun RecognitionContent(
                 MetroText(RecognitionText.GESTURES.text(strings),
                     color = c.onSurfaceVariant, style = LocalMetroTypography.current.caption)
             }
-            MetroText(RecognitionText.BUDGET.text(strings), color = arrisAccentInk(), style = LocalMetroTypography.current.caption)
-            MetroText(source.disclosure.text(strings),
-                color = c.onSurfaceVariant, style = TextStyle(fontSize = 12.sp, lineHeight = 20.sp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                MetroText(RecognitionText.BUDGET.text(strings), color = arrisAccentInk(), style = LocalMetroTypography.current.caption)
+                MetroText(source.disclosure.text(strings),
+                    color = c.onSurfaceVariant, style = TextStyle(fontSize = 12.sp, lineHeight = 20.sp))
+            }
         }
     }
 }
