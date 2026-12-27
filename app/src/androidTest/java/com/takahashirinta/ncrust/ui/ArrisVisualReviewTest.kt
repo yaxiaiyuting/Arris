@@ -63,6 +63,9 @@ import com.takahashirinta.ncrust.ui.screen.HomeScreen
 import com.takahashirinta.ncrust.ui.screen.RecognizeScreen
 import com.takahashirinta.ncrust.ui.screen.SearchScreen
 import com.takahashirinta.ncrust.ui.screen.TogetherScreen
+import com.takahashirinta.ncrust.listen.TogetherSession
+import java.net.InetAddress
+import java.net.ServerSocket
 import com.takahashirinta.ncrust.ui.screen.UserScreen
 import com.takahashirinta.ncrust.ui.theme.*
 import io.github.takahashirinta.kanesumi.core.theme.MetroTheme
@@ -184,6 +187,34 @@ class ArrisVisualReviewTest {
         compose.onNodeWithContentDescription("房间邀请或地址").performTextInput("203.0.113.7:4567#123456")
         compose.onNodeWithText("203.0.113.7:4567#123456").assertExists()
     }
+    @Test fun reopeningLanRoomCopiesItsAddressAndDropsItOnLeave() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("clipboardAvd") == "true")
+        val clipboard = compose.activity.getSystemService(android.content.ClipboardManager::class.java)
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val address = "127.0.0.1:${server.localPort}"
+            server.soTimeout = 3_000
+            try {
+                assertTrue(TogetherSession.joinLan(address))
+                server.accept().use {
+                    show { TogetherScreen {} }
+                    compose.onNodeWithText("复制邀请").performClick()
+                    compose.runOnIdle {
+                        assertTrue(clipboard.primaryClip?.getItemAt(0)?.text?.toString() == address)
+                    }
+                    compose.onNodeWithText("退出房间").performClick()
+                    compose.runOnIdle { assertTrue(TogetherSession.invitation.value == null) }
+                    compose.onNodeWithText("复制邀请").assertDoesNotExist()
+                    compose.onNodeWithContentDescription("房间邀请或地址").assertIsDisplayed()
+                }
+            } finally {
+                TogetherSession.leave()
+                compose.runOnIdle {
+                    if (clipboard.primaryClip?.getItemAt(0)?.text?.toString() == address) clipboard.clearPrimaryClip()
+                }
+            }
+        }
+    }
+
     @Test fun togetherDark() {
         show(dark = true) { TogetherScreen {} }
         compose.onNodeWithText("一起听").assertIsDisplayed()

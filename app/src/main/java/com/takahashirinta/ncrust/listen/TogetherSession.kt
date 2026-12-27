@@ -135,10 +135,11 @@ object TogetherSession {
         member?.takeIf { isCurrentFollow(generation) && it.generation == generation }?.scope?.launch(block = block)
 
     @Synchronized
-    private fun registerMember(owner: RoomLink) {
+    private fun registerMember(owner: RoomLink, invite: String) {
         val session = MemberSession(followGeneration.incrementAndGet(), owner)
         link = owner
         member = session
+        _invitation.value = invite
         publishMemberPlayback()
         session.scope.launch(Dispatchers.IO) {
             while (isCurrentFollow(session.generation)) {
@@ -185,6 +186,9 @@ object TogetherSession {
     val status: StateFlow<String> = _status
     private val _roomId = MutableStateFlow("")
     val roomId: StateFlow<String> = _roomId
+    // LAN and P2P are wire identifiers. Only the session's address or public code is shareable.
+    private val _invitation = MutableStateFlow<String?>(null)
+    internal val invitation: StateFlow<String?> = _invitation
     private val _members = MutableStateFlow(0)
     val members: StateFlow<Int> = _members
     @Volatile private var notificationContext: Context? = null
@@ -262,7 +266,10 @@ object TogetherSession {
         _roomId.value = code
         _status.value = "连接中…"
         val ws = RoomLink.Wss(RoomDirectory.roomUrl(base, code, "host", "房主"), fixedIps, secret)
-        link = ws
+        synchronized(this) {
+            link = ws
+            _invitation.value = code
+        }
         updateRoomNotice(ws, waiting = true)
         ws.onOpen = {
             if (link === ws) {
@@ -299,7 +306,7 @@ object TogetherSession {
         }
         ws.onClosed = { c, r -> connectionClosed(ws, c, r) }
         ws.onMessage = { msg -> memberMessage(ws, msg) }
-        registerMember(ws)
+        registerMember(ws, code)
         updateRoomNotice(ws, waiting = true)
         ws.connect()
     }
@@ -327,6 +334,10 @@ object TogetherSession {
         startHostLoop(lan)
         updateRoomNotice(lan, waiting = _members.value <= 1)
         val addr = lan.address()
+        synchronized(this) {
+            if (link !== lan) return null
+            _invitation.value = addr
+        }
         _status.value = if (addr != null) "局域网房间：$addr（同一 WiFi/热点可加入）" else "局域网房间已启动，但没找到局域网地址"
         return addr
     }
@@ -355,7 +366,7 @@ object TogetherSession {
                 updateRoomNotice(lan, waiting = false)
             }
         }
-        registerMember(lan)
+        registerMember(lan, address)
         updateRoomNotice(lan, waiting = true)
         lan.startMember()
         return true
@@ -391,6 +402,7 @@ object TogetherSession {
                 _status.value = "P2P 房间获取公网地址失败"
                 return null
             }
+            _invitation.value = code
             startHostLoop(link)
             updateRoomNotice(link, waiting = _members.value <= 1)
             _status.value = "P2P 房间码：$code"
@@ -417,7 +429,7 @@ object TogetherSession {
                 updateRoomNotice(link, waiting = false)
             }
         }
-        registerMember(link)
+        registerMember(link, code)
         updateRoomNotice(link, waiting = true)
         try {
             link.startMember(parsed.first, parsed.second)
@@ -439,6 +451,7 @@ object TogetherSession {
         publishMemberPlayback()
         _members.value = 0
         _nextUp.value = null
+        _invitation.value = null
         _roomId.value = ""
         _isHost.value = false
         _status.value = "未连接"

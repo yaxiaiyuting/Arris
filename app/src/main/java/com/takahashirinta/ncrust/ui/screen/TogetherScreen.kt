@@ -102,6 +102,7 @@ fun TogetherScreen(onBack: () -> Unit) {
 
     val status by TogetherSession.status.collectAsState()
     val room by TogetherSession.roomId.collectAsState()
+    val invitation by TogetherSession.invitation.collectAsState()
     val host by TogetherSession.isHost.collectAsState()
     val members by TogetherSession.members.collectAsState()
     val diag by TogetherSession.diag.collectAsState()
@@ -138,12 +139,14 @@ fun TogetherScreen(onBack: () -> Unit) {
     }
 
     val state = TogetherUi(code, base, editingBase, baseDraft, ipsDraft, rooms, scanning, mode,
-        status, room, host, members, diag, nextUp)
+        status, room, invitation, host, members, diag, nextUp)
     val actions = TogetherActions(
         back = onBack,
         code = { code = it.filterNot(Char::isWhitespace).take(160) },
         mode = { mode = it },
-        copyInvite = { copy(room, "已复制房间码 $room") },
+        copyInvite = {
+            invitation?.takeIf { it == TogetherSession.invitation.value }?.let { copy(it, "已复制邀请") }
+        },
         leave = { TogetherSession.leave() },
         scan = { scan() },
         create = {
@@ -194,7 +197,7 @@ fun TogetherScreen(onBack: () -> Unit) {
 /** Rendering snapshots carry values only; all remembered state and IO stay in TogetherScreen. */
 private data class TogetherUi(val code: String, val base: String, val editingBase: Boolean,
     val baseDraft: String, val ipsDraft: String, val rooms: List<RoomSummary>, val scanning: Boolean,
-    val mode: TransportMode, val status: String, val room: String, val host: Boolean,
+    val mode: TransportMode, val status: String, val room: String, val invitation: String?, val host: Boolean,
     val members: Int, val diag: List<String>, val nextUp: String?)
 
 private class TogetherActions(val back: () -> Unit, val code: (String) -> Unit,
@@ -256,7 +259,7 @@ private fun RoomStatusCard(s: TogetherUi, a: TogetherActions) {
         if (s.room.isNotBlank()) {
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                TextAction("复制邀请", onClick = a.copyInvite)
+                if (s.invitation != null) TextAction("复制邀请", onClick = a.copyInvite)
                 TextAction("退出房间", accent = false, onClick = a.leave)
             }
         }
