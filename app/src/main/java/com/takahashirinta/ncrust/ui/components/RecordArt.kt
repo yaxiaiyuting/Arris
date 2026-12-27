@@ -20,6 +20,23 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 
+/** Printed sound bars. No microphone or playback state is read to draw them. */
+@Composable
+internal fun SoundBars(modifier: Modifier, ink: Color) {
+    Box(modifier.drawWithCache {
+        val levels = intArrayOf(2, 3, 5, 3, 6, 9, 7, 4, 5, 2, 4, 8, 10, 6, 3, 5, 4, 2, 3, 6, 4, 2)
+        val step = size.width / levels.size
+        onDrawBehind {
+            levels.forEachIndexed { i, level ->
+                val x = (i + .5f) * step
+                val half = size.height * level * .045f
+                drawLine(ink, Offset(x, center.y - half), Offset(x, center.y + half),
+                    step * .52f, cap = StrokeCap.Round)
+            }
+        }
+    })
+}
+
 /** Original print for an empty collection. All paths are static, independent of playback ticks. */
 @Composable
 internal fun RecordSleeve(modifier: Modifier = Modifier) {

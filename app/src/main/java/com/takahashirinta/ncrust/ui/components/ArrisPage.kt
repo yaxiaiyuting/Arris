@@ -309,6 +309,7 @@ internal fun ArrisShortcut(
     modifier: Modifier,
     together: Boolean = false,
     compact: Boolean = false,
+    waveform: Boolean = false,
     action: () -> Unit,
 ) {
     val c = LocalMetroColors.current
@@ -328,7 +329,10 @@ internal fun ArrisShortcut(
         return
     }
     Column(panel.padding(16.dp)) {
-        MetroIcon(icon, null, tint = ink, sizeDp = 24.dp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            MetroIcon(icon, null, tint = ink, sizeDp = 24.dp)
+            if (waveform) SoundBars(Modifier.size(104.dp, 24.dp), ink.copy(alpha = .8f))
+        }
         Spacer(Modifier.height(18.dp))
         MetroText(title, color = ink, style = TextStyle(fontSize = 18.sp, lineHeight = 24.sp,
             fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)

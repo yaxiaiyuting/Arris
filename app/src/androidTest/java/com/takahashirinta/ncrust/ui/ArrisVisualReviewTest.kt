@@ -343,6 +343,29 @@ class ArrisVisualReviewTest {
         }
     }
 
+    @Test fun narrowSearchKeepsBothActionsAndTheHintReadable() {
+        assumeFalse(NetworkAvailability.isOnline(compose.activity))
+        var recognize = false
+        var offline = false
+        showTab(dark = true, scale = 1.6f) {
+            CompositionLocalProvider(LocalStrings provides en) {
+                Box(Modifier.widthIn(max = 320.dp)) {
+                    SearchScreen(onSongClick = {}, onAlbumClick = {}, onArtistClick = {},
+                        onOpenRecognize = { recognize = true }, onOpenOffline = { offline = true })
+                }
+            }
+        }
+        assertFullLabel(en.browse.findMusic, singleLine = true)
+        assertFullLabel(en.browse.recognize, singleLine = true)
+        assertFullLabel(en.offlineCacheTitle, singleLine = true)
+        assertFullLabel(en.browse.offlineHint)
+        screenshot("search-english-large")
+        compose.onNodeWithText(en.browse.recognize).assertHasClickAction().performClick()
+        compose.runOnIdle { assertTrue(recognize && !offline) }
+        compose.onNodeWithText(en.offlineCacheTitle).performClick()
+        compose.runOnIdle { assertTrue(offline) }
+    }
+
     @Test fun searchFallbackAndClearAreIndependent() {
         assumeFalse(NetworkAvailability.isOnline(compose.activity))
         var requested = false

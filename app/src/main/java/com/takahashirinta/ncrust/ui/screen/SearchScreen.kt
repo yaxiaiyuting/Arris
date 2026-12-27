@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.DisposableEffect
 import com.takahashirinta.ncrust.ui.components.ArrisMasthead
 import com.takahashirinta.ncrust.ui.components.ArrisSearchField
+import com.takahashirinta.ncrust.ui.components.widestBoldLabel
 import com.takahashirinta.ncrust.ui.components.ArrisShortcut
 import com.takahashirinta.ncrust.ui.i18n.browse
 import androidx.compose.material.icons.filled.Mic
@@ -92,16 +93,24 @@ private fun OfflineSearchLink(onClick: () -> Unit) {
     val strings = LocalStrings.current
     val c = LocalMetroColors.current
     val type = LocalMetroTypography.current
-    Row(
+    BoxWithConstraints(
         Modifier.fillMaxWidth().arrisSurface().clickable(role = Role.Button, onClick = onClick).padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        RecordSleeve(Modifier.width(76.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            MetroText(strings.offlineCacheTitle, color = c.onBackground, style = type.bodyLarge.copy(fontWeight = FontWeight.Bold))
-            MetroText(strings.browse.offlineHint, color = c.onSurfaceVariant, style = type.bodySmall)
+        val title = strings.offlineCacheTitle
+        val titleWidth = widestBoldLabel(listOf(title), type.bodyLarge.fontSize)
+        val compact = titleWidth + 76.dp + 44.dp > maxWidth
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {
+                RecordSleeve(Modifier.width(if (compact) 52.dp else 76.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    MetroText(title, color = c.onBackground, style = type.bodyLarge.copy(fontWeight = FontWeight.Bold))
+                    if (!compact) MetroText(strings.browse.offlineHint, color = c.onSurfaceVariant, style = type.bodySmall)
+                }
+                MetroIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = c.onSurfaceVariant, sizeDp = 20.dp)
+            }
+            if (compact) MetroText(strings.browse.offlineHint, color = c.onSurfaceVariant, style = type.bodySmall)
         }
-        MetroIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = c.onSurfaceVariant, sizeDp = 20.dp)
     }
 }
 
@@ -309,6 +318,7 @@ fun SearchScreen(
                 ArrisSearchField(
                     value = query,
                     hint = strings.searchPlaceholder,
+                    shortHint = strings.browse.findMusic,
                     onValueChange = viewModel::onQueryChanged,
                     loading = isLoading,
                     onClear = { viewModel.clearQuery() },
@@ -864,7 +874,7 @@ fun SearchScreen(
                                 if (onOpenRecognize != null) {
                                     item(key = "recognize") {
                                         ArrisShortcut(copy.recognize, copy.recognizeHint, Icons.Default.Mic,
-                                            Modifier.fillMaxWidth()) {
+                                            Modifier.fillMaxWidth(), waveform = true) {
                                             dismissKeyboard()
                                             onOpenRecognize()
                                         }

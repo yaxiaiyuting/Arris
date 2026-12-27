@@ -48,6 +48,7 @@ internal fun ArrisSearchField(
     loading: Boolean = false,
     onClear: () -> Unit = { onValueChange("") },
     onDone: (() -> Unit)? = null,
+    shortHint: String = hint,
 ) {
     val colors = LocalMetroColors.current
     val focusManager = LocalFocusManager.current
@@ -71,8 +72,11 @@ internal fun ArrisSearchField(
                 Spacer(Modifier.width(10.dp))
                 Box(Modifier.weight(1f).padding(vertical = 12.dp)) {
                     if (value.isEmpty()) {
-                        MetroText(hint, color = colors.onSurfaceVariant, style = TextStyle(fontSize = 15.sp),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val compact = shortHint != hint && widestBoldLabel(listOf(hint), 15.sp) > maxWidth
+                            MetroText(if (compact) shortHint else hint, color = colors.onSurfaceVariant,
+                                style = TextStyle(fontSize = 15.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     field()
                 }
