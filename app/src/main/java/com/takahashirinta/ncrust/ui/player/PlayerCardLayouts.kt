@@ -186,6 +186,7 @@ internal fun PlayerCardBigScreenLayout(
             ) {
                 Column(
                     modifier = Modifier
+                        .testTag("player.cover.title")
                         .weight(1f)
                         // 与竖屏/宽屏一致：点歌名上拉「转到歌手/转到专辑」菜单。
                         .clickable { onSongInfoClick() }
@@ -327,6 +328,7 @@ internal fun PlayerCardWideLayout(
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Column(
                     modifier = Modifier
+                        .testTag("player.cover.title")
                         .widthIn(max = 560.dp)
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp)

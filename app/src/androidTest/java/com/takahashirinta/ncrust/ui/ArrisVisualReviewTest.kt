@@ -820,7 +820,8 @@ class ArrisVisualReviewTest {
             }
         }
         val cover = compose.onNodeWithTag("player.cover", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        val title = compose.onNodeWithTag("player.cover.title", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val title = compose.onNodeWithTag("player.cover.title", useUnmergedTree = true)
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue("Cover ${cover.bottom} crosses title ${title.top}", cover.bottom <= title.top)
         screenshot("player-${if (dark) "dark" else "light"}-scale-$scale")
     }
@@ -947,7 +948,17 @@ class ArrisVisualReviewTest {
         val strings = if (narrow) en else zhCN
         fun removeCenter(index: Int) = compose
             .onNodeWithContentDescription("${strings.queue.removeFromQueue} · ${tracks[index].name}")
+            .assertIsDisplayed()
             .fetchSemanticsNode().boundsInRoot.center
+        // Keep both handles clear of the 72 dp auto-scroll edges. On short screens
+        // the second handle can be clipped even while part of its title is visible.
+        val list = compose.onNode(hasScrollToIndexAction())
+        val viewport = list.fetchSemanticsNode().boundsInRoot
+        val shift = removeCenter(2).y - viewport.top - viewport.height * 0.35f
+        if (shift > 0f) {
+            list.performSemanticsAction(SemanticsActions.ScrollBy) { scroll -> scroll(0f, shift) }
+            compose.waitForIdle()
+        }
         val start = removeCenter(2)
         val end = removeCenter(3)
         compose.onRoot().performTouchInput {
