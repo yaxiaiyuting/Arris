@@ -49,7 +49,7 @@ internal class PlaybackLoadControl(profile: PlaybackBufferProfile) :
     }
 }
 
-/** Playback thread only. Measure newly buffered audio after data starts arriving again. */
+/** Playback thread only. Measure fresh audio on the first underrun of each window. */
 internal class EarlyRefill {
     private var window = -1L
     private var firstGapMs = -1L
@@ -68,7 +68,7 @@ internal class EarlyRefill {
         }
         // A second interruption is evidence that this stream needs the full weak-network reserve.
         if (gapMs < 0 || gapMs != firstGapMs || sequence < 0) return false
-        if (!playingAtNormalSpeed || positionUs !in 1L..10_000_000L || bufferedUs < previousUs) {
+        if (!playingAtNormalSpeed || positionUs <= 0L || bufferedUs < previousUs) {
             firstGapMs = -1L
             return false
         }

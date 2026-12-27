@@ -46,8 +46,17 @@ class EarlyRefillTest {
         assertFalse(sample(3_200, 6_000, window = 2))
     }
 
-    @Test fun ignoresStartupLaterPositionsAndUnidentifiedInterruptions() {
-        for ((index, position) in listOf(0L, 10_001L, -1L).withIndex()) {
+    @Test fun theFirstUnderrunCanRefillQuicklyEvenMinutesIntoTheTrack() {
+        for ((index, position) in listOf(10_001L, 120_000L).withIndex()) {
+            val window = index.toLong()
+            assertFalse(sample(0, 500, window, position = position))
+            assertTrue(sample(1_200, 4_000, window, position = position))
+            assertFalse(sample(2_500, 8_000, window, gap = 2_000L, position = position))
+        }
+    }
+
+    @Test fun ignoresStartupAndUnidentifiedInterruptions() {
+        for ((index, position) in listOf(0L, -1L).withIndex()) {
             assertFalse(sample(0, 500, window = index.toLong(), position = position))
             assertFalse(sample(1_000, 5_000, window = index.toLong(), position = position))
         }
