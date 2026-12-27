@@ -14,7 +14,22 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.heightIn
 import com.takahashirinta.ncrust.ui.theme.AppShapes
-import com.takahashirinta.ncrust.ui.components.ArrisPageHeader
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import com.takahashirinta.ncrust.ui.components.MetroIconButtonSurface
+import com.takahashirinta.ncrust.ui.components.RecordSleeve
+import com.takahashirinta.ncrust.ui.components.SoundBars
+import com.takahashirinta.ncrust.ui.components.arrisAccentInk
+import com.takahashirinta.ncrust.ui.components.fittedTabSize
+import com.takahashirinta.ncrust.ui.components.widestBoldLabel
+import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.i18n.browse
+import com.takahashirinta.ncrust.ui.i18n.rooms
 import com.takahashirinta.ncrust.ui.components.ArrisButton
 import com.takahashirinta.ncrust.ui.components.ArrisSegmentedTabs
 import com.takahashirinta.ncrust.ui.components.arrisSurface
@@ -62,23 +77,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 一起听（v3.8.1 界面重做）。
- *
- * 布局顺序按「用户此刻最关心的东西」排：
- *
- * 1. **状态卡**：房间码、角色、在线人数、状态文字 —— 进来看一眼就知道自己在不在房间里；
- * 2. **输入 + 主操作**：填码 → 创建 / 加入，两个按钮是同一件事的两侧；
- * 3. **连接方式**（中继 / 局域网 / P2P）：把八个按钮按传输方式分组，
- *    每种方式自己两个动作 + 一行适用条件，不再是一整面绿格子；
- * 4. **活跃房间**：点一下直接进；
- * 5. **说明**：放最下面，用弱化色，不抢视线。
+ * 一起听。未连接时优先展示邀请和输入框，进房后展示房间码、成员和会话反馈。
  *
  * 房主的播放状态每秒广播一次；成员收到后按 [com.takahashirinta.ncrust.listen.FollowPolicy]
- * 跟随（偏差 ≤800ms 不动，超过才 seek，避免每秒打断播放）。
+ * 跟随。
  */
 @Composable
 fun TogetherScreen(onBack: () -> Unit) {
-    val colors = LocalMetroColors.current
+    val strings = LocalStrings.current
+    val text = strings.rooms
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
@@ -108,11 +115,11 @@ fun TogetherScreen(onBack: () -> Unit) {
     val diag by TogetherSession.diag.collectAsState()
     val nextUp by TogetherSession.nextUp.collectAsState()
 
-    fun copy(text: String, note: String) {
+    fun copy(invite: String) {
         val clip = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
             as android.content.ClipboardManager
-        clip.setPrimaryClip(android.content.ClipData.newPlainText("Arris 一起听", text))
-        TogetherSessionStatus.note(note)
+        clip.setPrimaryClip(android.content.ClipData.newPlainText("Arris ${strings.browse.together}", invite))
+        TogetherSessionStatus.note(text.copied)
     }
 
     fun scan() {
@@ -129,10 +136,10 @@ fun TogetherScreen(onBack: () -> Unit) {
                         val why = when (e) {
                             is java.net.SocketException,
                             is java.net.SocketTimeoutException,
-                            is java.net.UnknownHostException -> "中继连不上（${e.javaClass.simpleName}）"
-                            else -> "扫描失败：${e.message ?: e.javaClass.simpleName}"
+                            is java.net.UnknownHostException -> "${text.unreachable} (${e.javaClass.simpleName})"
+                            else -> "${text.failed} (${e.message ?: e.javaClass.simpleName})"
                         }
-                        TogetherSessionStatus.note("$why —— 改用「局域网」或「P2P」试试")
+                        TogetherSessionStatus.note("$why  ${text.alternative}")
                     }
             }
         }
@@ -145,7 +152,7 @@ fun TogetherScreen(onBack: () -> Unit) {
         code = { code = it.filterNot(Char::isWhitespace).take(160) },
         mode = { mode = it },
         copyInvite = {
-            invitation?.takeIf { it == TogetherSession.invitation.value }?.let { copy(it, "已复制邀请") }
+            invitation?.takeIf { it == TogetherSession.invitation.value }?.let(::copy)
         },
         leave = { TogetherSession.leave() },
         scan = { scan() },
@@ -155,23 +162,27 @@ fun TogetherScreen(onBack: () -> Unit) {
                     code = TogetherSession.create(base, ips)
                 }
                 TransportMode.Lan -> TogetherSession.createLan()?.let {
-                    code = it; copy(it, "已复制 $it，把这句话发给朋友即可")
+                    code = it
+                    copy(it)
                 }
                 TransportMode.P2p -> scope.launch {
                     val c = withContext(Dispatchers.IO) { TogetherSession.createP2p() }
-                    if (c != null) { code = c; copy(c, "已复制 P2P 房间码 $c") }
+                    if (c != null) {
+                        code = c
+                        copy(c)
+                    }
                 }.let { }
             }
         },
         join = {
             when (mode) {
                 TransportMode.Relay -> if (code.isNotBlank()) TogetherSession.join(base, code, ips)
-                    else TogetherSessionStatus.note("先输入房间码")
+                    else TogetherSessionStatus.note(text.code)
                 TransportMode.Lan -> if (code.contains(':')) TogetherSession.joinLan(code)
-                    else TogetherSessionStatus.note("房间码要填「主机IP:端口」")
+                    else TogetherSessionStatus.note(text.address)
                 TransportMode.P2p -> if (code.contains('#')) {
                     scope.launch { withContext(Dispatchers.IO) { TogetherSession.joinP2p(code) } }
-                } else TogetherSessionStatus.note("P2P 房间码形如 1.2.3.4:5678#123456")
+                } else TogetherSessionStatus.note("${text.token} · 192.0.2.1:5678#123456")
             }
         },
         joinRoom = { r -> code = r.roomId; TogetherSession.join(base, r.roomId, ips) },
@@ -181,13 +192,13 @@ fun TogetherScreen(onBack: () -> Unit) {
             base = TogetherPrefs.normalize(baseDraft)
             TogetherPrefs.setBase(ctx, base); TogetherPrefs.setIps(ctx, ipsDraft)
             ips = TogetherPrefs.ips(ctx); editingBase = false
-            TogetherSessionStatus.note("中继已改为 $base")
+            TogetherSessionStatus.note(text.updated)
         },
         reset = {
             base = TogetherPrefs.DEFAULT_BASE
             TogetherPrefs.setBase(ctx, base); TogetherPrefs.setIps(ctx, "")
             ips = emptyList(); editingBase = false
-            TogetherSessionStatus.note("中继已恢复默认")
+            TogetherSessionStatus.note(text.restored)
         },
     )
     BackHandler(onBack = onBack)
@@ -209,24 +220,43 @@ private class TogetherActions(val back: () -> Unit, val code: (String) -> Unit,
 @Composable
 private fun TogetherContent(state: TogetherUi, actions: TogetherActions) {
     val c = LocalMetroColors.current
+    val strings = LocalStrings.current
+    val text = strings.rooms
     Box(Modifier.fillMaxSize().background(c.background), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 680.dp).fillMaxSize().statusBarsPadding()
-            .verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            ArrisPageHeader("一起听", "相隔很远，也能听同一首。", actions.back)
-            MetroText("分享此刻的旋律，账号留在自己的设备。", color = c.onSurfaceVariant,
-                style = TextStyle(fontSize = 13.sp, lineHeight = 20.sp))
-            RoomStatusCard(state, actions)
-            SectionLabel("连接方式")
-            TransportTabs(state.mode, actions.mode)
+        Column(
+            Modifier.widthIn(max = 680.dp).fillMaxSize().statusBarsPadding().navigationBarsPadding()
+                .imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                MetroIconButtonSurface(Icons.AutoMirrored.Filled.ArrowBack, strings.back, actions.back)
+                val size = if (LocalDensity.current.fontScale > 1.25f) 21.sp else 26.sp
+                MetroText(strings.browse.together, color = c.onBackground, modifier = Modifier.semantics { heading() },
+                    style = TextStyle(fontSize = size, lineHeight = size * 1.24f, fontWeight = FontWeight.Bold))
+            }
+            if (state.room.isBlank()) {
+                InvitationBanner(text.invite)
+                if (state.status != TogetherSession.IDLE_STATUS) SessionFeedback(state.status)
+            } else {
+                RoomStatusCard(state, actions)
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val labels = listOf(text.relay, text.lan, "P2P")
+                ArrisSegmentedTabs(
+                    items = labels,
+                    selected = state.mode.ordinal,
+                    onSelect = { actions.mode(TransportMode.entries[it]) },
+                    labelSize = fittedTabSize(labels, maxWidth / labels.size - 10.dp, 14.sp),
+                )
+            }
             if (state.room.isBlank()) RoomInviteField(state, actions.code)
             TransportControls(state, actions)
             AvailableRooms(state.rooms, actions.joinRoom)
-            SectionLabel("中继设置")
+            SectionLabel(text.settings)
             RelaySettingsPanel(state, actions)
-            Hint("同一 Wi-Fi 或热点优先使用局域网；严格 NAT 环境直连困难时，可以使用中继或已配置的虚拟局域网。")
+            Hint(text.privacy)
             if (state.diag.isNotEmpty()) {
-                SectionLabel("连接诊断")
+                SectionLabel(text.diag)
                 state.diag.forEach { Hint(it) }
             }
             Spacer(Modifier.height(24.dp))
@@ -235,53 +265,75 @@ private fun TogetherContent(state: TogetherUi, actions: TogetherActions) {
 }
 
 @Composable
-private fun RoomStatusCard(s: TogetherUi, a: TogetherActions) {
+private fun InvitationBanner(message: String) {
     val c = LocalMetroColors.current
-    Card(bold = s.room.isNotBlank()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(6.dp).background(
-                if (s.room.isBlank()) c.onSurfaceVariant.copy(alpha = .45f) else c.primary, AppShapes.full))
-            Spacer(Modifier.width(8.dp))
-            MetroText(if (s.room.isBlank()) "尚未连接" else if (s.host) "房主 · 在线 ${s.members} 人" else "已连接 · 在线 ${s.members} 人",
-                color = if (s.room.isBlank()) c.onSurfaceVariant else c.primary,
-                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium))
-        }
-        Spacer(Modifier.height(12.dp))
-        MetroText(s.room.ifBlank { "为朋友留一个位置。" }, color = c.onBackground,
-            style = TextStyle(fontSize = if (s.room.isBlank()) 22.sp else 26.sp,
-                lineHeight = 34.sp, fontWeight = FontWeight.SemiBold))
-        Spacer(Modifier.height(8.dp))
-        MetroText(s.status, color = c.onSurfaceVariant, style = TextStyle(fontSize = 13.sp, lineHeight = 21.sp))
-        s.nextUp?.takeIf { it.isNotBlank() }?.let {
-            Spacer(Modifier.height(10.dp))
-            MetroText("接下来 · $it", color = c.primary, style = TextStyle(fontSize = 13.sp))
-        }
-        if (s.room.isNotBlank()) {
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                if (s.invitation != null) TextAction("复制邀请", onClick = a.copyInvite)
-                TextAction("退出房间", accent = false, onClick = a.leave)
+    BoxWithConstraints(Modifier.fillMaxWidth().arrisSurface(emphasized = true).padding(16.dp)) {
+        val compact = maxWidth < 290.dp || LocalDensity.current.fontScale > 1.25f
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.weight(1f)) {
+                if (!compact) {
+                    SoundBars(Modifier.size(62.dp, 20.dp), arrisAccentInk())
+                    Spacer(Modifier.height(9.dp))
+                }
+                MetroText(message, color = c.onBackground, style = TextStyle(
+                    fontSize = if (compact) 14.sp else 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.Medium,
+                ))
             }
+            RecordSleeve(Modifier.width(if (compact) 68.dp else 112.dp))
         }
     }
 }
 
 @Composable
+private fun SessionFeedback(message: String) {
+    MetroText(message, color = LocalMetroColors.current.onSurfaceVariant,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        style = TextStyle(fontSize = 14.sp, lineHeight = 21.sp))
+}
+
+@Composable
+private fun RoomStatusCard(s: TogetherUi, a: TogetherActions) {
+    val c = LocalMetroColors.current
+    val text = LocalStrings.current.rooms
+    Column(Modifier.fillMaxWidth().arrisSurface(emphasized = true).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SoundBars(Modifier.size(42.dp, 18.dp), arrisAccentInk())
+            val online = "${text.online} · ${s.members}"
+            MetroText(if (s.host) "${text.host} · $online" else online, color = arrisAccentInk(),
+                style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium))
+        }
+        MetroText(if (s.host) (s.invitation ?: s.room) else s.room, color = c.onBackground,
+            style = TextStyle(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold))
+        SessionFeedback(s.status)
+        s.nextUp?.takeIf { it.isNotBlank() }?.let {
+            MetroText("${text.next} · $it", color = arrisAccentInk(), style = TextStyle(fontSize = 13.sp))
+        }
+        if (s.invitation != null) ActionRow(text.copy to a.copyInvite, text.leave to a.leave)
+        else TextAction(text.leave, onClick = a.leave)
+    }
+}
+
+private enum class TransportMode { Relay, Lan, P2p }
+
+@Composable
 private fun RoomInviteField(s: TogetherUi, change: (String) -> Unit) {
     val c = LocalMetroColors.current
-    SectionLabel("房间邀请")
+    val text = LocalStrings.current.rooms
+    val format = when (s.mode) {
+        TransportMode.Relay -> text.code
+        TransportMode.Lan -> text.address
+        TransportMode.P2p -> text.token
+    }
     BasicTextField(s.code, onValueChange = change, singleLine = true,
-        textStyle = TextStyle(fontSize = 18.sp, color = c.onBackground, fontFamily = FontFamily.Monospace),
+        textStyle = TextStyle(fontSize = 17.sp, color = c.onBackground, fontFamily = FontFamily.Monospace),
         cursorBrush = SolidColor(c.primary),
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "房间邀请或地址" },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = text.field },
         decorationBox = { inner ->
             Box(Modifier.fillMaxWidth().arrisSurface()
                 .heightIn(min = 56.dp).padding(16.dp), contentAlignment = Alignment.CenterStart) {
-                if (s.code.isEmpty()) MetroText(when (s.mode) {
-                    TransportMode.Relay -> "输入房间码"
-                    TransportMode.Lan -> "主机 IP:端口"
-                    TransportMode.P2p -> "IP:端口#令牌"
-                }, color = c.onSurfaceVariant, style = TextStyle(fontSize = 14.sp))
+                if (s.code.isEmpty()) MetroText(format, color = c.onSurfaceVariant,
+                    style = TextStyle(fontSize = 15.sp, lineHeight = 21.sp))
                 inner()
             }
         })
@@ -289,30 +341,28 @@ private fun RoomInviteField(s: TogetherUi, change: (String) -> Unit) {
 
 @Composable
 private fun TransportControls(s: TogetherUi, a: TogetherActions) {
+    val text = LocalStrings.current.rooms
+    ActionRow(text.create to a.create, text.join to a.join, primaryFirst = s.code.isBlank())
     Hint(when (s.mode) {
-        TransportMode.Relay -> "双方都能访问同一个中继即可，不需要直接连接彼此。"
-        TransportMode.Lan -> "连接同一个 Wi-Fi 或热点，音频与账号不经过中继。"
-        TransportMode.P2p -> "无服务器直连；连接成功率取决于双方网络和 NAT。"
+        TransportMode.Relay -> text.relayHint
+        TransportMode.Lan -> text.lanHint
+        TransportMode.P2p -> text.p2pHint
     })
-    val create = when (s.mode) { TransportMode.Relay -> "创建房间"; TransportMode.Lan -> "局域网建房"; TransportMode.P2p -> "P2P 建房" }
-    val join = when (s.mode) { TransportMode.Relay -> "加入房间"; TransportMode.Lan -> "局域网加入"; TransportMode.P2p -> "P2P 加入" }
-    ActionRow(create to a.create, join to a.join, primaryFirst = true)
-    if (s.mode == TransportMode.Relay) {
-        TextAction(if (s.scanning) "扫描中…" else "扫描可用房间", accent = false, onClick = a.scan)
-    }
+    if (s.mode == TransportMode.Relay) TextAction(if (s.scanning) text.scanning else text.scan, onClick = a.scan)
 }
 
 @Composable
 private fun AvailableRooms(rooms: List<RoomSummary>, join: (RoomSummary) -> Unit) {
     if (rooms.isEmpty()) return
     val c = LocalMetroColors.current
-    SectionLabel("活跃房间")
+    val text = LocalStrings.current.rooms
+    SectionLabel(text.rooms)
     rooms.forEach { room ->
         Column(Modifier.fillMaxWidth().arrisSurface()
             .clickable(role = Role.Button) { join(room) }.padding(16.dp)) {
             MetroText(room.roomId, color = c.onBackground, style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold))
-            MetroText("房主 ${room.host.ifBlank { "?" }} · ${room.members} 人", color = c.onSurfaceVariant,
-                style = TextStyle(fontSize = 13.sp, lineHeight = 21.sp))
+            MetroText("${text.host} ${room.host.ifBlank { "?" }} · ${text.online} ${room.members}",
+                color = c.onSurfaceVariant, style = TextStyle(fontSize = 13.sp, lineHeight = 21.sp))
         }
     }
 }
@@ -320,107 +370,74 @@ private fun AvailableRooms(rooms: List<RoomSummary>, join: (RoomSummary) -> Unit
 @Composable
 private fun RelaySettingsPanel(s: TogetherUi, a: TogetherActions) {
     val c = LocalMetroColors.current
+    val text = LocalStrings.current.rooms
     Column(Modifier.fillMaxWidth().arrisSurface().padding(16.dp)) {
-        MetroText(if (s.editingBase) "中继地址 · 点击收起" else "中继地址 · 点击修改\n${s.base}",
-            color = c.onSurfaceVariant, style = TextStyle(fontSize = 13.sp, lineHeight = 22.sp),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = a.toggleEdit))
+        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = a.toggleEdit), verticalArrangement = Arrangement.Center) {
+            MetroText(if (s.editingBase) text.collapse else text.edit, color = arrisAccentInk(),
+                style = TextStyle(fontSize = 14.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium))
+            if (!s.editingBase) Hint(s.base)
+        }
         if (s.editingBase) {
-            RelayFields(s, a)
+            @Composable
+            fun Field(value: String, label: String, onValue: (String) -> Unit) {
+                BasicTextField(value, onValueChange = onValue, singleLine = true,
+                    textStyle = TextStyle(fontSize = 14.sp, color = c.onBackground),
+                    cursorBrush = SolidColor(c.primary),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .background(c.background.copy(alpha = .55f), AppShapes.small).padding(12.dp)
+                        .semantics { contentDescription = label })
+            }
+            Field(s.baseDraft, text.base, a.base)
+            Spacer(Modifier.height(8.dp))
+            Hint(text.ipHint)
+            Field(s.ipsDraft, text.fixed, a.ips)
             Spacer(Modifier.height(12.dp))
-            ActionRow("保存" to a.save, "恢复默认" to a.reset, primaryFirst = true)
+            ActionRow(text.save to a.save, text.reset to a.reset)
         }
     }
 }
 
 @Composable
-private fun RelayFields(s: TogetherUi, a: TogetherActions) {
-    val c = LocalMetroColors.current
-    BasicTextField(s.baseDraft, onValueChange = a.base, singleLine = true,
-        textStyle = TextStyle(fontSize = 14.sp, color = c.onBackground),
-        cursorBrush = SolidColor(c.primary),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .background(c.background.copy(alpha = .55f), AppShapes.small).padding(12.dp)
-            .semantics { contentDescription = "中继地址" })
-    Spacer(Modifier.height(8.dp))
-    Hint("固定 IP（可空；仅在域名解析异常时使用）")
-    BasicTextField(s.ipsDraft, onValueChange = a.ips, singleLine = true,
-        textStyle = TextStyle(fontSize = 14.sp, color = c.onBackground),
-        cursorBrush = SolidColor(c.primary),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .background(c.background.copy(alpha = .55f), AppShapes.small).padding(12.dp)
-            .semantics { contentDescription = "中继固定 IP" })
-}
-
-/** 传输方式：界面上按它分页签，避免八个按钮糊在一起。 */
-private enum class TransportMode(val label: String) {
-    Relay("中继"),
-    Lan("局域网"),
-    P2p("P2P"),
-}
-
-@Composable
-private fun TransportTabs(current: TransportMode, onSelect: (TransportMode) -> Unit) {
-    ArrisSegmentedTabs(
-        items = TransportMode.entries.map { it.label },
-        selected = current.ordinal,
-        onSelect = { onSelect(TransportMode.entries[it]) },
-    )
-}
-
-@Composable
 private fun SectionLabel(text: String) {
-    val colors = LocalMetroColors.current
-    MetroText(
-        text,
-        color = colors.onSurfaceVariant,
-        style = TextStyle(fontSize = 12.sp, letterSpacing = 0.6.sp, fontWeight = FontWeight.Bold),
-    )
+    MetroText(text, color = LocalMetroColors.current.onBackground, modifier = Modifier.semantics { heading() },
+        style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
 }
 
 @Composable
 private fun Hint(text: String) {
-    val colors = LocalMetroColors.current
-    MetroText(text, color = colors.onSurfaceVariant, style = TextStyle(fontSize = 13.sp, lineHeight = 21.sp))
+    MetroText(text, color = LocalMetroColors.current.onSurfaceVariant,
+        style = TextStyle(fontSize = 13.sp, lineHeight = 21.sp))
 }
 
 @Composable
-private fun Card(bold: Boolean = false, content: @Composable () -> Unit) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .arrisSurface(emphasized = bold)
-            .padding(20.dp),
-    ) { Column { content() } }
-}
-
-@Composable
-private fun TextAction(label: String, accent: Boolean = true, onClick: () -> Unit) {
-    val colors = LocalMetroColors.current
-    Box(
-        Modifier
-            .clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 4.dp, vertical = 8.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        MetroText(
-            label,
-            color = if (accent) colors.primary else colors.onSurfaceVariant,
-            style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium),
-        )
+private fun TextAction(label: String, onClick: () -> Unit) {
+    Box(Modifier.clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp)
+        .padding(horizontal = 4.dp, vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
+        MetroText(label, color = arrisAccentInk(), style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium))
     }
 }
 
-/** 一行两个按钮：左实心右描边（`primaryFirst` 决定谁是实心）。 */
 @Composable
 private fun ActionRow(
     left: Pair<String, () -> Unit>,
     right: Pair<String, () -> Unit>,
-    primaryFirst: Boolean,
+    primaryFirst: Boolean = true,
 ) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        listOf(left, right).forEachIndexed { index, (label, action) ->
-            ArrisButton(label, Modifier.weight(1f), primary = (index == 0) == primaryFirst, onClick = action)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gap = 10.dp
+        // Include the horizontal padding on both sides of each ArrisButton.
+        val button = widestBoldLabel(listOf(left.first, right.first), 14.sp) + 38.dp
+        if (button * 2 + gap <= maxWidth) {
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                ArrisButton(left.first, Modifier.weight(1f), primary = primaryFirst, onClick = left.second)
+                ArrisButton(right.first, Modifier.weight(1f), primary = !primaryFirst, onClick = right.second)
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                ArrisButton(left.first, Modifier.fillMaxWidth(), primary = primaryFirst, onClick = left.second)
+                ArrisButton(right.first, Modifier.fillMaxWidth(), primary = !primaryFirst, onClick = right.second)
+            }
         }
     }
 }

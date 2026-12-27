@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import com.takahashirinta.ncrust.ui.player.TrayLayout
 import androidx.compose.material.icons.filled.Search
 import com.takahashirinta.ncrust.ui.i18n.browse
+import com.takahashirinta.ncrust.ui.i18n.rooms
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.en
 import com.takahashirinta.ncrust.ui.i18n.languagePresets
@@ -218,7 +219,68 @@ class ArrisVisualReviewTest {
     @Test fun togetherDark() {
         show(dark = true) { TogetherScreen {} }
         compose.onNodeWithText("一起听").assertIsDisplayed()
+        compose.onNodeWithText("未连接").assertDoesNotExist()
+        compose.onNodeWithText("创建房间").assertIsDisplayed().assertHasClickAction()
+        compose.onNodeWithText("加入房间").assertIsDisplayed().assertHasClickAction()
         screenshot("together-dark")
+    }
+
+    @Test fun togetherLocalizedActionsAndRelayEditingOnNarrowScreens() {
+        var locale by mutableStateOf(en)
+        var backedOut = false
+        show(dark = false, scale = 1.6f, themeIndex = 2) {
+            CompositionLocalProvider(LocalStrings provides locale) {
+                Box(Modifier.widthIn(max = 320.dp).heightIn(max = 660.dp)) {
+                    TogetherScreen { backedOut = true }
+                }
+            }
+        }
+        for (preset in languagePresets) {
+            compose.runOnIdle { locale = preset.strings }
+            val text = locale.rooms
+            compose.onNodeWithText(locale.browse.together).performScrollTo()
+            assertFullLabel(locale.browse.together)
+            assertFullLabel(text.invite)
+            for (label in listOf(text.relay, text.lan, "P2P", text.create, text.join)) {
+                compose.onNodeWithText(label).performScrollTo()
+                assertFullLabel(label, singleLine = true)
+            }
+            compose.onNodeWithContentDescription(text.field).assert(hasSetTextAction())
+        }
+        compose.runOnIdle { locale = en }
+        compose.onNodeWithText(en.browse.together).performScrollTo()
+        compose.onNodeWithText("Relay").assertIsSelected()
+        screenshot("together-english-large")
+        compose.onNodeWithText("LAN").performClick().assertIsSelected()
+        compose.onNodeWithText(en.rooms.address).assertIsDisplayed()
+        compose.onNodeWithText("P2P").performClick().assertIsSelected()
+        compose.onNodeWithText(en.rooms.token).assertIsDisplayed()
+        compose.onNodeWithText(en.rooms.edit).performScrollTo().performClick()
+        for (label in listOf(en.rooms.base, en.rooms.fixed)) {
+            compose.onNodeWithContentDescription(label).performScrollTo().assert(hasSetTextAction())
+        }
+        for (label in listOf(en.rooms.save, en.rooms.reset)) {
+            compose.onNodeWithText(label).performScrollTo()
+            assertFullLabel(label, singleLine = true)
+        }
+        compose.onNodeWithText(en.rooms.collapse).performScrollTo().performClick()
+        compose.onNodeWithContentDescription(en.rooms.base).assertDoesNotExist()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.runOnIdle { assertTrue(backedOut) }
+    }
+
+    @Test fun togetherKeepsAUsefulErrorAboveTheInput() {
+        try {
+            TogetherSession.noteExternal("连接已中断")
+            show { TogetherScreen {} }
+            compose.onNodeWithText("连接已中断").assertIsDisplayed()
+            compose.onNodeWithText("连接已中断").assert(
+                SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.LiveRegion,
+                    androidx.compose.ui.semantics.LiveRegionMode.Polite),
+            )
+        } finally {
+            TogetherSession.leave()
+        }
     }
     @Test fun settingsLight() {
         var opened: SettingsGroup? = null

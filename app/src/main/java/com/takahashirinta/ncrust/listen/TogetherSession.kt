@@ -182,7 +182,8 @@ object TogetherSession {
     @Volatile private var source: PlaybackSource? = null
 
     /** 供 UI 观察的状态文本 + 房间信息。 */
-    private val _status = MutableStateFlow("未连接")
+    internal const val IDLE_STATUS = "未连接"
+    private val _status = MutableStateFlow(IDLE_STATUS)
     val status: StateFlow<String> = _status
     private val _roomId = MutableStateFlow("")
     val roomId: StateFlow<String> = _roomId
@@ -454,7 +455,7 @@ object TogetherSession {
         _invitation.value = null
         _roomId.value = ""
         _isHost.value = false
-        _status.value = "未连接"
+        _status.value = IDLE_STATUS
         old?.close()
     }
 
