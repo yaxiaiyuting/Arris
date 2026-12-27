@@ -16,6 +16,10 @@ import androidx.compose.material.icons.filled.Search
 import com.takahashirinta.ncrust.ui.i18n.browse
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.en
+import com.takahashirinta.ncrust.ui.i18n.languagePresets
+import com.takahashirinta.ncrust.ui.i18n.RecognitionText
+import com.takahashirinta.ncrust.recognize.RecogMatch
+import com.takahashirinta.ncrust.ui.screen.RecognitionMatchRow
 import com.takahashirinta.ncrust.stats.StatsSnapshot
 import com.takahashirinta.ncrust.stats.StatsMath
 import com.takahashirinta.ncrust.ui.screen.StatsContent
@@ -75,7 +79,7 @@ class ArrisVisualReviewTest {
     private val song get() = SongItem(id = -383L, name = "喜欢的音乐，留在身边", artists = listOf(ArtistItem(name = "Arris · 本地视觉样例")),
         album = AlbumItem(name = "界面验证", picUrl = "android.resource://com.takahashirinta.ncrust/${R.drawable.tux_listener}"), duration = 208000L)
 
-    private fun show(dark: Boolean = false, scale: Float = 1f, content: @Composable () -> Unit) {
+    private fun show(dark: Boolean = false, scale: Float = 1f, themeIndex: Int = 0, content: @Composable () -> Unit) {
         compose.activityRule.scenario.onActivity {
             WindowCompat.setDecorFitsSystemWindows(it.window, false)
             WindowCompat.getInsetsController(it.window, it.window.decorView).apply {
@@ -87,7 +91,7 @@ class ArrisVisualReviewTest {
             val configuration = LocalConfiguration.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, scale),
                 LocalHeightClass provides heightClassFor(configuration.screenHeightDp.toFloat())) {
-                NcrustTheme(primaryColor = themeColorPresets[0].color, isDark = dark) {
+                NcrustTheme(primaryColor = themeColorPresets[themeIndex].color, isDark = dark) {
                     MetroTheme(LocalNcrustColors.current.toMetroColors(dark), ArrisMetroTypography) {
                         Box(Modifier.fillMaxSize().background(LocalNcrustColors.current.background)) { content() }
                     }
@@ -120,8 +124,52 @@ class ArrisVisualReviewTest {
     @Test fun recognitionDarkLargeFont() {
         show(dark = true, scale = 1.5f) { RecognizeScreen(onBack = {}) }
         compose.onNodeWithText("听歌识曲").assertIsDisplayed()
-        compose.onNodeWithText("开始识别").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("开始识别").assertIsDisplayed()
         screenshot("recognition-dark-large-font")
+    }
+
+    @Test fun translatedRecognitionKeepsSourceAndActionVisibleWithoutScrolling() {
+        var locale by mutableStateOf(en)
+        show(dark = true, scale = 1.6f, themeIndex = 2) {
+            CompositionLocalProvider(LocalStrings provides locale) {
+                Box(Modifier.widthIn(max = 320.dp).heightIn(max = 660.dp)) { RecognizeScreen(onBack = {}) }
+            }
+        }
+        for (preset in languagePresets) {
+            compose.runOnIdle { locale = preset.strings }
+            assertFullLabel(locale.browse.recognize)
+            assertFullLabel(RecognitionText.MIC.text(locale))
+            assertFullLabel(RecognitionText.DEVICE.text(locale))
+            assertFullLabel(RecognitionText.START.text(locale))
+        }
+        compose.runOnIdle { locale = en }
+        compose.onNodeWithText("Microphone").assertIsSelected()
+        compose.onNodeWithText("Device audio").performClick().assertIsSelected()
+        compose.onNodeWithText(RecognitionText.KEEP_PLAYING.text(en)).assertIsDisplayed()
+        screenshot("recognition-device-english-large")
+        compose.onNodeWithText("Start listening").assertIsDisplayed().performClick()
+        compose.onNodeWithText(RecognitionText.LOGIN.text(en)).assertIsDisplayed()
+        compose.runOnIdle { locale = zhCN }
+        compose.onNodeWithText("系统声音").assertIsSelected()
+        compose.onNodeWithText("请先登录网易云音乐，再开始识别。").assertIsDisplayed()
+        compose.onNodeWithText(RecognitionText.DEVICE_INFO.text(zhCN)).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun recognitionResultNamesAndSeparatesPlayAndLongPressSearch() {
+        val match = RecogMatch("清晨的回声", "本地样例", "松林")
+        var plays = 0
+        var searches = 0
+        showTab {
+            RecognitionMatchRow(match, { plays++ }, { searches++ })
+        }
+        val card = compose.onNodeWithText(match.title).assertHasClickAction()
+        val semantics = card.fetchSemanticsNode().config
+        assertTrue(semantics[SemanticsActions.OnClick].label == "播放")
+        assertTrue(semantics[SemanticsActions.OnLongClick].label == zhCN.tabSearch)
+        card.performTouchInput { longClick() }
+        compose.runOnIdle { assertTrue(plays == 0 && searches == 1) }
+        card.performTouchInput { click() }
+        compose.runOnIdle { assertTrue(plays == 1 && searches == 1) }
     }
     @Test fun togetherTransportAndAddress() {
         show { TogetherScreen {} }
