@@ -118,6 +118,24 @@ class WidgetReviewTest {
         }
     }
 
+    @Test fun narrowStripWithoutLyricsKeepsAShortTitleBesideTheCover() = instrumentation.runOnMainSync {
+        val state = song.copy(title = "潮汐", artwork = seaCover(), cue = null)
+        for (scale in listOf(1f, 1.6f)) {
+            val config = Configuration(app.resources.configuration).apply { fontScale = scale }
+            val context = ContextThemeWrapper(app.createConfigurationContext(config), android.R.style.Theme_Material)
+            for (width in listOf(110, 118, 143, 144, 151, 152)) {
+                for (height in listOf(40, 60, 66)) {
+                    val root = render(context, WidgetFrame(width, height), state)
+                    val label = root.findViewById<TextView>(R.id.widget_title)
+                    val detail = "${width}x$height font $scale, title ${label.width}px"
+                    assertEquals(detail, 0, label.layout.getEllipsisCount(0))
+                    assertTrue(detail, root.findViewById<ImageView>(R.id.widget_cover).width > 0)
+                    assertTrue(detail, root.findViewById<View>(R.id.widget_play).hasOnClickListeners())
+                }
+            }
+        }
+    }
+
     @Test fun shrinkingStripResetsTapTargetsOnReusedViews() = instrumentation.runOnMainSync {
         val view = render(app, WidgetFrame(340, 68), song)
         val small = WidgetFrame(250, 40)
@@ -278,7 +296,10 @@ class WidgetReviewTest {
                 add(16, 458, 156, 152, sea.copy(isPlaying = false, showPause = false))
                 add(186, 458, 186, 68, song)
                 add(186, 540, 186, 70, WidgetSnapshot.empty())
-                activity.setContentView(board, FrameLayout.LayoutParams(px(388), px(626)))
+                add(16, 624, 110, 60, song.copy(cue = null))
+                add(139, 624, 110, 60, sea.copy(cue = null))
+                add(262, 624, 110, 60, song)
+                activity.setContentView(board, FrameLayout.LayoutParams(px(388), px(700)))
                 board.postOnAnimation {
                     board.postOnAnimation {
                         val offset = IntArray(2)

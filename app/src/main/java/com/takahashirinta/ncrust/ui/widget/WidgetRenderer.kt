@@ -83,9 +83,12 @@ internal object WidgetRenderer {
         val metrics = context.resources.displayMetrics
         val scale = textScale(context, frame)
         val thin = frame.height < 54 || frame.width < 144
+        val narrowStrip = !empty && frame.lyricsReplaceCover && frame.width < 120
+        val fixedCover = Build.VERSION.SDK_INT < 31
         val inset = when {
             large && frame.spacious -> 16
             large -> if (frame.width < 296) 10 else 14
+            narrowStrip && fixedCover -> 2
             thin -> 5
             else -> 10
         }
@@ -98,6 +101,11 @@ internal object WidgetRenderer {
         fun dp(value: Int) = (value * metrics.density).roundToInt()
         rv.setViewPadding(R.id.widget_content, dp(inset), dp(vertical),
             dp((inset - 3).coerceAtLeast(2)), dp(vertical))
+        if (fixedCover && !empty && frame.size == WidgetSize.SMALL && !frame.square) {
+            // Android 10/11 cannot resize the 34dp cover. Restore both gaps on widening.
+            rv.setViewPadding(R.id.widget_strip_text, dp(if (narrowStrip) 2 else 6), 0,
+                dp(if (narrowStrip) 0 else 3), 0)
+        }
         if (Build.VERSION.SDK_INT >= 31) {
             val night = context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
             val dark = large || night == android.content.res.Configuration.UI_MODE_NIGHT_YES
@@ -130,7 +138,12 @@ internal object WidgetRenderer {
                 rv.setViewLayoutHeight(id, height.toFloat(), COMPLEX_UNIT_DIP)
             }
             if (empty || (!large && !frame.square)) {
-                val cover = if (thin) 32 else (frame.height - 16).coerceIn(36, if (empty) 64 else 48)
+                // Keep two full-width glyphs (34dp) beside the 36dp key, 7dp insets and 9dp gaps.
+                val cover = when {
+                    narrowStrip -> (frame.width - 86).coerceIn(24, 32)
+                    thin -> 32
+                    else -> (frame.height - 16).coerceIn(36, if (empty) 64 else 48)
+                }
                 resize(R.id.widget_cover, cover)
             } else {
                 val cover = when {
