@@ -628,6 +628,7 @@ scanConnecting = "正在連接平板…",
             adopted = { name -> "已轉存「$name」，可在庫裡編輯" },
         ),
         queue = QueueStrings(
+            removeFromQueue = "從佇列移除",
             actionInsertNext = "徑接",
             actionAppendToQueue = "殿後",
             actionAddToNext = "加入下一首播放",

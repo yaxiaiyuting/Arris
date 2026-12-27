@@ -77,6 +77,7 @@ import com.takahashirinta.ncrust.ui.theme.*
 import com.takahashirinta.ncrust.ui.theme.color.CoverPalette
 import io.github.takahashirinta.kanesumi.core.theme.MetroTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
@@ -818,6 +819,65 @@ class ArrisVisualReviewTest {
         assertTrue("Cover ${cover.bottom} crosses title ${title.top}", cover.bottom <= title.top)
         screenshot("player-${if (dark) "dark" else "light"}-scale-$scale")
     }
+    @Test fun queueInDarkMode() = reviewQueue(dark = true, narrow = false)
+    @Test fun queueWithLargeEnglishText() = reviewQueue(dark = true, narrow = true)
+    @Test fun queueInLightMode() = reviewQueue(dark = false, narrow = false)
+
+    private fun reviewQueue(dark: Boolean, narrow: Boolean) {
+        val tracks = listOf("雨后山谷", "沿着海岸的最后一班列车", "松间小路", "Friday at the Observatory", "海风来信", "冬日的短笺", "暮色里的灯塔", "回声").mapIndexed { i, title ->
+            song.copy(id = 967_100L + i, name = title, artists = listOf(ArtistItem(name = if (i % 2 == 0) "林间乐团" else "Finn & Hana")),
+                album = if (i % 3 == 0) null else song.album)
+        }
+        var played = -1
+        var removed = -1
+        val moved = java.util.concurrent.atomic.AtomicReference<Pair<Int, Int>>()
+        showTab(dark, if (narrow) 1.5f else 1f) {
+            CompositionLocalProvider(LocalStrings provides if (narrow) en else zhCN) {
+                Box(if (narrow) Modifier.width(320.dp) else Modifier.fillMaxSize()) {
+                    com.takahashirinta.ncrust.ui.player.QueueView(
+                        queue = tracks, currentIndex = 1, isActive = true,
+                        onPlayIndex = { played = it }, onRemoveIndex = { removed = it },
+                        onMove = { from, to ->
+                            com.takahashirinta.ncrust.ui.player.QueueMoveCommit.takeSnapshot()
+                            moved.set(Pair(from, to))
+                        },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        screenshot("queue-$dark-$narrow")
+        compose.onNodeWithText(tracks[1].name).assertIsSelected()
+        val strings = if (narrow) en else zhCN
+        fun removeCenter(index: Int) = compose
+            .onNodeWithContentDescription("${strings.queue.removeFromQueue} · ${tracks[index].name}")
+            .fetchSemanticsNode().boundsInRoot.center
+        val start = removeCenter(2)
+        val end = removeCenter(3)
+        compose.onRoot().performTouchInput {
+            val handleOffset = androidx.compose.ui.geometry.Offset(44.dp.toPx(), 0f)
+            swipe(start - handleOffset, end - handleOffset, durationMillis = 450)
+        }
+        compose.waitUntil(2_000L) { moved.get() != null }
+        compose.runOnIdle {
+            assertEquals(2 to 3, moved.get())
+            assertEquals(-1, played)
+            assertEquals(-1, removed)
+        }
+        compose.onNodeWithContentDescription("${strings.queue.removeFromQueue} · ${tracks[3].name}")
+            .assertHasClickAction().performClick()
+        compose.runOnIdle {
+            assertEquals(3, removed)
+            assertEquals(-1, played)
+            removed = -1
+        }
+        compose.onNodeWithText(tracks[2].name).assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(2, played)
+            assertEquals(-1, removed)
+        }
+    }
+
     @Test fun playerCoverAndTitleLight() = player(false, 1f)
     @Test fun playerCoverAndTitleLargeFont() = player(true, 1.5f)
 

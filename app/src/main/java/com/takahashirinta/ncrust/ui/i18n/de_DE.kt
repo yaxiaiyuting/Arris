@@ -628,6 +628,7 @@ val deDE = Strings(
             adopted = { name -> "\"$name\" gespeichert – jetzt in der Bibliothek bearbeitbar" },
         ),
         queue = QueueStrings(
+            removeFromQueue = "Aus Warteschlange entfernen",
             actionInsertNext = "Als Nächstes abspielen",
             actionAppendToQueue = "Zur Warteschlange hinzufügen",
             actionAddToNext = "Als Nächstes vormerken",

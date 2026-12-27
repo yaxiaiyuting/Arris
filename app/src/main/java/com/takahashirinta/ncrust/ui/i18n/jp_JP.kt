@@ -628,6 +628,7 @@ val jpJP = Strings(
             adopted = { name -> "「$name」を取り込みました。ライブラリで編集できます" },
         ),
         queue = QueueStrings(
+            removeFromQueue = "キューから削除",
             actionInsertNext = "次に再生",
             actionAppendToQueue = "キューの最後に追加",
             actionAddToNext = "次の再生に追加",

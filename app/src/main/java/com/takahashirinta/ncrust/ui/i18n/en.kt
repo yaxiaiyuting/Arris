@@ -617,6 +617,7 @@ val en = Strings(
             adopted = { name -> "Saved \"$name\" — you can edit it in your library" },
         ),
         queue = QueueStrings(
+            removeFromQueue = "Remove from queue",
             actionInsertNext = "Play Next",
             actionAppendToQueue = "Add to Queue",
             actionAddToNext = "Add to next",

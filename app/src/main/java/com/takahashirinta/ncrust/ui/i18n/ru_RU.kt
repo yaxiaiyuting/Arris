@@ -628,6 +628,7 @@ val ruRU = Strings(
             adopted = { name -> "«$name» сохранён — его можно редактировать в библиотеке" },
         ),
         queue = QueueStrings(
+            removeFromQueue = "Убрать из очереди",
             actionInsertNext = "Следующим",
             actionAppendToQueue = "В конец очереди",
             actionAddToNext = "Играть следующим",

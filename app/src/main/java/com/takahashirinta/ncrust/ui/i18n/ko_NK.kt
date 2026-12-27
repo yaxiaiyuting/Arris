@@ -627,6 +627,7 @@ scanConnecting = "평판에 연결중…",
             adopted = { name -> "「${name}」을 가져왔습니다. 라이브러리에서 편집할수 있습니다" },
         ),
         queue = QueueStrings(
+            removeFromQueue = "대기열에서 제거",
             actionInsertNext = "이어 틀기",
             actionAppendToQueue = "맨뒤에 추가",
             actionAddToNext = "다음곡에 넣기",

@@ -628,6 +628,7 @@ val zhCN = Strings(
             adopted = { name -> "已转存「$name」，可在库里编辑" },
         ),
         queue = QueueStrings(
+            removeFromQueue = "从队列移除",
             actionInsertNext = "插播",
             actionAppendToQueue = "最后播放",
             actionAddToNext = "添加到下一首播放",

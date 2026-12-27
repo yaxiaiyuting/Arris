@@ -1458,6 +1458,7 @@ data class LocalPlaylistStrings(
  * `StringsConstructorBudgetTest` 里有一条用例专门钉住 `actionAddToNext != actionInsertNext`。
  */
 data class QueueStrings(
+    val removeFromQueue: String,
     /** 「插播」：**立刻**把这首歌插到队首并播放（既有语义，从 [Strings] 搬来，措辞未改）。 */
     val actionInsertNext: String,
     /** 「最后播放」：追加到队尾（既有语义，从 [Strings] 搬来，措辞未改）。 */

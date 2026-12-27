@@ -627,6 +627,7 @@ val jpMY = Strings(
             adopted = { name -> "「$name」 取込 了、庫 に て 編集 可" },
         ),
         queue = QueueStrings(
+            removeFromQueue = "自列移除",
             actionInsertNext = "次 挿",
             actionAppendToQueue = "最後 加",
             actionAddToNext = "次 加",

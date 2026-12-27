@@ -26,6 +26,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -260,13 +263,12 @@ fun QueueView(
                 val pressedQueue = queueRef
                 val pressedSong = pressedQueue.getOrNull(qi)
                 val pressedIdentity = pressedSong?.trackKeyOf()
-                // 把手命中区: 行右端 16dp 内边距 + 16dp 尾距 + 48dp 移除钮左侧的 32dp 把手
+                // 把手命中区: 列表右侧留白 16dp，移除按钮 48dp，拖动把手 40dp
                 val pad = with(density) { 16.dp.toPx() }
-                val spacer = with(density) { 16.dp.toPx() }
                 val removeW = with(density) { 48.dp.toPx() }
-                val handleW = with(density) { 32.dp.toPx() }
-                val handleLeft = size.width - pad - spacer - removeW - handleW
-                val handleRight = size.width - pad - spacer - removeW
+                val handleW = with(density) { 40.dp.toPx() }
+                val handleLeft = size.width - pad - removeW - handleW
+                val handleRight = size.width - pad - removeW
                 if (down.position.x !in handleLeft..handleRight) return@awaitEachGesture
 
                 // ---- 接管拖拽 ----
@@ -532,7 +534,7 @@ fun QueueView(
                         ) {
                             SongCard(
                                 song = song,
-                                style = SongCardStyle.COMPACT,
+                                style = SongCardStyle.QUEUE,
                                 // 折叠态下面板不可交互(见 PlayerCard cardExpandedForInput):
                                 // 否则迷你条与导航栏之间那截屏幕上的不可见队列行会吞点击。
                                 onClick = { if (interactive) onPlayIndex(qi) },
@@ -542,7 +544,7 @@ fun QueueView(
                                         // 把手只是视觉提示; 拖拽手势挂在 QueueView 根节点
                                         // (根节点不随列表项回收, 自动滚动把槽位滚出视口也不会断手势)
                                         Box(
-                                            modifier = Modifier.size(32.dp),
+                                            modifier = Modifier.size(40.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             MetroIcon(
@@ -562,7 +564,7 @@ fun QueueView(
                                     ) {
                                         MetroIcon(
                                             imageVector = PlayerGlyphs.Remove,
-                                            contentDescription = null,
+                                            contentDescription = "${strings.queue.removeFromQueue} · ${song.name}",
                                             tint = LocalMetroColors.current.onSurfaceVariant,
                                             sizeDp = 20.dp
                                         )
@@ -585,7 +587,7 @@ fun QueueView(
             if (draggedSong != null) {
                 SongCard(
                     song = draggedSong,
-                    style = SongCardStyle.COMPACT,
+                    style = SongCardStyle.QUEUE,
                     onClick = {},
                     modifier = Modifier
                         .fillMaxWidth()
@@ -643,13 +645,14 @@ private fun SectionHeader(title: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 12.dp, bottom = 4.dp),
+            .semantics { heading() }
+            .padding(start = 8.dp, top = 14.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         MetroText(
             title,
             color = LocalMetroColors.current.primary,
-            style = TextStyle(fontSize = 13.sp)
+            style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         )
         Spacer(Modifier.width(12.dp))
         MetroDivider(color = LocalMetroColors.current.divider, modifier = Modifier.weight(1f))

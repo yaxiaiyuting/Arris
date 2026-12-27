@@ -15,6 +15,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
@@ -36,6 +41,7 @@ import com.takahashirinta.ncrust.ui.theme.AppShapes
 enum class SongCardStyle {
     LIST,
     COMPACT,
+    QUEUE,
     GRID
 }
 
@@ -81,13 +87,19 @@ fun SongCard(
     val coverOriginLine = remember(song, strings) { SongTags.coverOriginLine(song, strings) }
 
     when (style) {
-        SongCardStyle.LIST, SongCardStyle.COMPACT -> {
+        SongCardStyle.LIST, SongCardStyle.COMPACT, SongCardStyle.QUEUE -> {
+            val inQueue = style == SongCardStyle.QUEUE
             val actualCoverSize = when {
                 coverSize != Dp.Unspecified -> coverSize
+                inQueue -> 48.dp
                 else -> 60.dp
             }
 
-            // 无边框版式：封面贴屏幕左沿（无左 padding），文字与右侧 actions 保留 16dp 右 padding。
+            val rowStyle = if (inQueue) {
+                Modifier.clip(RoundedCornerShape(16.dp))
+                    .background(LocalMetroColors.current.primary.copy(alpha = if (isCurrentPlaying) .13f else 0f))
+                    .semantics { selected = isCurrentPlaying }
+            } else Modifier
             // 长按触发菜单；右侧 MoreVert 按钮取消，避免与"无边框"视觉冲突。
             Row(
                 modifier = modifier
@@ -95,21 +107,26 @@ fun SongCard(
                     // v2.5.0 · A：按压回弹。放在 clickable **之前**（更靠外层），
                     // 缩放作用于包含点击区的整行；本修饰符只观察指针、不消费事件，
                     // 所以下面 combinedClickable 的点击/长按行为一字不变。
+                    .then(rowStyle)
                     .appPressScale()
                     .combinedClickable(
                         onClick = onClick,
-                        onLongClick = { onShowMenu?.invoke() }
+                        onLongClick = if (inQueue) null else ({ onShowMenu?.invoke() })
                     )
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(start = if (inQueue) 8.dp else 16.dp, end = if (inQueue) 0.dp else 16.dp,
+                        top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (showCover) {
                     // v2.5.0 · B：封面圆角 + 1dp 描边。形状按**渲染边长**选，规则是
                     // 「≥160dp → AppShapes.large，<160dp → AppShapes.small」：本行封面是
                     // 72dp（搜索结果传 56dp），都 < 160 ⇒ small。
+                    val record = if (inQueue) painterResource(com.takahashirinta.ncrust.R.drawable.widget_vinyl) else null
                     AsyncImage(
                         model = CoverUrls.small(song.album?.picUrl),
-                        contentDescription = strings.coverDesc,
+                        contentDescription = if (inQueue) null else strings.coverDesc,
+                        fallback = record,
+                        error = record,
                         // 纯色占位:避免低端机解码完成前出现"空方块"闪变(Metro 不做 crossfade,直接落图)
                         placeholder = ColorPainter(LocalMetroColors.current.surfaceVariant),
                         modifier = Modifier
@@ -117,7 +134,7 @@ fun SongCard(
                             .appCoverFrame(shape = AppShapes.small),
                         contentScale = ContentScale.Crop
                     )
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(if (inQueue) 10.dp else 14.dp))
                 } else {
                     Spacer(Modifier.width(16.dp))
                 }
@@ -134,8 +151,10 @@ fun SongCard(
                         MetroText(
                             song.name,
                             color = if (isCurrentPlaying) LocalMetroColors.current.primary else LocalMetroColors.current.onBackground,
-                            style = LocalMetroTypography.current.bodyLarge,
-                            maxLines = 1,
+                            style = if (inQueue && isCurrentPlaying) {
+                                LocalMetroTypography.current.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+                            } else LocalMetroTypography.current.bodyLarge,
+                            maxLines = if (inQueue) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                             // weight 而不是 wrapContent：歌名过长时**让歌名自己省略**，
                             // 角标始终留在屏上。
@@ -176,7 +195,7 @@ fun SongCard(
                         actions.invoke(this)
                     }
                 }
-                Spacer(Modifier.width(16.dp))
+                if (!inQueue) Spacer(Modifier.width(16.dp))
             }
         }
 
