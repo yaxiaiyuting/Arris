@@ -72,6 +72,7 @@ import com.takahashirinta.ncrust.listen.TogetherSession
 import java.net.InetAddress
 import java.net.ServerSocket
 import com.takahashirinta.ncrust.ui.screen.UserScreen
+import com.takahashirinta.ncrust.ui.screen.WidgetLyricModePicker
 import com.takahashirinta.ncrust.ui.theme.*
 import com.takahashirinta.ncrust.ui.theme.color.CoverPalette
 import io.github.takahashirinta.kanesumi.core.theme.MetroTheme
@@ -385,6 +386,47 @@ class ArrisVisualReviewTest {
             assertFullLabel(label)
         }
         screenshot("profile-english-large")
+    }
+
+    @Test fun widgetModesStayReadableAndRetainTheSelectionAcrossLanguages() {
+        var locale by mutableStateOf(en)
+        var mode by mutableStateOf(WidgetSettings.FOLLOW)
+        showTab(dark = true, scale = 1.6f) {
+            CompositionLocalProvider(LocalStrings provides locale) {
+                Box(Modifier.widthIn(max = 320.dp)) { WidgetLyricModePicker(mode) { mode = it } }
+            }
+        }
+        for ((i, label) in en.widget.widgetModes.withIndex()) {
+            compose.onNodeWithText(label).performClick().assertIsSelected()
+            compose.runOnIdle { assertTrue(mode == WidgetSettings.modes[i]) }
+            val hint = compose.onNodeWithText(en.widget.widgetModeHint)
+            if (mode == WidgetSettings.FOLLOW || mode == WidgetSettings.WORD) hint.assertExists()
+            else hint.assertDoesNotExist()
+        }
+        for (preset in languagePresets) {
+            compose.runOnIdle { locale = preset.strings }
+            for (label in locale.widget.widgetModes) assertFullLabel(label)
+            compose.onNodeWithText(locale.widget.widgetModes.last()).assertIsSelected()
+        }
+    }
+
+    @Test fun switchThumbAndLabelEachToggleOnlyOnceAndExposeTheState() {
+        var enabled by mutableStateOf(true)
+        var checked by mutableStateOf(false)
+        val writes = mutableListOf<Boolean>()
+        val label = zhCN.widget.widgetNextLine
+        showTab(dark = true) {
+            SettingSwitchRow(title = label, checked = checked, enabled = enabled, onCheckedChange = {
+                checked = it
+                writes += it
+            })
+        }
+        val row = compose.onNodeWithText(label)
+        row.assertIsOff().performTouchInput { click(centerRight - androidx.compose.ui.geometry.Offset(38.dp.toPx(), 0f)) }
+        row.assertIsOn().performClick().assertIsOff()
+        compose.runOnIdle { enabled = false }
+        row.assertIsNotEnabled().performTouchInput { click(centerRight - androidx.compose.ui.geometry.Offset(38.dp.toPx(), 0f)) }
+        compose.runOnIdle { assertTrue(writes == listOf(true, false)) }
     }
 
     @Test fun clearingOneSearchHistorySectionKeepsTheOtherSectionVisible() {

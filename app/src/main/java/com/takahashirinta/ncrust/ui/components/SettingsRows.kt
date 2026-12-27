@@ -27,6 +27,8 @@
 
 package com.takahashirinta.ncrust.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
@@ -55,7 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.takahashirinta.kanesumi.controls.MetroSelectorFlyout
-import io.github.takahashirinta.kanesumi.controls.MetroSwitch
+import com.takahashirinta.ncrust.ui.theme.AppShapes
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
 import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
@@ -76,24 +79,8 @@ internal fun SectionTitle(text: String) {
  * 开关设置行：标题与 Switch 同一行垂直居中，描述（可选）另起一行。
  * 描述不参与对齐，避免 Switch 被顶到与描述顶部对齐。
  *
- * P2 · 无障碍与触控：
- *  - 整行挂 [toggleable] + [Role.Switch]：TalkBack 才能把「标题 + 开关」读成一个可切换
- *    控件。Kanesumi 的 MetroSwitch 是裸 Box + pointerInput、自身零 semantics，原先整行对
- *    无障碍服务不存在（用户页 3 个开关全走这里）。开关状态由 toggleable 写入的
- *    ToggleableState 播报 —— 由系统按当前语言朗读，比自造 stateDescription 文案更准，
- *    也不必新增 8 个语言文件的词条（本轮红线）。
- *  - 整行可点后命中区 = 52dp 高的整行，原先只有 52×28dp 的 Switch 本身。
- *  - 点在 Switch 上时回调会走两次：MetroSwitch 自己的 pointerInput 不消费 tap，父级
- *    toggleable 也会收到。但两次携带的都是同一个「取反后的目标值」，而 checked 是外部
- *    提升的状态、两处读到的都是同一次组合的值 —— 净效果仍是翻转一次；各调用点的副作用
- *    （写 prefs / 刷新 ViewModel / ArtistReco.setEnabled）都是幂等的。Kanesumi 不在本仓库
- *    版本控制内，不能改库让它消费这个事件（改了发布产物不可复现）。
- *
- * v2.8.0 阶段 2 新增的可选参数 [enabled]（默认 `true` = 与抽取前逐字节一致）：
- *  - `false` ⇒ 整行 `toggleable(enabled = false)`（不进命中测试、可被无障碍服务识别为禁用）
- *    + 标题降为 `onSurfaceVariant` + Switch 的回调换成空实现（MetroSwitch 是**无状态**的，
- *    checked 由外部传入，所以空回调的净效果就是「点了没反应」，而它本身仍然可见）。
- *  - **不**用 alpha 隐藏：AGENTS.md 触摸陷阱 #1 —— 看不见的节点照样吃事件。
+ * 整行由 [toggleable] 处理点按与读屏，滑块仅绘制状态。点击滑块也只写入一次。
+ * 禁用项保留位置、状态和说明，读屏可识别其禁用状态。
  */
 @Composable
 internal fun SettingSwitchRow(
@@ -124,10 +111,21 @@ internal fun SettingSwitchRow(
             modifier = Modifier.weight(1f)
         )
         Spacer(Modifier.width(16.dp))
-        MetroSwitch(
-            checked = checked,
-            onCheckedChange = if (enabled) onCheckedChange else { _ -> }
-        )
+        val colors = LocalMetroColors.current
+        val accent = arrisAccentInk()
+        val active = checked && enabled
+        val track = if (active) colors.primary else colors.onSurfaceVariant.copy(.12f)
+        val thumb = when {
+            !enabled -> colors.onSurfaceVariant.copy(.45f)
+            checked -> colors.onPrimary
+            else -> colors.onSurfaceVariant
+        }
+        Box(Modifier.size(46.dp, 26.dp).background(track, AppShapes.full)
+            .border(1.dp, if (active) accent.copy(.4f) else colors.onSurfaceVariant.copy(.52f), AppShapes.full)
+            .padding(horizontal = 4.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart) {
+            Box(Modifier.size(18.dp).background(thumb, AppShapes.full))
+        }
     }
     if (description != null) {
         MetroText(

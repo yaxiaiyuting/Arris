@@ -250,6 +250,7 @@ class SettingsRenderPlanTest {
         assertEquals(listOf(null, "follow", true, false), entries.map { it.defaultValue })
         assertEquals(listOf("follow", "word", "line", "off"), entries[1].choices)
         assertEquals(SettingsRowKind.WIDGET_ADD, SettingsRenderPlan.rowKindOf(entries.first()))
+        assertEquals(SettingsRowKind.WIDGET_MODE, SettingsRenderPlan.rowKindOf(entries[1]))
         for (mode in entries[1].choices.orEmpty()) {
             val rows = SettingsRenderPlan.rowsOf(group) { if (it == "widget_lyrics_mode") mode else null }
             assertEquals(entries.take(if (mode == "off") 2 else 3), rows)

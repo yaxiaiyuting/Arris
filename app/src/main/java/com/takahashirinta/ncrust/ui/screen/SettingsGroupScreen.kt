@@ -24,13 +24,23 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +70,7 @@ import com.takahashirinta.ncrust.ui.components.settingsGroupSubtitle
 import com.takahashirinta.ncrust.ui.components.settingsGroupTitle
 import com.takahashirinta.ncrust.ui.components.ArrisSegmentedTabs
 import com.takahashirinta.ncrust.ui.components.arrisSurface
+import com.takahashirinta.ncrust.ui.components.arrisAccentInk
 import com.takahashirinta.ncrust.ui.theme.AppShapes
 import com.takahashirinta.ncrust.ui.i18n.LanguagePreset
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
@@ -598,6 +609,7 @@ private fun SettingsPreferenceGroupPage(
             onBack = onBack,
             navigationOverArtwork = false,
             header = { SettingsGroupHeader(group) },
+            contentModifier = Modifier.wrapContentWidth().widthIn(max = 720.dp),
         ) {
             rows.forEach { entry ->
                 val availability = SettingsVisibility.availabilityOf(entry, read)
@@ -611,6 +623,12 @@ private fun SettingsPreferenceGroupPage(
 
                     SettingsRowKind.WIDGET_ADD -> item(key = entry.id) {
                         WidgetAddCard(strings.widget.widgetResize) { requestLyricsWidget(context) }
+                    }
+                    SettingsRowKind.WIDGET_MODE -> item(key = entry.id) {
+                        WidgetLyricModePicker(widgetMode) { mode ->
+                            widgetMode = mode
+                            prefs.edit().putString(WidgetSettings.MODE, mode).apply()
+                        }
                     }
                     SettingsRowKind.CELEBRATION -> item(key = entry.id) {
                         com.takahashirinta.ncrust.celebration.CelebrationSettingsRow(entry.id)
@@ -698,18 +716,6 @@ private fun SettingsPreferenceGroupPage(
 
                     SettingsRowKind.DROPDOWN -> item(key = entry.id) {
                         when (entry.id) {
-                            WidgetSettings.MODE -> MetroDropdownRow(
-                                label = strings.widget.widgetMode,
-                                selectedIndex = WidgetSettings.modes.indexOf(widgetMode),
-                                options = strings.widget.widgetModes,
-                                hint = strings.widget.widgetModeHint.takeIf {
-                                    widgetMode == WidgetSettings.FOLLOW || widgetMode == WidgetSettings.WORD
-                                },
-                                onSelect = { index ->
-                                    widgetMode = WidgetSettings.modes[index]
-                                    prefs.edit().putString(WidgetSettings.MODE, widgetMode).apply()
-                                },
-                            )
                             "media_lyric_primary" -> MetroDropdownRow(
                                 label = strings.mediaLyrics.primary,
                                 selectedIndex = if (mediaTranslationFirst) 1 else 0,
@@ -1130,12 +1136,50 @@ private fun SettingsPreferenceGroupPage(
     }
 }
 
-/**
- * 二级页页头：大标题 + 副标题。
- *
- * `statusBarsPadding() + top = 56.dp`：顶部 48dp 是返回箭头的命中区
- * （`DetailScaffold` 的 `TopScrimIconButton` 浮在内容之上），留够才不会被箭头压住标题。
- */
+/** Keep every mode visible, including when the next-line switch is hidden. */
+@Composable
+internal fun WidgetLyricModePicker(current: String, onSelect: (String) -> Unit) {
+    val copy = LocalStrings.current.widget
+    val colors = LocalMetroColors.current
+    val accent = arrisAccentInk()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        MetroText(copy.widgetMode, color = colors.onBackground,
+            style = TextStyle(fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+            modifier = Modifier.padding(top = 6.dp, bottom = 10.dp).semantics { heading() })
+        Column(Modifier.fillMaxWidth().arrisSurface().selectableGroup()) {
+            WidgetSettings.modes.forEachIndexed { index, mode ->
+                val selected = mode == current
+                val icon = when (mode) {
+                    WidgetSettings.FOLLOW -> Icons.Default.Sync
+                    WidgetSettings.WORD -> Icons.Default.GraphicEq
+                    WidgetSettings.LINE -> Icons.Default.Lyrics
+                    else -> Icons.Default.VisibilityOff
+                }
+                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                    .background(if (selected) colors.primary.copy(.10f) else Color.Transparent)
+                    .selectable(selected, role = Role.RadioButton) { if (!selected) onSelect(mode) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    MetroIcon(icon, null, tint = if (selected) accent else colors.onSurfaceVariant, sizeDp = 20.dp)
+                    MetroText(copy.widgetModes[index], modifier = Modifier.weight(1f),
+                        color = if (selected) accent else colors.onBackground,
+                        style = TextStyle(fontSize = 15.sp, lineHeight = 22.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium))
+                    if (selected) MetroIcon(Icons.Default.Check, null, tint = accent, sizeDp = 20.dp)
+                    else Spacer(Modifier.width(20.dp))
+                }
+            }
+        }
+        if (current == WidgetSettings.FOLLOW || current == WidgetSettings.WORD) {
+            MetroText(copy.widgetModeHint, color = colors.onSurfaceVariant,
+                style = LocalMetroTypography.current.caption.copy(lineHeight = 19.sp),
+                modifier = Modifier.padding(top = 10.dp))
+        }
+    }
+}
+
+/** 顶部 64dp 留给返回按钮和渐隐，外层已处理系统栏。 */
 @Composable
 internal fun SettingsGroupHeader(group: SettingsGroup) {
     val strings = LocalStrings.current
@@ -1143,12 +1187,14 @@ internal fun SettingsGroupHeader(group: SettingsGroup) {
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, top = 64.dp, bottom = 24.dp)
+            .padding(start = 16.dp, end = 16.dp, top = 64.dp, bottom = 18.dp)
     ) {
         MetroText(
             settingsGroupTitle(strings, group),
             color = LocalMetroColors.current.onBackground,
-            style = LocalMetroTypography.current.pageHeading.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.6).sp),
+            modifier = Modifier.semantics { heading() },
+            style = LocalMetroTypography.current.pageHeading.copy(fontSize = 28.sp, lineHeight = 36.sp,
+                fontWeight = FontWeight.SemiBold, letterSpacing = (-0.6).sp),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )

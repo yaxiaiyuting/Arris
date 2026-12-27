@@ -78,6 +78,7 @@ enum class SettingsRowKind {
     EQUALIZER_OPEN,
     LIVE_UPDATES,
     WIDGET_ADD,
+    WIDGET_MODE,
 
     /** 检查更新（就地执行，结果既弹 toast 也可能跳到更新页）。 */
     CHECK_UPDATE,
@@ -169,8 +170,9 @@ object SettingsRenderPlan {
         if (entry.isInternal) return SettingsRowKind.INTERNAL
         if (entry.id in HOSTED_ELSEWHERE) return SettingsRowKind.HOSTED_ELSEWHERE
         return when (entry.id) {
-            // 账号：两块无 key 的行为行（各自是一整块 UI，不是一行）
             "action.widget_add" -> SettingsRowKind.WIDGET_ADD
+            WidgetSettings.MODE -> SettingsRowKind.WIDGET_MODE
+            // 账号：每个来源单独渲染账号操作。
             "action.account_netease" -> SettingsRowKind.ACCOUNT_PROFILE
             "action.account_qq" -> SettingsRowKind.ACCOUNT_QQ
             "action.account_bili" -> SettingsRowKind.ACCOUNT_BILI

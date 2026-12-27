@@ -2845,7 +2845,8 @@ private fun MainScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .windowLight()
-                .padding(WindowInsets.systemBars.asPaddingValues())
+                // Consume the space here so detail headers and back buttons do not inset it again.
+                .windowInsetsPadding(WindowInsets.systemBars)
         ) {
             Box(
                 modifier = Modifier

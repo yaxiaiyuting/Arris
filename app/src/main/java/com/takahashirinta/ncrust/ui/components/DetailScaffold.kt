@@ -231,6 +231,7 @@ fun TopScrimIconButton(
         contentDescription = contentDescription,
         onClick = onClick,
         alignment = alignment,
+        scrimHeightDp = if (overArtwork) 120.dp else 64.dp,
         modifier = if (overArtwork) Modifier else Modifier.background(
             Brush.verticalGradient(
                 0f to colors.background,
