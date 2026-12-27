@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import com.takahashirinta.ncrust.ui.components.ArrisMasthead
+import com.takahashirinta.ncrust.ui.components.SoundWaves
+import com.takahashirinta.ncrust.ui.components.arrisAccentInk
 import com.takahashirinta.ncrust.ui.components.coverLight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -50,7 +52,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -232,8 +236,10 @@ internal fun StatsContent(snapshot: StatsSnapshot, loaded: Boolean, onRequestCle
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                         .clip(AppShapes.extraLarge).coverLight()
                         .padding(20.dp)) {
-                        Spacer(Modifier.height(70.dp))
-                        MetroText(s.empty, color = Color.White, style = typo.title.copy(fontWeight = FontWeight.Bold))
+                        SoundWaves(Modifier.width(104.dp).height(32.dp), Color(0xffa3f6d4))
+                        Spacer(Modifier.height(18.dp))
+                        MetroText(s.empty, color = Color.White,
+                            style = typo.title.copy(fontWeight = FontWeight.Bold, lineBreak = LineBreak.Heading))
                         Spacer(Modifier.height(6.dp))
                         MetroText(s.emptyHint, color = Color.White.copy(.84f), style = typo.body)
                     }
@@ -590,10 +596,13 @@ private fun ShareRow(
 @Composable
 private fun MethodLine(text: String) {
     val metro = LocalMetroColors.current
-    MetroText(
-        text = "· $text",
-        color = metro.onSurfaceVariant,
-        style = LocalMetroTypography.current.caption,
-        modifier = Modifier.padding(vertical = 3.dp),
-    )
+    val dot = arrisAccentInk()
+    val lineHeight = 21.sp
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+        Canvas(Modifier.width(15.dp).height(with(LocalDensity.current) { lineHeight.toDp() })) {
+            drawCircle(dot, radius = 2.dp.toPx(), center = Offset(3.dp.toPx(), center.y))
+        }
+        MetroText(text, color = metro.onSurfaceVariant,
+            style = LocalMetroTypography.current.caption.copy(fontSize = 14.sp, lineHeight = lineHeight))
+    }
 }

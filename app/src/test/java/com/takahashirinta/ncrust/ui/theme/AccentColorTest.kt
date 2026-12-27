@@ -22,6 +22,21 @@ class AccentColorTest {
     }
 
     @Test
+    fun defaultPaletteKeepsSmallTextAndActionsLegibleAcrossSurfaceLevels() {
+        for (colors in listOf(DefaultNcrustColors, LightNcrustColors)) {
+            val surfaces = listOf(colors.background, colors.surface, colors.surfaceVariant,
+                colors.surfaceContainerLow, colors.surfaceContainerHigh, colors.surfaceContainerHighest)
+            for (background in surfaces) {
+                for (ink in listOf(colors.onBackground, colors.onSurfaceVariant, colors.primary)) {
+                    val contrast = contrastRatio(ink.toArgb(), background.toArgb())
+                    assertTrue("contrast=$contrast for $ink on $background", contrast >= 4.5)
+                }
+            }
+            assertTrue(contrastRatio(colors.onPrimary.toArgb(), colors.primary.toArgb()) >= 4.5)
+        }
+    }
+
+    @Test
     fun `onPrimary always reaches AA contrast on processed accents`() {
         for (isDark in listOf(true, false)) {
             for (argb in samples) {

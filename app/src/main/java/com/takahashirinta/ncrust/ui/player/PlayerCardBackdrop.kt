@@ -147,12 +147,12 @@ internal fun BoxScope.PlayerCardBackdrop(
         if (hasSong && expandedMounted()) {
             val colors = LocalMetroColors.current
             val dark = colors.background.luminance() < 0.5f
-            val neutral = if (dark) Color(0xFF151715) else Color(0xFFF7F4EC)
-            val base = lerp(neutral, colors.background, 0.28f)
+            val base = if (dark) colors.background else lerp(Color(0xFFF7F4EC), colors.background, 0.28f)
             val veil = if (motion.anyUiMotion) 0.66f else 1f
-            val ambient = remember(base, colors.onBackground, dark, karaoke, veil) {
-                val light = if (karaoke) 0.025f else if (dark) 0.065f else 0.048f
-                val shoulder = lerp(base, colors.onBackground, light)
+            val tint = if (dark) colors.primary else colors.onBackground
+            val ambient = remember(base, tint, dark, karaoke, veil) {
+                val light = if (karaoke) 0.025f else if (dark) 0.16f else 0.048f
+                val shoulder = lerp(base, tint, light)
                 Brush.verticalGradient(
                     0f to shoulder.copy(alpha = veil),
                     0.60f to base.copy(alpha = veil),

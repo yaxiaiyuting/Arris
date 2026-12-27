@@ -73,6 +73,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import com.takahashirinta.ncrust.ui.screen.UserScreen
 import com.takahashirinta.ncrust.ui.theme.*
+import com.takahashirinta.ncrust.ui.theme.color.CoverPalette
 import io.github.takahashirinta.kanesumi.core.theme.MetroTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertTrue
@@ -87,7 +88,10 @@ class ArrisVisualReviewTest {
     private val song get() = SongItem(id = -383L, name = "喜欢的音乐，留在身边", artists = listOf(ArtistItem(name = "Arris · 本地视觉样例")),
         album = AlbumItem(name = "界面验证", picUrl = "android.resource://com.takahashirinta.ncrust/${R.drawable.tux_listener}"), duration = 208000L)
 
-    private fun show(dark: Boolean = false, scale: Float = 1f, themeIndex: Int = 0, content: @Composable () -> Unit) {
+    private fun show(
+        dark: Boolean = false, scale: Float = 1f, themeIndex: Int = 0,
+        palette: CoverPalette? = null, content: @Composable () -> Unit,
+    ) {
         compose.activityRule.scenario.onActivity {
             WindowCompat.setDecorFitsSystemWindows(it.window, false)
             WindowCompat.getInsetsController(it.window, it.window.decorView).apply {
@@ -99,7 +103,7 @@ class ArrisVisualReviewTest {
             val configuration = LocalConfiguration.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, scale),
                 LocalHeightClass provides heightClassFor(configuration.screenHeightDp.toFloat())) {
-                NcrustTheme(primaryColor = themeColorPresets[themeIndex].color, isDark = dark) {
+                NcrustTheme(primaryColor = themeColorPresets[themeIndex].color, isDark = dark, coverPalette = palette) {
                     MetroTheme(LocalNcrustColors.current.toMetroColors(dark), ArrisMetroTypography) {
                         Box(Modifier.fillMaxSize().background(LocalNcrustColors.current.background)) { content() }
                     }
@@ -616,6 +620,24 @@ class ArrisVisualReviewTest {
         screenshot("library-english")
     }
 
+    @Test fun darkStatsKeepTheEmptyStateAndMethodReadableWithAnAlternateAccent() {
+        show(dark = true, scale = 1.6f, themeIndex = 2) {
+            CompositionLocalProvider(LocalStrings provides en) {
+                Box(Modifier.widthIn(max = 320.dp).windowLight().systemBarsPadding()) {
+                    StatsContent(StatsSnapshot.EMPTY, true) {}
+                }
+            }
+        }
+        compose.onNodeWithText(en.stats.empty).assertIsDisplayed()
+        compose.onNodeWithText(en.stats.clearLabel).assertDoesNotExist()
+        screenshot("stats-dark-english-large")
+        for (line in listOf(en.stats.methodListen, en.stats.methodNoGenre)) {
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(line))
+            compose.onNodeWithText(line).assertIsDisplayed()
+            assertFullLabel(line, singleLine = false)
+        }
+    }
+
     @Test fun statsRevealRealTotalsAndDescribeTheChart() {
         val dayKeys = StatsMath.recentDaySeries(emptyMap(), System.currentTimeMillis(), 14,
             TimeZone.getDefault()).map { it.dayKey }
@@ -737,9 +759,9 @@ class ArrisVisualReviewTest {
         compose.runOnIdle { assertTrue(commands == listOf("previous", "toggle", "toggle", "next")) }
     }
 
-    private fun player(dark: Boolean, scale: Float) {
+    private fun player(dark: Boolean, scale: Float, palette: CoverPalette? = null) {
         MotionPrefs.setUiMotionEnabled(compose.activity, false)
-        show(dark, scale) {
+        show(dark, scale, palette = palette) {
             val density = LocalDensity.current
             BoxWithConstraints {
                 PlayerCard(song = song, playerViewModel = (compose.activity.application as NcrustApplication).playback,
@@ -756,4 +778,19 @@ class ArrisVisualReviewTest {
     }
     @Test fun playerCoverAndTitleLight() = player(false, 1f)
     @Test fun playerCoverAndTitleLargeFont() = player(true, 1.5f)
+
+    @Test fun darkPlayerUsesTheColorExtractedFromALocalSampleForPlay() {
+        val sample = IntArray(32 * 32) { if (it % 32 < 24) 0xff813d93.toInt() else 0xff33294b.toInt() }
+        val palette = checkNotNull(CoverThemeExtractor.extractBoth(sample, 32, 32)).dark
+        player(dark = true, scale = 1f, palette = palette)
+        val disc = compose.onNodeWithContentDescription(zhCN.playButton)
+            .assertIsDisplayed().assertHasClickAction().captureToImage().asAndroidBitmap()
+        try {
+            val pixels = IntArray(disc.width * disc.height)
+            disc.getPixels(pixels, 0, disc.width, 0, 0, disc.width, disc.height)
+            assertTrue("Missing cover accent on play button", pixels.count { it == palette.primary } > pixels.size / 5)
+        } finally {
+            disc.recycle()
+        }
+    }
 }

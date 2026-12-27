@@ -19,7 +19,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Color
@@ -45,7 +47,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.R
@@ -65,28 +66,30 @@ internal fun arrisAccentInk(): Color {
     }) c.primary else c.onBackground
 }
 
-/** A thin, translucent matte surface. No backdrop blur, shadow or continuous redraw. */
+/** Keep dark panels distinct from the page even at the bottom of a long list. */
 @Composable
 internal fun Modifier.arrisSurface(
     shape: Shape = AppShapes.large,
     emphasized: Boolean = false,
 ): Modifier {
     val c = LocalMetroColors.current
-    val base = lerp(c.surface, c.primary, if (emphasized) .045f else .008f)
+    val dark = c.background.luminance() < .32f
+    val base = lerp(c.surface, c.primary, if (emphasized) .055f else .008f)
+    val tones = if (dark) listOf(base, c.surface) else listOf(base.copy(alpha = .78f), base.copy(alpha = .63f))
     val edge = c.onBackground.copy(alpha = if (emphasized) .08f else .042f)
     return clip(shape)
-        .background(Brush.verticalGradient(listOf(base.copy(alpha = .78f), base.copy(alpha = .63f))))
+        .background(Brush.verticalGradient(tones))
         .border(.7.dp, Brush.verticalGradient(listOf(edge, edge.copy(alpha = .025f))), shape)
 }
 
-/** Keep content behind the navigation legible as depth, without exposing readable ghost text. */
+/** An opaque navigation bar keeps scrolling text out of the tab labels. */
 @Composable
 internal fun Modifier.arrisNavigationSurface(): Modifier {
     val c = LocalMetroColors.current
     return drawWithCache {
-        val wash = Brush.verticalGradient(listOf(c.surface.copy(alpha = .96f), c.surface))
+        val base = lerp(c.surface, c.background, .35f).copy(alpha = 1f)
         onDrawBehind {
-            drawRect(wash)
+            drawRect(base)
             drawLine(c.onBackground.copy(alpha = .06f), Offset.Zero, Offset(size.width, 0f), .7.dp.toPx())
         }
     }
@@ -246,7 +249,8 @@ internal fun ArrisBottomNav(
         // The icon occupies 28 dp of a 48 dp tab. Leave a gutter between adjacent labels.
         val labels = remember(items) { items.map { it.second } }
         val labelSize = fittedTabSize(labels, maxWidth / items.size - 8.dp, 11.sp, 15.dp)
-        val lineHeight = if (LocalDensity.current.fontScale <= 1f) 16.sp else 1.25.em
+        val lineHeight = if (LocalDensity.current.fontScale <= 1f) 16.sp else labelSize * 1.25f
+        val accent = arrisAccentInk()
         Box(
             Modifier.align(Alignment.TopStart)
                 .width(maxWidth / items.size)
@@ -257,23 +261,15 @@ internal fun ArrisBottomNav(
                     val position = pagerState.currentPage + pagerState.currentPageOffsetFraction
                     translationX = size.width * position.coerceIn(0f, items.lastIndex.toFloat()) * direction
                 }
-                .padding(top = 1.dp),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            val accent = arrisAccentInk()
-            Box(Modifier.fillMaxSize().drawWithCache {
-                val center = Offset(size.width / 2f, 0f)
-                val halo = Brush.radialGradient(
-                    listOf(c.primary.copy(alpha = .19f), c.primary.copy(alpha = 0f)),
-                    center, (size.width * .5f).coerceAtLeast(1f),
-                )
-                onDrawBehind {
-                    drawRect(halo)
-                    drawLine(accent, center - Offset(10.dp.toPx(), 0f), center + Offset(10.dp.toPx(), 0f),
-                        2.dp.toPx(), androidx.compose.ui.graphics.StrokeCap.Round)
+                .drawWithCache {
+                    val badge = Size(minOf(size.width * .85f, 48.dp.toPx()), 27.dp.toPx())
+                    val origin = Offset((size.width - badge.width) / 2f,
+                        (size.height - lineHeight.toPx() - badge.height) / 2f)
+                    onDrawBehind {
+                        drawRoundRect(accent.copy(.14f), origin, badge, CornerRadius(badge.height / 2f))
+                    }
                 }
-            })
-        }
+        )
         Row(Modifier.fillMaxSize().selectableGroup()) {
             items.forEachIndexed { index, (icon, label) ->
                 val active = selected == index
@@ -286,7 +282,7 @@ internal fun ArrisBottomNav(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        val ink = if (active) arrisAccentInk() else c.onSurfaceVariant
+                        val ink = if (active) accent else c.onSurfaceVariant
                         Box(Modifier.height(28.dp), contentAlignment = Alignment.Center) {
                             MetroIcon(icon, null, tint = ink, sizeDp = if (active) 23.dp else 21.dp)
                         }
@@ -309,35 +305,51 @@ internal fun ArrisShortcut(
     modifier: Modifier,
     together: Boolean = false,
     compact: Boolean = false,
-    waveform: Boolean = false,
     action: () -> Unit,
 ) {
     val c = LocalMetroColors.current
-    val pine = arrisPine()
     val dark = !together || c.background.luminance() < .32f
     val ink = if (dark) Color.White else Color(0xff142721)
-    val base = if (dark) pine else c.surface
+    val tones = when {
+        !together -> listOf(lerp(Color(0xff10493c), c.primary, .085f), Color(0xff132c3c))
+        dark -> listOf(Color(0xff493948), Color(0xff25243b))
+        else -> listOf(Color(0xfff7e9db), Color(0xffe9dfdf))
+    }
+    val print = when {
+        !together -> Color(0xffa3f6d4)
+        dark -> Color(0xffffc9a4)
+        else -> Color(0xff814839)
+    }
     val panel = modifier.appPressScale(pressedScale = AppMotion.BROWSE_PRESS_SCALE)
-        .clip(AppShapes.large).coverLight(warm = together, dark = dark).clickable(role = Role.Button, onClick = action)
+        .clip(AppShapes.large).background(Brush.linearGradient(tones))
+        .border(.7.dp, print.copy(.12f), AppShapes.large)
+        .clickable(role = Role.Button, onClick = action)
     if (compact) {
         Row(panel.heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetroIcon(icon, null, tint = ink, sizeDp = 21.dp)
+            MetroIcon(icon, null, tint = print, sizeDp = 21.dp)
             MetroText(title, color = ink, style = TextStyle(fontSize = 15.sp, lineHeight = 20.sp,
                 fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         return
     }
-    Column(panel.padding(16.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            MetroIcon(icon, null, tint = ink, sizeDp = 24.dp)
-            if (waveform) SoundBars(Modifier.size(104.dp, 24.dp), ink.copy(alpha = .8f))
+    Column(panel.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(34.dp).background(print.copy(.13f), AppShapes.full),
+                contentAlignment = Alignment.Center) {
+                MetroIcon(icon, null, tint = print, sizeDp = 21.dp)
+            }
+            Spacer(Modifier.width(12.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                val art = Modifier.widthIn(max = if (together) 60.dp else 148.dp).fillMaxWidth().height(36.dp)
+                if (together) PairedRecords(art) else SoundWaves(art, print)
+            }
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(13.dp))
         MetroText(title, color = ink, style = TextStyle(fontSize = 18.sp, lineHeight = 24.sp,
             fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(3.dp))
-        MetroText(detail, color = lerp(base, ink, .79f),
+        MetroText(detail, color = ink.copy(.8f),
             style = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
             maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
@@ -361,8 +373,8 @@ internal fun ArrisMasthead(title: String, modifier: Modifier = Modifier) {
     ) {
         MetroText(title, color = c.onBackground,
             style = LocalMetroTypography.current.pageHeading.copy(
-                fontSize = if (tiny) 24.sp else 33.sp, lineHeight = if (tiny) 31.sp else 43.sp,
-                fontWeight = FontWeight.SemiBold, letterSpacing = (-1.05).sp,
+                fontSize = if (tiny) 24.sp else 30.sp, lineHeight = if (tiny) 31.sp else 40.sp,
+                fontWeight = FontWeight.SemiBold, letterSpacing = (-.65).sp,
             ),
             modifier = Modifier.weight(1f).semantics { heading() },
             maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -380,7 +392,7 @@ internal fun ArrisMasthead(title: String, modifier: Modifier = Modifier) {
             if (showWordmark) {
                 Spacer(Modifier.width(6.dp))
                 MetroText(stringResource(R.string.app_name), color = ink,
-                    style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.45).sp))
+                    style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.45).sp))
             }
         }
     }

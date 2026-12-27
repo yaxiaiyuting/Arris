@@ -21,7 +21,7 @@ data class ThemeColorPreset(
 /**
  * 6 种主题色预设，契合设计文档第十三节：
  * Spruce / Cobalt / Crimson / Amber / Violet / Mono
- * 云杉为官网松绿；深色模式使用对应的浅鼠尾草强调色。
+ * 云杉为官网松绿，深色模式使用薄荷绿。
  */
 val themeColorPresets = listOf(
     ThemeColorPreset("云杉",  Color(0xFF274B36)),

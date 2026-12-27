@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -49,7 +50,9 @@ import com.takahashirinta.ncrust.ui.widget.requestLyricsWidget
 import com.takahashirinta.ncrust.ui.widget.consumeWidgetAddHint
 import com.takahashirinta.ncrust.ui.widget.hasPlacedWidget
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.layout.width
+import com.takahashirinta.ncrust.ui.components.RecordSleeve
+import com.takahashirinta.ncrust.ui.components.arrisAccentInk
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 import com.takahashirinta.ncrust.ui.theme.AppShapes
 import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
@@ -215,24 +218,24 @@ fun UserScreen(
 internal fun WidgetAddCard(hint: String, onAdd: () -> Unit) {
     val strings = LocalStrings.current
     val colors = LocalMetroColors.current
-    val dark = colors.background.luminance() < .32f
+    val ink = arrisAccentInk()
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(AppShapes.large)
-            .coverLight(warm = true, dark = dark)
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).arrisSurface(emphasized = true)
             .clickable(role = Role.Button, onClick = onAdd)
             .padding(horizontal = 17.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Image(painterResource(R.drawable.widget_sleeve), null,
-            modifier = Modifier.size(48.dp).clip(AppShapes.small))
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+        RecordSleeve(Modifier.width(56.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             MetroText(strings.widget.widgetAdd, color = colors.onBackground,
                 style = TextStyle(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold))
             Spacer(Modifier.height(4.dp))
-            MetroText(hint, color = colors.onBackground.copy(alpha = .76f),
+            MetroText(hint, color = colors.onSurfaceVariant,
                 style = LocalMetroTypography.current.bodySmall)
         }
-        MetroIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.onBackground, sizeDp = 20.dp)
+        Box(Modifier.size(32.dp).background(ink.copy(.1f), AppShapes.full), contentAlignment = Alignment.Center) {
+            MetroIcon(Icons.Default.Add, null, tint = ink, sizeDp = 20.dp)
+        }
     }
     Spacer(Modifier.height(14.dp))
 }

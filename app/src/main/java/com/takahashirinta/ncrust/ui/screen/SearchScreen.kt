@@ -874,7 +874,7 @@ fun SearchScreen(
                                 if (onOpenRecognize != null) {
                                     item(key = "recognize") {
                                         ArrisShortcut(copy.recognize, copy.recognizeHint, Icons.Default.Mic,
-                                            Modifier.fillMaxWidth(), waveform = true) {
+                                            Modifier.fillMaxWidth()) {
                                             dismissKeyboard()
                                             onOpenRecognize()
                                         }

@@ -14,6 +14,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -79,10 +81,31 @@ internal class CoverLight(
 }
 
 @Composable
-internal fun Modifier.coverLight(warm: Boolean = false, dark: Boolean = true): Modifier {
-    val accent = LocalMetroColors.current.primary.toArgb()
+internal fun Modifier.coverLight(): Modifier {
+    val colors = LocalMetroColors.current
+    val accent = colors.primary
+    if (colors.background.luminance() < .32f) return drawWithCache {
+        // Keep the centre label outside the main text area, including on short cards.
+        val tones = Brush.linearGradient(listOf(lerp(Color(0xff0d322d), accent, .10f),
+            lerp(Color(0xff112333), accent, .055f)))
+        val radius = minOf(size.width * .4f, size.height * 1.03f)
+        val pivot = Offset(size.width - radius * .24f, size.height * .84f)
+        val rim = lerp(Color(0xffa1ded6), accent, .35f)
+        val groove = Stroke(.7.dp.toPx())
+        onDrawBehind {
+            drawRect(tones)
+            drawCircle(Color.Black.copy(.1f), radius, pivot)
+            repeat(10) { i ->
+                drawCircle(rim.copy(if (i % 3 == 0) .18f else .065f),
+                    radius * (.37f + .07f * i), pivot, style = groove)
+            }
+            drawCircle(rim.copy(.16f), radius * .3f, pivot)
+            drawCircle(rim.copy(.26f), radius * .24f, pivot, style = groove)
+            drawCircle(Color.Black.copy(.55f), radius * .036f, pivot)
+        }
+    }
     return drawWithCache {
-        val light = CoverLight(size.width, size.height, accent, dark, warm)
+        val light = CoverLight(size.width, size.height, accent.toArgb(), dark = true)
         onDrawBehind { drawIntoCanvas { light.draw(it.nativeCanvas) } }
     }
 }
@@ -92,17 +115,17 @@ internal fun Modifier.coverLight(warm: Boolean = false, dark: Boolean = true): M
 internal fun Modifier.windowLight(): Modifier {
     val colors = LocalMetroColors.current
     val dark = colors.background.luminance() < .32f
-    val tint = colors.primary.copy(alpha = if (dark) .18f else .115f)
+    val tint = colors.primary.copy(alpha = if (dark) .075f else .115f)
     return drawWithCache {
         val r = minOf(size.width, size.height, 620.dp.toPx()).coerceAtLeast(1f)
         val skylight = Brush.radialGradient(listOf(tint, tint.copy(alpha = 0f)),
             center = Offset(size.width * .91f, -.04f * r), radius = r * .93f)
-        val sun = Color(if (dark) 0xfffdba87 else 0xffffc27c)
-        val gold = Brush.radialGradient(listOf(sun.copy(alpha = if (dark) .08f else .14f), sun.copy(alpha = 0f)),
+        val sun = Color(0xffffc27c)
+        val gold = if (dark) null else Brush.radialGradient(listOf(sun.copy(alpha = .14f), sun.copy(alpha = 0f)),
             center = Offset(size.width * .60f, .03f * r), radius = r * .50f)
         onDrawBehind {
             drawRect(skylight)
-            drawRect(gold)
+            if (gold != null) drawRect(gold)
         }
     }
 }

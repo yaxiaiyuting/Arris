@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
@@ -74,8 +75,9 @@ private fun BoxScope.TransportDisc(
 ) {
     val colors = LocalMetroColors.current
     val strings = LocalStrings.current
-    val ink = colors.background
-    val fill = lerp(colors.onBackground, colors.primary, 0.18f)
+    val dark = colors.background.luminance() < .5f
+    val ink = if (dark) colors.onPrimary else colors.background
+    val fill = if (dark) colors.primary else lerp(colors.onBackground, colors.primary, 0.18f)
     val pressed by interaction.collectIsPressedAsState()
     val scale = remember { Animatable(1f) }
     LaunchedEffect(pressed) {

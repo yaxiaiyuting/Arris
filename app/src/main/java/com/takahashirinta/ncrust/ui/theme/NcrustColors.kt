@@ -36,15 +36,15 @@ data class NcrustColors(
     val outlineVariant: Color = Color(0xFF2A2A2A),
 )
 
-/** Matte charcoal. Preset and cover-based accents remain configurable. */
+/** Ink with a mint accent. Preset and cover-based accents remain configurable. */
 val DefaultNcrustColors = NcrustColors(
-    primary = Color(0xFFB4CEA0), onPrimary = Color(0xFF173C2E),
-    background = Color(0xFF141715), surface = Color(0xFF1D221F),
-    surfaceVariant = Color(0xFF29312B), onBackground = Color(0xFFF1F3ED),
-    onSurface = Color(0xFFF1F3ED), onSurfaceVariant = Color(0xFFB9C1B7),
-    surfaceContainerLowest = Color(0xFF141715), surfaceContainerLow = Color(0xFF191D1A),
-    surfaceContainerHigh = Color(0xFF252C27), surfaceContainerHighest = Color(0xFF303932),
-    outline = Color(0xFF778275), outlineVariant = Color(0xFF374139),
+    primary = Color(0xFF8DE2BF), onPrimary = Color(0xFF0F352C),
+    background = Color(0xFF0C1114), surface = Color(0xFF182125),
+    surfaceVariant = Color(0xFF222F33), onBackground = Color(0xFFF1F6F5),
+    onSurface = Color(0xFFF1F6F5), onSurfaceVariant = Color(0xFFAFBEBF),
+    surfaceContainerLowest = Color(0xFF0C1114), surfaceContainerLow = Color(0xFF11191C),
+    surfaceContainerHigh = Color(0xFF202C30), surfaceContainerHighest = Color(0xFF2B383C),
+    outline = Color(0xFF778988), outlineVariant = Color(0xFF314043),
 )
 
 val LightNcrustColors = NcrustColors(

@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -419,7 +420,8 @@ private fun RecognitionCard(
                 color = c.onBackground, style = TextStyle(fontSize = 18.sp, lineHeight = 24.sp,
                     fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center))
         }
-        MetroText(status, color = c.onBackground, style = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, textAlign = TextAlign.Center),
+        MetroText(status, color = c.onBackground, style = TextStyle(fontSize = 15.sp, lineHeight = 22.sp,
+            textAlign = TextAlign.Center, lineBreak = LineBreak.Heading),
             modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
         ArrisButton(action.text(strings), Modifier.fillMaxWidth(), onClick = onAction)
     }
