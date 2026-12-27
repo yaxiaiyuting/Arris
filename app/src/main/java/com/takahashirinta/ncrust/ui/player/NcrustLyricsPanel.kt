@@ -75,6 +75,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -169,8 +170,6 @@ internal fun NcrustLyricsPanel(
     // 播放器从折叠态展开/重新唤起需要主动把滚动锚回当前行
     forcedScrollTrigger: Int = 0,
     currentLineColor: Color = LocalMetroColors.current.primary,
-    pastLineColor: Color = Color.White.copy(alpha = 0.6f),
-    futureLineColor: Color = Color.Gray.copy(alpha = 0.4f),
     fontSize: TextUnit = 32.sp,
     lineHeight: TextUnit = 42.sp,
     translationFontSize: TextUnit = 20.sp,
@@ -239,7 +238,10 @@ internal fun NcrustLyricsPanel(
     val baseFadePx = with(density) { LyricsPanelScroll.BASE_FADE_DP.dp.toPx() }
     val minFadePx = with(density) { LyricsPanelScroll.MIN_FADE_DP.dp.toPx() }
     val portrait = focusedRow != null
-    val maxDefocusPx = with(density) { (if (portrait) 1.4.dp else 0.8.dp).toPx() }
+    val maxDefocusPx = with(density) { 1.dp.toPx() }
+    val ink = LocalMetroColors.current.onBackground
+    val pastLineColor = ink.copy(alpha = 0.64f)
+    val futureLineColor = ink.copy(alpha = 0.76f)
 
     fun correction(height: Int, item: LazyListItemInfo): Int =
         LyricsPanelScroll.blockCorrectionPx(
@@ -414,12 +416,10 @@ internal fun NcrustLyricsPanel(
             itemsIndexed(lines, key = { index, _ -> index }) { index, line ->
                 val emphasis = { visualFocus.emphasis(index) }
                 val defocus = {
-                    if (userScrolling) 0f else {
-                        val distance = index - visualFocus.center
-                        val depth = if (portrait) {
-                            if (distance >= 0f) distance / 1.9f else -distance / 6f
-                        } else abs(distance) / 2.4f
-                        maxDefocusPx * depth.coerceIn(0f, 1f) * (1f - emphasis())
+                    // 阅读列表、手动浏览及相邻句只绘制一次正文。竖屏远处保留轻微虚化。
+                    if (!portrait || userScrolling) 0f else {
+                        val distance = abs(index - visualFocus.center)
+                        maxDefocusPx * ((distance - 1f) / 3f).coerceIn(0f, 1f)
                     }
                 }
                 val restingColor = {
@@ -434,6 +434,7 @@ internal fun NcrustLyricsPanel(
                 )
                 Box(
                     Modifier.fillMaxWidth()
+                        .semantics { selected = focusActive && index == currentIndex }
                         .clickable(enabled = enabled) {
                             userScrolling = false
                             onLineClick(line.playbackStartMillis)
@@ -461,15 +462,9 @@ internal fun NcrustLyricsPanel(
                             val fade = LyricsPanelScroll.fadeHeightPx(
                                 viewport.viewportEndOffset - viewport.viewportStartOffset, baseFadePx, minFadePx,
                             )
-                            val edgeAlpha = if (item == null) 1f else {
-                                val middle = item.offset + item.size * 0.5f
-                                val distance = minOf(
-                                    middle - viewport.viewportStartOffset,
-                                    viewport.viewportEndOffset - middle,
-                                )
-                                (distance / fade.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                            }
-                            alpha = edgeAlpha
+                            alpha = if (item == null) 1f else LyricsPanelScroll.edgeAlpha(
+                                item.offset, item.size, viewport.viewportStartOffset, viewport.viewportEndOffset, fade,
+                            )
                         }
                         .then(
                             if (currentMarker) Modifier.drawBehind {
@@ -498,6 +493,7 @@ internal fun NcrustLyricsPanel(
                                 endMs = line.endMs,
                                 color = currentLineColor,
                                 highlightColor = currentLineColor,
+                                unsungBase = ink,
                                 enabled = karaokeEnabled,
                                 mode = wordAnimationMode,
                                 sweepConfig = sweepConfig,
@@ -515,11 +511,7 @@ internal fun NcrustLyricsPanel(
                                     LyricCaption(
                                         text = subtitle,
                                         style = TextStyle(fontSize = size * fontScale, lineHeight = height * fontScale),
-                                        color = {
-                                            val color = lerpColor(restingColor(), currentLineColor, emphasis())
-                                            color.copy(alpha = color.alpha * 0.6f)
-                                        },
-                                        defocus = defocus,
+                                        color = { ink.copy(alpha = lerp(0.60f, 0.86f, emphasis())) },
                                         modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                                     )
                                 }
@@ -554,6 +546,7 @@ internal fun LyricLineBody(
     emphasis: () -> Float = { 1f },
     restingColor: (() -> Color)? = null,
     defocus: () -> Float = { 0f },
+    unsungBase: Color = color,
 ) {
     if (!enabled || words.isEmpty() || mode == LyricsWordAnimationMode.OFF) {
         LyricCaption(
@@ -566,7 +559,7 @@ internal fun LyricLineBody(
         return
     }
 
-    val unsungColor = color.copy(alpha = color.alpha * sweepConfig.inactiveAlpha)
+    val unsungColor = unsungBase.copy(alpha = unsungBase.alpha * sweepConfig.inactiveAlpha)
     val density = LocalDensity.current
     val fadePx = remember(style.fontSize, sweepConfig.fadeEm, density) {
         val fs = style.fontSize
@@ -625,7 +618,7 @@ internal fun LyricCaption(
     text: String,
     style: TextStyle,
     color: () -> Color,
-    defocus: () -> Float,
+    defocus: () -> Float = { 0f },
     modifier: Modifier = Modifier,
 ) {
     var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }

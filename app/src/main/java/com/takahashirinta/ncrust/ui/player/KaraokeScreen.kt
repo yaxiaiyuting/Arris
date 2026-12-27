@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -308,7 +310,8 @@ internal fun PortraitFocusLyrics(
                                 animateRail = animateRail, modifier = Modifier.fillMaxWidth(),
                                 emphasis = emphasis,
                                 defocus = defocus,
-                                contextAlpha = if (browsing) 0.77f else 0.49f,
+                                contextAlpha = if (browsing) 0.82f else 0.67f,
+                                focusColor = colors.primary,
                             )
                             if (index == cue.next && cue.count != null) {
                                 KaraokeCountIn(
@@ -368,7 +371,7 @@ private fun KaraokeLanguageButton(controls: KaraokeControls) {
     val colors = LocalMetroColors.current
     MetroText(
         if (controls.translatedPrimary) copy.translation else copy.original,
-        Modifier.widthIn(max = 106.dp).clip(AppShapes.full).clickable(
+        Modifier.widthIn(min = 48.dp, max = 106.dp).heightIn(min = 48.dp).clip(AppShapes.full).clickable(
             role = Role.Button, onClickLabel = copy.changeLanguage, onClick = controls.toggleLanguage,
         ).padding(horizontal = 12.dp, vertical = 14.dp),
         color = colors.primary,
@@ -393,6 +396,7 @@ private fun KaraokeFocus(
     emphasis: () -> Float = { 1f },
     defocus: () -> Float = { 0f },
     contextAlpha: Float = 0.49f,
+    focusColor: Color = LocalMetroColors.current.onBackground,
 ) {
     val colors = LocalMetroColors.current
     val lastWordEnd = remember(line, translation) {
@@ -408,6 +412,7 @@ private fun KaraokeFocus(
     val mainStyle = TextStyle(
         fontSize = headline.sp,
         lineHeight = (headline * 1.17f).sp,
+        lineBreak = LineBreak.Heading,
         textAlign = TextAlign.Start,
         fontWeight = FontWeight.Bold,
     )
@@ -420,8 +425,9 @@ private fun KaraokeFocus(
             text = primaryTranslation?.text ?: line.text,
             words = primaryTranslation?.words ?: line.words,
             endMs = if (primaryTranslation != null) primaryTranslation.endMs else line.endMs,
-            color = colors.onBackground,
-            highlightColor = colors.onBackground,
+            color = focusColor,
+            highlightColor = focusColor,
+            unsungBase = colors.onBackground,
             enabled = wordsEnabled,
             mode = mode,
             currentPositionMillis = position,
@@ -447,8 +453,7 @@ private fun KaraokeFocus(
                 ),
                 sweepConfig = sweep,
                 emphasis = emphasis,
-                restingColor = { colors.onBackground.copy(alpha = contextAlpha * 0.83f) },
-                defocus = defocus,
+                restingColor = { colors.onBackground.copy(alpha = contextAlpha * 0.92f) },
             )
         }
         if (line.romanization.isNotBlank()) {
@@ -456,9 +461,8 @@ private fun KaraokeFocus(
                 text = line.romanization,
                 modifier = Modifier.fillMaxWidth(),
                 color = {
-                    lerp(colors.onSurfaceVariant.copy(alpha = contextAlpha), colors.onSurfaceVariant, emphasis())
+                    lerp(colors.onBackground.copy(alpha = contextAlpha * 0.92f), colors.onSurfaceVariant, emphasis())
                 },
-                defocus = defocus,
                 style = TextStyle(fontSize = (headline * 0.38f).sp, textAlign = TextAlign.Start),
             )
         }
@@ -611,7 +615,7 @@ private fun KaraokeTransport(controls: KaraokeControls, playing: Boolean, onSeek
 internal fun KaraokeButton(icon: ImageVector, label: String, onClick: () -> Unit) {
     val colors = LocalMetroColors.current
     Box(
-        Modifier.size(44.dp).clip(AppShapes.full)
+        Modifier.size(48.dp).clip(AppShapes.full)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

@@ -12,30 +12,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import com.takahashirinta.ncrust.lyric.LrcLine
 import com.takahashirinta.ncrust.lyric.LrcWord
 import com.takahashirinta.ncrust.lyric.LyricsSweepConfig
 import com.takahashirinta.ncrust.lyric.LyricsWordAnimationMode
+import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.i18n.en
+import com.takahashirinta.ncrust.ui.i18n.zhCN
 import com.takahashirinta.ncrust.ui.player.KaraokeControls
 import com.takahashirinta.ncrust.ui.player.KaraokeCue
 import com.takahashirinta.ncrust.ui.player.KaraokeScreen
+import com.takahashirinta.ncrust.ui.player.LyricsView
 import com.takahashirinta.ncrust.ui.player.NcrustLyricLine
 import com.takahashirinta.ncrust.ui.player.PlayerCardCallbacks
-import com.takahashirinta.ncrust.ui.LocalHeightClass
-import com.takahashirinta.ncrust.ui.heightClassFor
 import com.takahashirinta.ncrust.ui.theme.ArrisMetroTypography
+import com.takahashirinta.ncrust.ui.theme.CoverThemeExtractor
+import com.takahashirinta.ncrust.ui.theme.color.CoverPalette
 import com.takahashirinta.ncrust.ui.theme.LocalNcrustColors
 import com.takahashirinta.ncrust.ui.theme.NcrustTheme
 import com.takahashirinta.ncrust.ui.theme.themeColorPresets
 import com.takahashirinta.ncrust.ui.theme.toMetroColors
 import io.github.takahashirinta.kanesumi.core.theme.MetroTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -95,7 +100,12 @@ class ArrisKaraokeReviewTest {
         33_000L to LrcLine(timeMs = 33_000, text = "夜深了，城市还在走"),
     )
 
-    private fun show(dark: Boolean, content: @Composable () -> Unit) {
+    private fun show(
+        dark: Boolean,
+        palette: CoverPalette? = null,
+        large: Boolean = false,
+        content: @Composable () -> Unit,
+    ) {
         compose.activityRule.scenario.onActivity {
             WindowCompat.setDecorFitsSystemWindows(it.window, false)
             WindowCompat.getInsetsController(it.window, it.window.decorView).apply {
@@ -107,10 +117,11 @@ class ArrisKaraokeReviewTest {
             val density = LocalDensity.current
             val configuration = LocalConfiguration.current
             CompositionLocalProvider(
-                LocalDensity provides Density(density.density, 1f),
+                LocalDensity provides Density(density.density, if (large) 1.55f else 1f),
+                LocalStrings provides if (large) en else zhCN,
                 LocalHeightClass provides heightClassFor(configuration.screenHeightDp.toFloat()),
             ) {
-                NcrustTheme(primaryColor = themeColorPresets[0].color, isDark = dark) {
+                NcrustTheme(primaryColor = themeColorPresets[0].color, isDark = dark, coverPalette = palette) {
                     MetroTheme(LocalNcrustColors.current.toMetroColors(dark), ArrisMetroTypography) {
                         // 站点配图要的是"应用自己的画面"，不含系统栏 —— 所以在这里让位，
                         // 出图后由 tools/site-shots.sh 把上下两条系统栏区域裁掉。
@@ -136,11 +147,9 @@ class ArrisKaraokeReviewTest {
         finally { bitmap.recycle() }
     }
 
-    /** 跟唱页：当前句大字 + 下一句提前出现 + 逐字扫亮。 */
-    private fun karaoke(dark: Boolean) {
-        val position = MutableStateFlow(19_400L)
-        val controls = KaraokeControls(
-            embedded = false,
+    private fun controls(position: MutableStateFlow<Long>, embedded: Boolean, toggle: () -> Unit = {}) =
+        KaraokeControls(
+            embedded = embedded,
             title = "夜行列车",
             artist = "本地样例",
             cover = null,
@@ -152,12 +161,16 @@ class ArrisKaraokeReviewTest {
             previousEnabled = true,
             exit = {},
             translatedPrimary = false,
-            toggleLanguage = {},
+            toggleLanguage = toggle,
             onOpenEqualizer = {},
         )
+
+    /** 跟唱页：当前句大字 + 下一句提前出现 + 逐字扫亮。 */
+    private fun karaoke(dark: Boolean) {
+        val position = MutableStateFlow(19_400L)
         show(dark) {
             KaraokeScreen(
-                controls = controls,
+                controls = controls(position, embedded = false),
                 lines = lines,
                 translations = translations,
                 cue = KaraokeCue(current = 2, next = 3),
@@ -173,6 +186,60 @@ class ArrisKaraokeReviewTest {
             )
         }
         screenshot("karaoke-${if (dark) "dark" else "light"}")
+    }
+
+    @Test fun readerDark() = reader(dark = true)
+    @Test fun readerLight() = reader(dark = false)
+
+    @Test fun portraitDark() = reader(dark = true, portrait = true)
+    @Test fun portraitLight() = reader(dark = false, portrait = true)
+    @Test fun portraitLargeWithCover() = reader(dark = true, portrait = true, large = true)
+
+    private fun reader(dark: Boolean, portrait: Boolean = false, large: Boolean = false) {
+        val position = MutableStateFlow(18_400L)
+        val viewModel = (compose.activity.application as com.takahashirinta.ncrust.NcrustApplication).playback
+        val timed = lines.map { LrcLine(it.timestampMillis, it.text, it.words, it.endMs) }
+        val palette = if (large) {
+            val pixels = IntArray(32 * 32) { if (it % 32 < 24) 0xff813d93.toInt() else 0xff33294b.toInt() }
+            checkNotNull(CoverThemeExtractor.extractBoth(pixels, 32, 32)).dark
+        } else null
+        val steps = mutableListOf<Int>()
+        val seeks = mutableListOf<Long>()
+        var toggles = 0
+        val focus = if (portrait) controls(position, embedded = true) { toggles++ } else null
+        show(dark, palette, large) {
+            LyricsView(
+                playerViewModel = viewModel, lyrics = timed, translatedLyrics = translations.values.toList(),
+                positionFlow = position, isPlaying = false, isVisible = true,
+                centeredLayout = !portrait, karaoke = focus,
+                onFontScaleStep = { steps.add(it) },
+                onSeekToMs = { seeks.add(it); position.value = it },
+                onOpenKaraoke = if (portrait) null else ({}),
+            )
+        }
+        screenshot(if (portrait) "portrait-$dark-$large" else "reader-$dark")
+        val strings = if (large) en else zhCN
+        fun button(label: String) = compose.onNodeWithContentDescription(label)
+            .assertIsDisplayed().assertHasClickAction()
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        button(strings.share.action)
+        button(strings.lyricsFontLarger).performTouchInput { click() }
+        button(strings.lyricsFontSmaller).performTouchInput { click() }
+        if (portrait) {
+            compose.onNodeWithText(strings.playerUi.karaoke.original).assertHasClickAction()
+                .assertHeightIsAtLeast(48.dp).performTouchInput { click() }
+        }
+        compose.runOnIdle {
+            assertEquals(listOf(1, -1), steps)
+            assertEquals(if (portrait) 1 else 0, toggles)
+            assertEquals(emptyList<Long>(), seeks)
+        }
+        fun row(index: Int) = compose.onNode(hasText(lines[index].text) and hasClickAction())
+        row(2).assertIsSelected()
+        val next = row(3).performScrollTo().assertIsDisplayed()
+        if (portrait) next.performTouchInput { click() } else next.performClick()
+        compose.runOnIdle { assertEquals(listOf(lines[3].playbackStartMillis), seeks) }
+        row(3).assertIsSelected()
     }
 
     @Test fun karaokeLight() = karaoke(false)

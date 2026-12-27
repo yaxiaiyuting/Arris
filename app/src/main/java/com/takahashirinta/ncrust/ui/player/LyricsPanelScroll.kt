@@ -165,6 +165,13 @@ internal object LyricsPanelScroll {
         return minOf(baseFadePx, viewportHeightPx * FADE_FRACTION).coerceAtLeast(minFadePx)
     }
 
+    /** 大字、多行译文的中心可能在屏外。按剩余可见高度渐隐，整行可见时不额外压暗。 */
+    fun edgeAlpha(top: Int, height: Int, viewportStart: Int, viewportEnd: Int, fade: Float): Float {
+        val visible = minOf(top + height, viewportEnd) - maxOf(top, viewportStart)
+        val band = minOf(fade, height.toFloat(), (viewportEnd - viewportStart) * 0.5f)
+        return (visible / band.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    }
+
     /**
      * v2.5.2：**一整条歌词**（原句 + 译文 + 音译，含折行）的顶边目标位置（px）。
      *

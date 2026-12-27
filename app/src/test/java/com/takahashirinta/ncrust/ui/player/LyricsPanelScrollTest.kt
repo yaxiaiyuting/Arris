@@ -20,6 +20,24 @@ import org.junit.Test
  *  - 大屏模式右栏的歌词面板约 280dp 高（980px）—— 200dp 留白在里面占 71%，这就是 bug 的几何来源。
  */
 class LyricsPanelScrollTest {
+    @Test fun `wrapped lyrics stay legible when the middle of the row is outside a short viewport`() {
+        fun alpha(top: Int, height: Int) = LyricsPanelScroll.edgeAlpha(top, height, 10, 330, 100f)
+        assertEquals(1f, alpha(230, 300), 0f)
+        assertEquals(1f, alpha(-190, 300), 0f)
+        assertEquals(1f, alpha(-500, 1_500), 0f)
+        assertEquals(0.5f, alpha(280, 300), 0f)
+        assertEquals(0f, alpha(331, 300), 0f)
+    }
+
+    @Test fun `short rows fade symmetrically as they leave the viewport`() {
+        fun alpha(top: Int) = LyricsPanelScroll.edgeAlpha(top, 40, 0, 320, 96f)
+        assertEquals(1f, alpha(0), 0f)
+        assertEquals(0.5f, alpha(-20), 0f)
+        assertEquals(0.5f, alpha(300), 0f)
+        assertEquals(0f, alpha(-40), 0f)
+        assertEquals(0f, LyricsPanelScroll.edgeAlpha(0, 0, 0, 0, 0f), 0f)
+    }
+
 
     /** PCL110 的 density。 */
     private val d = 3.5f

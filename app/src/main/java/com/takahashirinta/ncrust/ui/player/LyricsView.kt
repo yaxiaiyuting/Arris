@@ -1,11 +1,11 @@
 package com.takahashirinta.ncrust.ui.player
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -25,9 +25,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.lyric.DynamicLyricFont
@@ -45,6 +47,7 @@ import com.takahashirinta.ncrust.ui.HeightClass
 import com.takahashirinta.ncrust.ui.LocalHeightClass
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
+import com.takahashirinta.ncrust.ui.theme.AppShapes
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
 import io.github.takahashirinta.kanesumi.core.theme.MetroText
@@ -392,9 +395,7 @@ internal fun LyricsView(
     //
     // 三条设计约束，读一眼再改：
     //
-    // 1. **只加一个入口，不动既有动画 / 手势 / 命中测试**。分享按钮挂在上方那一排
-    //    （A- / A+ 左边），与它们共用 44×28dp 的命中盒；不新增任何全屏或贴边浮层，
-    //    因此不会在本应用那套「播放器卡片死带」问题上新增一条。
+    // 1. 分享与字号调节共用顶部工具栏，避开歌词滚动和点播区域。
     // 2. **点击那一刻把歌词与位置快照下来**（[SharePayload]），不是让弹层实时读播放位置。
     //    出图要几秒，期间用户可能已经听到下一段；选段必须固定在他点下去时看到的那几句上。
     //    快照同时是「弹层打开时不再持有 LyricsView 的 recomposition 依赖」的保证。
@@ -416,16 +417,18 @@ internal fun LyricsView(
                 positionMs = displayPosition.longValue,
             )
         }
-        FontScaleButton(
-            label = "A-",
-            description = strings.lyricsFontSmaller,
-            enabled = fontScale > LyricsDisplayPrefs.FONT_SCALE_MIN + 0.001f,
-        ) { onFontScaleStep(-1) }
-        FontScaleButton(
-            label = "A+",
-            description = strings.lyricsFontLarger,
-            enabled = fontScale < LyricsDisplayPrefs.FONT_SCALE_MAX - 0.001f,
-        ) { onFontScaleStep(+1) }
+        Row(Modifier.background(LocalMetroColors.current.primary.copy(alpha = 0.09f), AppShapes.small)) {
+            FontScaleButton(
+                label = "A−",
+                description = strings.lyricsFontSmaller,
+                enabled = fontScale > LyricsDisplayPrefs.FONT_SCALE_MIN + 0.001f,
+            ) { onFontScaleStep(-1) }
+            FontScaleButton(
+                label = "A+",
+                description = strings.lyricsFontLarger,
+                enabled = fontScale < LyricsDisplayPrefs.FONT_SCALE_MAX - 0.001f,
+            ) { onFontScaleStep(+1) }
+        }
     }
     val seek: (Long) -> Unit = { ms ->
         anchor.anchorPosMs = ms
@@ -475,10 +478,6 @@ internal fun LyricsView(
             sweepConfig = sweepConfig,
             onLineClick = if (enabled) seek else { _ -> },
             onUserScrolled = onUserScrolled,
-            // 已播/未播行颜色随主题适配：Kanesumi 面板默认写死 White@0.6 / Gray@0.4，
-            // 浅色底上白色已播行会看不见。这里改用语义色。
-            pastLineColor = LocalMetroColors.current.onBackground.copy(alpha = 0.6f),
-            futureLineColor = LocalMetroColors.current.onSurfaceVariant.copy(alpha = 0.4f),
             // v1.5.1 · E：字号倍率乘在基础字号上（行高同步乘，行距比例不变）。
             // 当前行的放大动画是紧跟在渲染里的 scale，与基础字号是乘数关系，所以字号变了
             // 缩放动画不需要任何额外处理。
@@ -491,7 +490,8 @@ internal fun LyricsView(
             romanizationLineHeight = (LyricsDisplayPrefs.ROMANIZATION_LINE_HEIGHT_SP * effectiveScale).sp,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp),
+                // 字号工具与列表分开命中，过渡时保持视口尺寸不变。
+                .padding(start = 20.dp, end = 20.dp, top = 48.dp),
             // v2.3.0 · E：横屏把定位目标从「上方 36%」换成「正中 50%」。
             // 4.0.11：横屏/宽屏（centeredLayout）给当前句补一根左侧竖条 —— 短面板里靠字号差
             // 判断当前句太费眼。竖屏不加：竖屏的行距更宽，字号差已经够用。
@@ -507,13 +507,12 @@ internal fun LyricsView(
 
         // v1.5.1 · E：歌词界面里的快捷字号调节（A- / A+）。
         // 放右上角而不是底部：底部是控制栏把手与系统手势区（任务 B 刚处理过），
-        // 贴边悬浮在这一行也不会跟歌词的点击/滚动抢手势（只在两个 44×28dp 的盒子里）。
         // 只在播放器可交互时挂载 —— 折叠态/宽屏封面态不该出现可点却看不见的按钮。
         if (enabled) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 4.dp, end = 2.dp),
+                    .padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // v3.3.0 · 9：分享歌词。放在 A- / A+ 左边（先于字号调节）——
@@ -538,10 +537,7 @@ internal fun LyricsView(
     }
 }
 
-/**
- * v1.5.1 · E：A- / A+ 小按钮。视觉克制（13sp、无背景），但命中区按 44×28dp 给足；
- * 到端点时置灰 + 不可点，并带无障碍描述（TalkBack 能读到「放大歌词字号」）。
- */
+/** 到字号端点后置灰并禁用，读屏沿用本地化的动作名称。 */
 @Composable
 private fun FontScaleButton(
     label: String,
@@ -551,19 +547,20 @@ private fun FontScaleButton(
 ) {
     Box(
         modifier = Modifier
-            .size(width = 44.dp, height = 28.dp)
-            .clickable(enabled = enabled, onClick = onClick)
+            .size(48.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         MetroText(
             label,
             color = if (enabled) {
-                LocalMetroColors.current.onSurfaceVariant
+                LocalMetroColors.current.primary
             } else {
                 LocalMetroColors.current.onSurfaceVariant.copy(alpha = 0.35f)
             },
-            style = TextStyle(fontSize = 13.sp),
+            style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+            maxLines = 1,
         )
     }
 }
@@ -571,9 +568,7 @@ private fun FontScaleButton(
 /**
  * v3.3.0 · 9：歌词分享入口。
  *
- * 与 [FontScaleButton] **同一套触摸契约**（44×28dp 命中盒、13sp 那一排的位置与内边距），
- * 只把文字换成一个 16dp 的分享图标 —— 于是这一排的命中区与视觉重量都没有变化，
- * 既有的 A- / A+ 手感一个像素都不动。
+ * 与 [FontScaleButton] 使用相同的 48dp 命中区。
  *
  * `contentDescription` 用 `ShareStrings.action`（简中「分享歌词」）。这不只是无障碍：
  * `adb shell uiautomator dump` 能按这个 content-desc 精确定位节点的 bounds，
@@ -583,16 +578,16 @@ private fun FontScaleButton(
 private fun LyricShareButton(description: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(width = 44.dp, height = 28.dp)
-            .clickable(onClick = onClick)
+            .size(48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         MetroIcon(
             imageVector = PlayerGlyphs.Share,
             contentDescription = null,
-            tint = LocalMetroColors.current.onSurfaceVariant,
-            sizeDp = 16.dp,
+            tint = LocalMetroColors.current.onBackground,
+            sizeDp = 20.dp,
         )
     }
 }
