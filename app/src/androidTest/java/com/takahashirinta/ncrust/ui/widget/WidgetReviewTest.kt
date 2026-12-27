@@ -136,6 +136,16 @@ class WidgetReviewTest {
         }
     }
 
+    @Test fun longLinesDoNotSplitSupplementaryCharacters() = instrumentation.runOnMainSync {
+        val prefix = "星".repeat(179)
+        val line = prefix + "🌲"
+        val state = song.copy(cue = WidgetCue(line, next = line))
+        val root = render(app, WidgetFrame(356, 208), state)
+        for (id in listOf(R.id.widget_lyric, R.id.widget_next_line)) {
+            assertEquals(prefix, root.findViewById<TextView>(id).text.toString())
+        }
+    }
+
     @Test fun shrinkingStripResetsTapTargetsOnReusedViews() = instrumentation.runOnMainSync {
         val view = render(app, WidgetFrame(340, 68), song)
         val small = WidgetFrame(250, 40)

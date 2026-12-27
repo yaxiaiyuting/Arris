@@ -269,7 +269,7 @@ internal object WidgetRenderer {
             if (frame.spacious) {
                 visible(R.id.widget_interlude, cue == null && snapshot.durationMs > 0L)
                 val next = cue?.next?.takeIf { frame.secondLine }
-                setTextViewText(R.id.widget_next_line, next?.take(180).orEmpty())
+                setTextViewText(R.id.widget_next_line, next?.lyricExcerpt().orEmpty())
                 visible(R.id.widget_next_line, next != null)
             }
         }
@@ -300,12 +300,18 @@ internal object WidgetRenderer {
     }
 }
 
+private fun String.lyricExcerpt(start: Int = 0): String {
+    var limit = minOf(length, start + 180)
+    if (limit < length && this[limit].isLowSurrogate()) limit--
+    return substring(start, limit)
+}
+
 /** Supported framework spans survive the RemoteViews parcel, unlike a custom text renderer. */
 internal object WidgetLyricText {
     data class Label(val base: CharSequence, val light: CharSequence? = null)
 
     fun style(context: Context, cue: WidgetCue, frame: WidgetFrame, textDp: Float, fade: Boolean): Label {
-        if (!cue.timed) return Label(cue.text.take(180))
+        if (!cue.timed) return Label(cue.text.lyricExcerpt())
         val large = frame.size == WidgetSize.LARGE
         val available = when {
             frame.spacious -> frame.width - 36
@@ -341,9 +347,7 @@ internal object WidgetLyricText {
             }
         }
         if (start in 1 until text.length && text[start].isLowSurrogate()) start--
-        var limit = minOf(text.length, start + 180)
-        if (limit < text.length && text[limit].isLowSurrogate()) limit--
-        val sub = text.substring(start, limit)
+        val sub = text.lyricExcerpt(start)
         val base = SpannableString(sub)
         val light = if (fade) SpannableString(sub) else null
         fun span(from: Int, to: Int, color: Int, lit: Int = android.graphics.Color.TRANSPARENT) {
