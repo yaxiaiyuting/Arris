@@ -55,6 +55,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.takahashirinta.ncrust.NcrustApplication
 import com.takahashirinta.ncrust.R
 import com.takahashirinta.ncrust.cache.ContentCache
+import com.takahashirinta.ncrust.cache.OfflineAudioCache
+import com.takahashirinta.ncrust.cache.OfflineLibrary
+import com.takahashirinta.ncrust.cache.OfflineKeys
+import com.takahashirinta.ncrust.ui.screen.OfflineLibraryTab
+import com.takahashirinta.ncrust.ui.screen.OfflineCacheManagerDialog
 import com.takahashirinta.ncrust.library.SearchHistoryManager
 import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.network.SongItem
@@ -819,6 +824,78 @@ class ArrisVisualReviewTest {
         assertTrue("Cover ${cover.bottom} crosses title ${title.top}", cover.bottom <= title.top)
         screenshot("player-${if (dark) "dark" else "light"}-scale-$scale")
     }
+    @Test fun offlineListDark() = reviewCachedTracks(dark = true)
+    @Test fun offlineListLight() = reviewCachedTracks(dark = false)
+    @Test fun offlineDeleteConfirmationCannotFollowPlayback() = reviewCachedTracks(dark = true, changeSong = true)
+    @Test fun cacheManagerAlsoDismissesDeletionOnTrackChange() =
+        reviewCachedTracks(dark = true, changeSong = true, manager = true)
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun reviewCachedTracks(
+        dark: Boolean, narrow: Boolean = false, changeSong: Boolean = false, manager: Boolean = false,
+    ) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val audio = context.assets.open("playback-regression-silence.wav").use { it.readBytes() }
+        val cache = OfflineAudioCache.get(context)
+        val titles = listOf("雨后山谷", "Friday at the Observatory", "松间小路", "末班车开过湖畔的旧站台", "纸灯笼", "First Light")
+        val ids = titles.indices.map { 968_210L + it }
+        check(cache.keys.none { OfflineKeys.songIdOf(it) in ids })
+        val strings = if (narrow) en else zhCN
+        val currentId = MutableStateFlow<Long?>(ids[1])
+        val recordedAt = System.currentTimeMillis()
+        var played: Long? = null
+        try {
+            ids.forEachIndexed { i, id ->
+                val level = if (i % 2 == 0) "higher" else "lossless"
+                val key = OfflineKeys.key(id, level)
+                val length = audio.size / (i + 1)
+                val hole = checkNotNull(cache.startReadWrite(key, 0, length.toLong()))
+                try {
+                    val file = cache.startFile(key, 0, length.toLong())
+                    file.outputStream().use { it.write(audio, 0, length) }
+                    cache.commitFile(file, length.toLong())
+                } finally {
+                    cache.releaseHoleSpan(hole)
+                }
+                OfflineLibrary.record(context, id, titles[i], if (i % 2 == 0) "林间乐团" else "Hana & Finn",
+                    if (i % 3 == 0) song.album?.picUrl else null, 24_000L, key, level, recordedAt - i)
+            }
+            showTab(dark, if (narrow) 1.55f else 1f) {
+                CompositionLocalProvider(LocalStrings provides strings) {
+                    Box(if (narrow) Modifier.width(320.dp) else Modifier.fillMaxSize()) {
+                        if (manager) OfflineCacheManagerDialog({}, currentId) { played = it?.id }
+                        else OfflineLibraryTab(currentSongId = currentId) { played = it?.id }
+                    }
+                }
+            }
+            compose.waitUntil(6_000L) { compose.onAllNodesWithText(titles[0]).fetchSemanticsNodes().isNotEmpty() }
+            if (changeSong) {
+                compose.onAllNodesWithContentDescription(strings.offlineCacheDeleteTrack, substring = true)[0].performClick()
+                compose.onNodeWithText(strings.offlineCacheDeleteConfirm(titles[0])).assertIsDisplayed()
+                compose.runOnIdle { currentId.value = ids[0] }
+                compose.onNodeWithText(strings.offlineCacheDeleteConfirm(titles[0])).assertDoesNotExist()
+                compose.runOnIdle { currentId.value = ids[1] }
+                compose.onNodeWithText(strings.offlineCacheDeleteConfirm(titles[0])).assertDoesNotExist()
+                assertTrue(cache.isCached(OfflineKeys.key(ids[0], "higher"), 0, 64))
+                assertEquals(null, played)
+                // A separate, explicit confirmation for an unselected item must still work.
+                compose.onAllNodesWithContentDescription(strings.offlineCacheDeleteTrack, substring = true)[0].performClick()
+                compose.onNode(hasText(strings.offlineCacheDeleteTitle) and hasClickAction()).performClick()
+                compose.waitUntil(6_000L) { compose.onAllNodesWithText(titles[0]).fetchSemanticsNodes().isEmpty() }
+                assertTrue(!cache.isCached(OfflineKeys.key(ids[0], "higher"), 0, 64))
+                assertTrue(cache.isCached(OfflineKeys.key(ids[1], "lossless"), 0, 64))
+                assertEquals(null, played)
+            } else {
+                screenshot("cached-$dark-$narrow")
+                assertFullLabel(titles[1])
+                compose.onNodeWithText(titles[2]).performClick()
+                compose.runOnIdle { assertEquals(ids[2], played) }
+            }
+        } finally {
+            ids.forEach { OfflineAudioCache.removeSong(context, it) }
+        }
+    }
+
     @Test fun queueInDarkMode() = reviewQueue(dark = true, narrow = false)
     @Test fun queueWithLargeEnglishText() = reviewQueue(dark = true, narrow = true)
     @Test fun queueInLightMode() = reviewQueue(dark = false, narrow = false)

@@ -359,7 +359,6 @@ private fun SettingsPreferenceGroupPage(
     var showOfflineCacheManager by remember { mutableStateOf(false) }
     // v4.2.0：后台播放保护引导页（同样是全屏 Dialog，理由见 BackgroundGuideOverlay.kt 的 KDoc）。
     var showBackgroundGuide by remember { mutableStateOf(false) }
-    val playingSongId by playerViewModel.currentSongId.collectAsState()
 
     // 缓存占用要递归遍历 cacheDir，放 IO 线程算；只在存储页需要，其他页面不付这份开销。
     if (group == SettingsGroup.STORAGE) {
@@ -1119,7 +1118,7 @@ private fun SettingsPreferenceGroupPage(
         if (showOfflineCacheManager) {
             OfflineCacheManagerDialog(
                 onDismiss = { showOfflineCacheManager = false },
-                currentSongId = playingSongId ?: -1L,
+                currentSongId = playerViewModel.currentSongId,
                 // v3.3.0 · 用户建议：离线列表的行可直接点播。
                 // 播放归 MainScreen 所有（队列 / currentQueueIndex / 持久化），
                 // 所以这里只把「用户点了哪一首」交出去 —— 与从任意列表点歌**同一条链路**

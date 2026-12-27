@@ -77,6 +77,7 @@ import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
 import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
 import io.github.takahashirinta.kanesumi.core.theme.MetroText
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -87,7 +88,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun OfflineCacheManagerDialog(
     onDismiss: () -> Unit,
-    currentSongId: Long,
+    currentSongId: StateFlow<Long?>,
     /**
      * v3.3.0 · 用户建议：**点一行就播这首**。
      *
@@ -103,7 +104,6 @@ internal fun OfflineCacheManagerDialog(
     val context = LocalContext.current
     val strings = LocalStrings.current
     val metro = LocalMetroColors.current
-    val scope = rememberCoroutineScope()
 
     var reload by remember { mutableStateOf(0) }
     var loaded by remember { mutableStateOf(false) }
@@ -112,7 +112,6 @@ internal fun OfflineCacheManagerDialog(
     var usedBytes by remember { mutableStateOf(0L) }
     var limitMb by remember { mutableStateOf(OfflineAudioCache.maxMb(context)) }
     var limitExpanded by remember { mutableStateOf(false) }
-    var deleteTarget by remember { mutableStateOf<OfflineTrack?>(null) }
     val activeDownload by OfflineCacheDownload.progress.collectAsState()
     val downloadingSong = activeDownload?.song?.id
 
@@ -264,57 +263,17 @@ internal fun OfflineCacheManagerDialog(
                 )
             }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+            OfflineTrackList(
+                tracks, bytesOf, currentSongId,
+                modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                items(tracks, key = { it.songId }) { track ->
-                    OfflineTrackRow(
-                        track = track,
-                        bytes = bytesOf[track.songId],
-                        playing = currentSongId > 0L && currentSongId == track.songId,
-                        onDelete = { deleteTarget = track },
-                        // v3.3.0 · 用户建议：**行可直接点播**。
-                        // 旧版这一行只有删除入口，而它的标题却是「离线缓存管理」——
-                        // 一个管着「能离线听的歌」的界面里，行点不动是明显不合理的。
-                        // 点播后**关闭本弹窗**：它是全屏 overlay，留着会挡住刚打开的播放器卡片。
-                        onPlay = {
-                            onPlayTrack(track.toSongItem())
-                            onDismiss()
-                        },
-                    )
-                }
-                item {
-                    MetroText(
-                        strings.offlineCacheFragmentNotice,
-                        color = metro.onSurfaceVariant,
-                        style = TextStyle(fontSize = 12.sp),
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp)
-                    )
-                }
-            }
+                onPlay = {
+                    onPlayTrack(it)
+                    onDismiss()
+                },
+                onRemoved = { reload++ },
+            )
         }
-    }
-
-    deleteTarget?.let { target ->
-        DeleteOfflineTrackDialog(
-            name = target.name?.takeIf { it.isNotBlank() } ?: strings.offlineCachePartial,
-            onDismiss = { deleteTarget = null },
-            onConfirm = {
-                deleteTarget = null
-                // 删除要动 SimpleCache 与 prefs，放 IO；完成后重读列表与用量（reload 变化即重跑）。
-                scope.launch {
-                    val removed = withContext(Dispatchers.IO) {
-                        OfflineCacheDownload.cancel(target.songId)?.join()
-                        runCatching { OfflineAudioCache.removeSong(context, target.songId) }.getOrDefault(false)
-                    }
-                    Toast.makeText(context, if (removed) strings.offlineCacheDeleted else strings.offlineCacheOperationFailed, Toast.LENGTH_SHORT).show()
-                    reload++
-                }
-            },
-        )
     }
 }
 
@@ -491,19 +450,15 @@ private val OFFLINE_CACHE_LIMIT_MB = com.takahashirinta.ncrust.ui.settings.Setti
 /** 库页的离线列表，与设置页共用对账、片段大小和点播转换。 */
 @Composable
 internal fun OfflineLibraryTab(
-    currentSongId: Long,
+    currentSongId: StateFlow<Long?>,
     onPlayTrack: (SongItem?) -> Unit,
 ) {
     val context = LocalContext.current
     val strings = LocalStrings.current
-    val metro = LocalMetroColors.current
-
     var reload by remember { mutableStateOf(0) }
     var loaded by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<OfflineTrack>>(emptyList()) }
     var bytesOf by remember { mutableStateOf<Map<Long, Long>>(emptyMap()) }
-    var deleteTarget by remember { mutableStateOf<OfflineTrack?>(null) }
-    val scope = rememberCoroutineScope()
 
     // 读盘 + 对账都要动 SimpleCache 与文件系统 ⇒ 放 IO；组合期不阻塞。
     LaunchedEffect(reload) {
@@ -523,47 +478,78 @@ internal fun OfflineLibraryTab(
         } else if (tracks.isEmpty()) {
             EmptyCollection(title = strings.offlineCacheTitle, detail = strings.offlineCacheEmpty)
         } else {
-            LazyColumn(
+            OfflineTrackList(
+                tracks, bytesOf, currentSongId,
                 modifier = Modifier.fillMaxSize(),
-                // 底部留出播放器卡片 + 导航栏的高度（仓库硬约定：不许手加尾部 Spacer）。
                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
-            ) {
-                items(tracks, key = { it.songId }) { track ->
-                    OfflineTrackRow(
-                        track = track,
-                        bytes = bytesOf[track.songId],
-                        playing = currentSongId > 0L && currentSongId == track.songId,
-                        onDelete = { deleteTarget = track },
-                        onPlay = { onPlayTrack(track.toSongItem()) },
-                    )
-                }
-                item {
-                    MetroText(
-                        strings.offlineCacheFragmentNotice,
-                        color = metro.onSurfaceVariant,
-                        style = TextStyle(fontSize = 12.sp),
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp),
-                    )
-                }
-            }
+                onPlay = onPlayTrack,
+                onRemoved = { reload++ },
+            )
+        }
+    }
+}
+
+@Composable
+private fun OfflineTrackList(
+    tracks: List<OfflineTrack>,
+    bytesOf: Map<Long, Long>,
+    currentSongId: StateFlow<Long?>,
+    modifier: Modifier,
+    contentPadding: PaddingValues,
+    onPlay: (SongItem?) -> Unit,
+    onRemoved: () -> Unit,
+) {
+    val context = LocalContext.current
+    val strings = LocalStrings.current
+    val playingId by currentSongId.collectAsState()
+    val scope = rememberCoroutineScope()
+    var deleteTarget by remember { mutableStateOf<OfflineTrack?>(null) }
+
+    LazyColumn(modifier = modifier, contentPadding = contentPadding) {
+        items(tracks, key = { it.songId }) { track ->
+            OfflineTrackRow(
+                track = track,
+                bytes = bytesOf[track.songId],
+                playing = playingId == track.songId,
+                onDelete = { deleteTarget = track },
+                onPlay = { onPlay(track.toSongItem()) },
+            )
+        }
+        item {
+            MetroText(
+                strings.offlineCacheFragmentNotice,
+                color = LocalMetroColors.current.onSurfaceVariant,
+                style = TextStyle(fontSize = 12.sp),
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp),
+            )
         }
     }
 
-    deleteTarget?.let { target ->
-        DeleteOfflineTrackDialog(
-            name = target.name?.takeIf { it.isNotBlank() } ?: strings.offlineCachePartial,
-            onDismiss = { deleteTarget = null },
-            onConfirm = {
-                deleteTarget = null
-                scope.launch {
-                    val removed = withContext(Dispatchers.IO) {
-                        OfflineCacheDownload.cancel(target.songId)?.join()
-                        runCatching { OfflineAudioCache.removeSong(context, target.songId) }.getOrDefault(false)
-                    }
-                    Toast.makeText(context, if (removed) strings.offlineCacheDeleted else strings.offlineCacheOperationFailed, Toast.LENGTH_SHORT).show()
-                    reload++
-                }
-            },
-        )
+    val target = deleteTarget ?: return
+    val id = target.songId
+    if (playingId == id) {
+        // Dismiss permanently, even if the queue advances again.
+        LaunchedEffect(id) { deleteTarget = null }
+        return
     }
+    DeleteOfflineTrackDialog(
+        name = target.name?.takeIf { it.isNotBlank() } ?: strings.offlineCachePartial,
+        onDismiss = { deleteTarget = null },
+        onConfirm = {
+            deleteTarget = null
+            scope.launch(Dispatchers.Main.immediate) {
+                val message = withContext(Dispatchers.IO) {
+                    // The player can advance before recomposition or while a download is stopping.
+                    if (currentSongId.value == id) return@withContext strings.offlineCachePlayingLocked
+                    OfflineCacheDownload.cancel(id)?.join()
+                    if (currentSongId.value == id) return@withContext strings.offlineCachePlayingLocked
+                    val removed = runCatching { OfflineAudioCache.removeSong(context, id) }.getOrDefault(false)
+                    if (removed) strings.offlineCacheDeleted
+                    else strings.offlineCacheOperationFailed
+                }
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                onRemoved()
+            }
+        },
+    )
 }

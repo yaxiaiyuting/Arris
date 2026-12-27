@@ -96,6 +96,8 @@ import com.takahashirinta.ncrust.ui.components.appPressScale
 import com.takahashirinta.ncrust.ui.components.listItemAppear
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.theme.AppShapes
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import android.widget.Toast
 
@@ -130,9 +132,9 @@ fun LibraryScreen(
     /**
      * v3.3.0 · 用户建议：离线 tab 要知道「哪一首正在播」—— 那一行会锁住删除
      * （删掉正在读的 span 会让 CacheDataSource 回源，断网即播放错误）。
-     * 默认 -1 = 没有在播，既有调用点因此零改动即可编译。
+     * 只在离线列表可见时订阅当前歌曲。
      */
-    currentSongId: Long = -1L,
+    currentSongId: StateFlow<Long?> = remember { MutableStateFlow(null) },
     // 会话失效横幅点击 → 走现有登录流程（窄屏网页登录 / 宽屏扫码）。
     onRelogin: () -> Unit = {},
     onOpenSearch: (() -> Unit)? = null,
