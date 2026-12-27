@@ -5859,6 +5859,184 @@ class BackgroundQueueTest {
     }
 
     @Test
+    fun aFastRefillMidSongRestartsWithoutTogglingPlay() = verifyMidSongGap(MidSongGap.FAST)
+
+    @Test
+    fun returningDuringAMidSongGapDoesNotReplayTheCheckpoint() = verifyMidSongGap(MidSongGap.RETURN)
+
+    @Test
+    fun repeatedFailuresOnTheSameRouteAfterPlaybackRefreshTheLink() = verifyMidSongGap(MidSongGap.CUT)
+
+    @Test
+    fun aLateStallRecoveryCannotReplayTheCheckpoint() = verifyMidSongGap(MidSongGap.LATE)
+
+    @Test
+    fun pausingWhileRefreshingACutStreamCancelsTheReplacement() = verifyMidSongGap(MidSongGap.PAUSE)
+
+    @Test
+    fun changingSongsWhileRefreshingACutStreamKeepsTheNewSelection() = verifyMidSongGap(MidSongGap.CHANGE)
+
+    private enum class MidSongGap { FAST, RETURN, CUT, LATE, PAUSE, CHANGE }
+
+    private fun verifyMidSongGap(gap: MidSongGap) {
+        val returnToApp = gap == MidSongGap.RETURN
+        val cut = gap == MidSongGap.CUT || gap == MidSongGap.PAUSE || gap == MidSongGap.CHANGE
+        val starter = prepareTracks(gapless = false).first()
+        val id = 963_081L + gap.ordinal
+        val original = requireNotNull(SourceRouter.provider(MusicSource.NETEASE))
+        val audio = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
+        val release = CountDownLatch(1)
+        val replacement = CompletableDeferred<Unit>()
+        val lookups = AtomicInteger()
+        val retries = AtomicInteger()
+        assertTrue(OfflineAudioCache.removeSong(app, id))
+        fun respond(socket: Socket) {
+            val output = socket.getOutputStream()
+            output.write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: ${audio.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            val second = (audio.size - 44) / 24
+            // Stay below the socket timeout but drain after the 10s foreground cleanup interval.
+            var offset = 44 + 8 * second
+            output.write(audio, 0, offset)
+            output.flush()
+            SystemClock.sleep(6_000L)
+            output.write(audio, offset, 4 * second)
+            offset += 4 * second
+            output.flush()
+            if (!release.await(9, TimeUnit.SECONDS)) return
+            if (cut) {
+                socket.setSoLinger(true, 0)
+                return
+            }
+            while (offset < audio.size) {
+                val count = minOf(if (gap == MidSongGap.FAST) second * 3 / 10 else audio.size, audio.size - offset)
+                output.write(audio, offset, count)
+                output.flush()
+                offset += count
+                SystemClock.sleep(100L)
+            }
+        }
+        withFailingAudioServer(::respond, { socket ->
+            retries.incrementAndGet()
+            sendAudioUnavailable(socket)
+        }) { port ->
+            withOnlineFixtureQueue(listOf(starter)) { scenario ->
+                val player = onMain { requireNotNull(PlaybackService.instance).player }
+                try {
+                    SystemClock.sleep(800L)
+                    main {
+                        SourceRouter.register(object : MusicSourceProvider by original {
+                            override suspend fun resolveUrlOutcome(song: SongItem, level: String) =
+                                ResolveOutcome.ok(resolveUrl(song, level))
+
+                            override suspend fun resolveUrl(song: SongItem, level: String): SongUrlResult {
+                                if (song.id == starter.id) return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                                if (lookups.incrementAndGet() == 1) {
+                                    return SongUrlResult(OfflineKeys.withKey("http://127.0.0.1:$port/gap.wav", id, level), level)
+                                }
+                                replacement.await()
+                                return SongUrlResult("asset:///playback-regression-silence.wav", level)
+                            }
+                        })
+                        app.playback.playSong(id, "曲中短暂断流", startPositionMs = 0L)
+                    }
+                    awaitPlaying(id)
+                    if (returnToApp) switchToSettings(scenario)
+                    await("Underrun in the middle of playback", 16_000L) {
+                        player.playbackState == Player.STATE_BUFFERING && player.currentPosition >= 11_000L
+                    }
+                    val stoppedAt = onMain {
+                        assertTrue(player.playWhenReady && app.playback.showPause.value)
+                        player.currentPosition
+                    }
+                    if (returnToApp) {
+                        ParcelFileDescriptor.AutoCloseInputStream(
+                            instrumentation.uiAutomation.executeShellCommand("input keyevent BACK")
+                        ).use { it.readBytes() }
+                        val deadline = SystemClock.elapsedRealtime() + 2_000L
+                        while (scenario.state != Lifecycle.State.RESUMED && SystemClock.elapsedRealtime() < deadline) {
+                            SystemClock.sleep(50L)
+                        }
+                        assertEquals(Lifecycle.State.RESUMED, scenario.state)
+                        SystemClock.sleep(350L)
+                    }
+                    if (gap == MidSongGap.LATE) {
+                        // Deliver the watchdog signal without exceeding the socket read timeout.
+                        main {
+                            val track = requireNotNull(PlaybackService.instance?.playingTrackKey())
+                            requireNotNull(PlaybackService.onPlaybackStalled).invoke(track, stoppedAt)
+                        }
+                        await("Replacement lookup started", 2_000L) { lookups.get() == 2 }
+                    }
+                    val start = SystemClock.elapsedRealtime()
+                    release.countDown()
+                    if (cut) {
+                        await("Fresh link after repeated errors on the same network", 14_000L) { lookups.get() >= 2 }
+                        assertTrue("Allow retries of the original stream", retries.get() >= 2)
+                        if (gap == MidSongGap.CHANGE) {
+                            main { app.playback.playSong(starter.id, starter.name, startPositionMs = 0L) }
+                            awaitPlaying(starter.id)
+                            replacement.complete(Unit)
+                            await("New selection makes progress") { player.currentPosition > 1_000L }
+                            main {
+                                assertEquals(starter.id, PlaybackService.instance?.playingTrackKey()?.id)
+                                assertTrue(player.isPlaying && player.currentPosition < 5_000L)
+                            }
+                            return@withOnlineFixtureQueue
+                        }
+                        if (gap == MidSongGap.PAUSE) {
+                            main { app.playback.togglePlayPause() }
+                            await("Pause during recovery") { !player.playWhenReady && !app.playback.showPause.value }
+                            replacement.complete(Unit)
+                            SystemClock.sleep(1_500L)
+                            main {
+                                assertFalse(player.playWhenReady || player.isPlaying || app.playback.showPause.value)
+                                assertEquals(stoppedAt, player.currentPosition)
+                            }
+                            return@withOnlineFixtureQueue
+                        }
+                        replacement.complete(Unit)
+                    }
+                    awaitPlaying(id)
+                    val waited = SystemClock.elapsedRealtime() - start
+                    val buffered = onMain { player.totalBufferedDuration }
+                    assertTrue("Resume near the checkpoint", onMain { player.currentPosition } in stoppedAt - 300..stoppedAt + 1_500)
+                    await("Progress after refill", 3_000L) { player.currentPosition > stoppedAt + 1_200 }
+                    val before = onMain { player.currentPosition }
+                    replacement.complete(Unit)
+                    SystemClock.sleep(700L)
+                    val after = onMain { player.currentPosition }
+                    android.util.Log.i("ArrisRefill", "gap=$gap lookups=$lookups retries=$retries waitMs=$waited bufferedMs=$buffered before=$before after=$after")
+                    if (cut) {
+                        assertEquals("Only one fresh link", 2, lookups.get())
+                    } else {
+                        assertEquals("No parallel request during refill", 0, retries.get())
+                        assertEquals("No extra lookup", if (gap == MidSongGap.LATE) 2 else 1, lookups.get())
+                        assertTrue("Fast refill took ${waited}ms", waited < 3_500L)
+                        // Let the original socket finish the 24s fixture before tearing down the player.
+                        await("Refill finishes without another underrun", 3_000L) {
+                            player.isPlaying && player.bufferedPosition >= 23_900L
+                        }
+                    }
+                    assertTrue("No rollback to the stall position", after > before)
+                    main {
+                        assertTrue(player.isPlaying && app.playback.showPause.value)
+                        assertFalse(app.playback.isBuffering.value)
+                        assertTrue("Screen progress follows audio", app.playback.currentPosition.value > stoppedAt)
+                    }
+                } finally {
+                    release.countDown()
+                    replacement.complete(Unit)
+                    main {
+                        SourceRouter.register(original)
+                        app.playback.stopService()
+                    }
+                    OfflineAudioCache.removeSong(app, id)
+                }
+            }
+        }
+    }
+
+    @Test
     fun backgroundBufferingLetsTheOriginalLoadRetryWithoutReplacingTheSong() {
         val starter = prepareTracks(gapless = false).first()
         val id = 963_045L

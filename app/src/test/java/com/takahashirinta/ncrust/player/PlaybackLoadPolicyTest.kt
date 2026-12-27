@@ -30,14 +30,47 @@ class PlaybackLoadPolicyTest {
     fun onlyTheCurrentRetryCanBlockRepairs() {
         val retry = PlaybackLoadRetry()
         assertFalse(retry.shouldWait(0L, buffering = true))
-        retry.retrying(1L, 1L)
+        retry.retrying(1L, 1L, 0L, canRefresh = true)
         assertFalse(retry.shouldWait(2L, buffering = false))
         retry.finished(2L)
         assertTrue(retry.shouldWait(2L, buffering = true))
         assertFalse(retry.shouldWait(1L + PlaybackLoadPolicyRules.LOAD_RETRY_GRACE_MS, buffering = true))
-        retry.retrying(1L, 100_000L)
+        retry.retrying(1L, 100_000L, 0L, canRefresh = true)
         retry.finished(1L)
         assertFalse(retry.shouldWait(100_001L, buffering = true))
+    }
+
+    @Test
+    fun refreshOnlyAnInterruptedStreamWithRepeatedFailuresAndNoProgress() {
+        val retry = PlaybackLoadRetry()
+        fun fails(task: Long = 1, bytes: Long = 100, allowed: Boolean = true) =
+            retry.retrying(task, 1_000L, bytes, allowed)
+        fun eligible() = retry.canRefreshStream(2_000L, buffering = true, bufferedMs = 0L)
+        repeat(5) { fails() }
+        assertFalse(eligible())
+        retry.playing()
+        repeat(2) { fails() }
+        assertFalse(eligible())
+        fails(bytes = 200)
+        assertFalse(eligible())
+        repeat(2) { fails(bytes = 200) }
+        assertTrue(eligible())
+        assertFalse(retry.canRefreshStream(2_000L, buffering = false, bufferedMs = 0L))
+        assertFalse(retry.canRefreshStream(2_000L, buffering = true, bufferedMs = 2_000L))
+        assertFalse(retry.canRefreshStream(100_000L, buffering = true, bufferedMs = 0L))
+        fails(task = 2, bytes = 200)
+        assertFalse(eligible())
+        repeat(2) { fails(task = 2, bytes = 200) }
+        retry.finished(1)
+        assertTrue(eligible())
+        fails(task = 2, bytes = 200, allowed = false)
+        assertFalse(eligible())
+        repeat(3) { fails() }
+        retry.playing()
+        assertFalse(eligible())
+        retry.reset()
+        repeat(3) { fails() }
+        assertFalse(eligible())
     }
 
     @Test
@@ -45,7 +78,7 @@ class PlaybackLoadPolicyTest {
         val retry = PlaybackLoadRetry()
         assertFalse(retry.needsHandover(10L))
         retry.routeChanged(11L)
-        retry.retrying(1L, 15L)
+        retry.retrying(1L, 15L, 0L, canRefresh = true)
         assertTrue(retry.needsHandover(10L))
         assertFalse(retry.needsHandover(11L))
         retry.reset()

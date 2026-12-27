@@ -1053,7 +1053,7 @@ class PlaybackService : MediaLibraryService() {
                 mediaItem: androidx.media3.common.MediaItem?,
                 reason: Int
             ) {
-                loadRetry.reset()
+                loadRetry.reset(playing = player.isPlaying)
                 bitrateFileLength.reset()
                 // 现在**所有**过渡都上报（AUTO / 手动 setMediaItem / 系统媒体控件 / 车机
                 // seek）。只处理 AUTO 会让 UI 的 currentSongId 停在上一首，应用队列索引
@@ -1237,10 +1237,18 @@ class PlaybackService : MediaLibraryService() {
             ) {
                 val current = eventTime.isCurrentLoad()
                 val task = loadEventInfo.loadTaskId
+                val status = (error as? HttpDataSource.InvalidResponseCodeException)?.responseCode
                 if (wasCanceled) loadRetry.finished(task)
-                else if (current) loadRetry.retrying(task, SystemClock.elapsedRealtime())
+                else if (current) {
+                    // Rate limits and other client errors keep their original retry policy.
+                    val canRefresh = when (status) {
+                        null -> PlaybackLoadPolicyRules.isTransient(error)
+                        else -> status in 500..599 || status == 408
+                    }
+                    loadRetry.retrying(task, SystemClock.elapsedRealtime(), loadEventInfo.bytesLoaded, canRefresh)
+                }
                 Log.w("PlaybackService", "load error task=$task current=$current retrying=${!wasCanceled} " +
-                    "type=${error.javaClass.simpleName} http=${(error as? HttpDataSource.InvalidResponseCodeException)?.responseCode}")
+                    "type=${error.javaClass.simpleName} http=$status")
             }
 
             override fun onLoadCompleted(
@@ -3142,6 +3150,7 @@ class PlaybackService : MediaLibraryService() {
      * 阶梯的清零条件见 [PlaybackRecovery.onPlayingStopped]（连续 60 s 健康播放）。
      */
     private fun onPlaybackConfirmed() {
+        loadRetry.playing()
         playbackRecovery.onPlayingStarted(SystemClock.elapsedRealtime())
         failedPlayback = null
         pausedControllerSourceFailure = null
@@ -3185,10 +3194,14 @@ class PlaybackService : MediaLibraryService() {
         if (rememberUnprepared) publishPauseAvailability()
     }
 
+    private fun canRefreshStream(nowMs: Long): Boolean = loadRetry.canRefreshStream(
+        nowMs, player.playbackState == Player.STATE_BUFFERING, player.totalBufferedDuration,
+    )
+
     /** Recovery covers IDLE and failure pauses, with the same intent gate at request and apply. */
     private fun canRecoverPlayback(nowMs: Long): Boolean {
         if (activeOfflineBrowseSelection() != null) return false
-        if (loadRetry.shouldWait(nowMs, player.playbackState == Player.STATE_BUFFERING)) return false
+        if (loadRetry.shouldWait(nowMs, player.playbackState == Player.STATE_BUFFERING) && !canRefreshStream(nowMs)) return false
         if (player.isPlaying || player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return false
         // Media3 can prepare an empty timeline while handling a controller Play command.
         val hasSource = if (player.currentMediaItem == null) failedPlayback != null else player.playbackState != Player.STATE_ENDED
@@ -4190,6 +4203,15 @@ class PlaybackService : MediaLibraryService() {
     internal fun isRetryingBufferedLoad(): Boolean =
         loadRetry.shouldWait(SystemClock.elapsedRealtime(), player.playbackState == Player.STATE_BUFFERING)
 
+    /** A route change or confirmed stall can wake the same guarded recovery as the service watchdog. */
+    internal fun recoverBufferingTrack(track: TrackKey) {
+        if (!isActivelyBuffering() || isRetryingBufferedLoad() || recoveryTrack() != track) return
+        val now = SystemClock.elapsedRealtime()
+        if (playbackRecovery.isAttemptDue(now, canRecoverPlayback(now), skipInitialDelay = true)) {
+            launchPlaybackRecovery(now)
+        }
+    }
+
     /** One same-item restart when buffered audio or a READY clock has stopped reaching the sink. */
     internal fun reprepareStalledItem(track: TrackKey, positionMs: Long): Boolean {
         val revision = playRequestGeneration.current
@@ -4286,7 +4308,10 @@ class PlaybackService : MediaLibraryService() {
         val canRecover = !reading.advanced && canRecoverPlayback(nowMs)
         if (failedSource != null && !NetworkAvailability.isOnline(this)) {
             if (canRecover) launchPlaybackRecovery(nowMs, failedSource)
-        } else if (playbackRecovery.isAttemptDue(nowMs, canRecover, confirmedReadFailure = waitingForUncachedAudio)) {
+        } else if (playbackRecovery.isAttemptDue(
+                nowMs, canRecover, skipInitialDelay = waitingForUncachedAudio || canRecover && canRefreshStream(nowMs),
+            )
+        ) {
             launchPlaybackRecovery(nowMs)
         }
         if (!intent) {

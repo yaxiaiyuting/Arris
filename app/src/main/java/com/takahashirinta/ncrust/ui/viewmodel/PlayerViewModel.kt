@@ -351,14 +351,18 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
             recovery.needsRecovery(isBuffering.value || stalledPositionMs != null) &&
                 it.track == currentTrack && playGate.isCurrent(it.revision) && it.stillOwnsRoom()
         } ?: return
-        // A delayed network callback may run after a fresh load has already begun retrying.
-        // Leave that load in charge until it succeeds or reports a real failure.
-        if (stalledPositionMs == null && !recovery.resolving && !recovery.waiting &&
-            (service?.isActivelyBuffering() != true || service.isRetryingBufferedLoad())
-        ) return
         if (stalledPositionMs != null &&
             service?.reprepareStalledItem(saved.track, stalledPositionMs) == true
         ) return
+        if (!recovery.resolving && !recovery.waiting) {
+            // An existing stream can resume during URL lookup. Keep its progress and let
+            // the service cancel the replacement as soon as playback is confirmed.
+            if (service?.isActivelyBuffering() == true) {
+                service.recoverBufferingTrack(saved.track)
+                return
+            }
+            if (stalledPositionMs == null) return
+        }
         if (!NetworkAvailability.isOnline(getApplication())) return
         if (networkRefreshed) {
             urlRetryGate.onUserAction()
@@ -707,10 +711,12 @@ class PlayerViewModel internal constructor(application: Application) : AndroidVi
                 if (idleMs < AppForegroundTracker.IDLE_CLEANUP_MS) return@collectLatest
                 val revision = playGate.current
                 refreshPlaybackNetwork()
-                if (playGate.isCurrent(revision)) recoverCurrentRequest(networkRefreshed = true)
+                // Returning to the app is only a reason to wake a parked network request.
+                // A real route change or stall is handled independently below.
+                if (playGate.isCurrent(revision) && recovery.waiting) recoverCurrentRequest(networkRefreshed = true)
                 if (!recovery.online) return@collectLatest
                 val service = PlaybackService.instance ?: return@collectLatest
-                if (service.playingTrackKey()?.source != MusicSource.NETEASE) return@collectLatest
+                if (service.isActivelyBuffering() || service.playingTrackKey()?.source != MusicSource.NETEASE) return@collectLatest
                 service.player.currentMediaItem?.localConfiguration?.uri?.toString()
                     ?.let { ConnectionWarmup.warmAudioOrigin(it) }
             }

@@ -110,6 +110,9 @@ internal object PlaybackLoadPolicyRules {
 internal class PlaybackLoadRetry {
     private var task: Long? = null
     private var lastErrorMs: Long? = null
+    private var played = false
+    private var failedReads = 0
+    private var lastBytes = 0L
     @Volatile private var routeChangedAtMs = Long.MIN_VALUE
 
     fun routeChanged(nowMs: Long) {
@@ -120,19 +123,37 @@ internal class PlaybackLoadRetry {
     // start time with the route change, even when onLoadStarted could not identify it.
     fun needsHandover(startedAtMs: Long): Boolean = startedAtMs < routeChangedAtMs
 
-    fun retrying(taskId: Long, nowMs: Long) {
+    fun playing() {
+        played = true
+        failedReads = 0
+    }
+
+    fun retrying(taskId: Long, nowMs: Long, bytesLoaded: Long, canRefresh: Boolean) {
+        failedReads = when {
+            !played || !canRefresh -> 0
+            task != taskId || bytesLoaded != lastBytes -> 1
+            else -> failedReads + 1
+        }
+        lastBytes = bytesLoaded
         task = taskId
         lastErrorMs = nowMs
     }
 
     fun finished(taskId: Long) {
-        if (task == taskId) reset()
+        if (task == taskId) reset(playing = played)
     }
 
-    fun reset() {
+    fun reset(playing: Boolean = false) {
+        played = playing
+        failedReads = 0
         task = null
         lastErrorMs = null
     }
+
+    // Keep Media3's original load alive. Only try another URL after the current stream
+    // has played, drained and failed twice more without delivering additional bytes.
+    fun canRefreshStream(nowMs: Long, buffering: Boolean, bufferedMs: Long): Boolean =
+        failedReads >= 3 && bufferedMs < PlaybackBufferProfile.START_MS && shouldWait(nowMs, buffering)
 
     fun shouldWait(nowMs: Long, buffering: Boolean): Boolean =
         PlaybackLoadPolicyRules.shouldDeferStallRepair(
