@@ -12,7 +12,13 @@ import com.takahashirinta.ncrust.cache.OfflineCacheDownload
 import com.takahashirinta.ncrust.ui.components.SettingActionRow
 
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +54,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -59,7 +69,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
+import com.takahashirinta.ncrust.R
 import com.takahashirinta.ncrust.ui.components.EmptyCollection
+import com.takahashirinta.ncrust.ui.components.SoundBars
+import com.takahashirinta.ncrust.ui.components.drawVinyl
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineTrack
@@ -141,12 +154,14 @@ internal fun OfflineCacheManagerDialog(
                 .fillMaxSize()
                 .background(LocalNcrustColors.current.background)
                 .statusBarsPadding()
-                .navigationBarsPadding()
+                .navigationBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // 顶栏：Kanesumi 约定「顶栏是滚动列表的第一项」，这里是全屏 overlay，
             // 所以标题行固定在外层（与设置页的 SectionTitle 视觉一致）。
             Row(
                 modifier = Modifier
+                    .widthIn(max = 760.dp)
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -155,7 +170,7 @@ internal fun OfflineCacheManagerDialog(
                     strings.offlineCacheTitle,
                     color = metro.onBackground,
                     style = LocalMetroTypography.current.pageHeading,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).semantics { heading() }
                 )
                 // 触摸契约（触摸陷阱第 7 条）：视觉 24dp，命中盒 48×48dp，且必须能被
                 // 无障碍服务看见 —— 关闭按钮是这个全屏页唯一的出口。
@@ -176,108 +191,118 @@ internal fun OfflineCacheManagerDialog(
             }
 
             // 用量：总量 / 上限 / 剩余。数字统一走 formatCacheBytes（与设置页同一个格式化）。
-            MetroText(
-                strings.offlineCacheUsage(
-                    formatCacheBytes(usedBytes),
-                    formatCacheBytes(limitBytes),
-                    formatCacheBytes(remaining),
-                ),
-                color = metro.onSurfaceVariant,
-                style = TextStyle(fontSize = 13.sp),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-            )
-
-            // 上限选择器：合法区间 64..8192 MB（OfflineAudioCache.MIN_MB..MAX_MB）。
-            Box {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { limitExpanded = true }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MetroText(
-                        strings.offlineCacheLimitLabel,
-                        color = metro.onBackground,
-                        style = TextStyle(fontSize = 15.sp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetroText(
-                        "$limitMb MB",
-                        color = metro.primary,
-                        style = TextStyle(fontSize = 15.sp)
-                    )
-                    MetroIcon(
-                        Icons.Default.ArrowDropDown,
-                        contentDescription = null,
-                        tint = metro.onSurfaceVariant,
-                        sizeDp = 20.dp,
-                    )
-                }
-                MetroSelectorFlyout(
-                    expanded = limitExpanded,
-                    onDismissRequest = { limitExpanded = false },
-                    options = limitOptions,
-                    selectedIndex = selectedLimitIndex,
-                    onSelect = { index ->
-                        val mb = OFFLINE_CACHE_LIMIT_MB.getOrNull(index) ?: return@MetroSelectorFlyout
-                        limitMb = mb
-                        OfflineAudioCache.setMaxMb(context, mb)
-                        limitExpanded = false
-                    },
-                )
-            }
-            MetroText(
-                strings.offlineCacheLimitHint,
-                color = metro.onSurfaceVariant,
-                style = TextStyle(fontSize = 12.sp),
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
-            )
-
-            activeDownload?.let { download ->
-                MetroText(
-                    download.song.name,
-                    color = metro.onBackground,
-                    style = LocalMetroTypography.current.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-                SettingActionRow(
-                    label = strings.cancelCachingLabel,
-                    trailing = download.percent?.let { "$it%" } ?: strings.preparingCacheLabel,
-                    onClick = { OfflineCacheDownload.cancel() },
-                )
-            }
-            MetroText(
-                strings.offlineCacheListTitle(tracks.size),
-                color = metro.onBackground,
-                style = LocalMetroTypography.current.titleLarge.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)
-            )
-
-            if (loaded && tracks.isEmpty()) {
-                MetroText(
-                    strings.offlineCacheEmpty,
-                    color = metro.onSurfaceVariant,
-                    style = TextStyle(fontSize = 13.sp),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-
             OfflineTrackList(
                 tracks, bytesOf, currentSongId,
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(bottom = 16.dp),
                 onPlay = {
                     onPlayTrack(it)
                     onDismiss()
                 },
                 onRemoved = { reload++ },
-            )
+            ) {
+                MetroText(
+                    strings.offlineCacheUsage(
+                        formatCacheBytes(usedBytes),
+                        formatCacheBytes(limitBytes),
+                        formatCacheBytes(remaining),
+                    ),
+                    color = metro.onSurfaceVariant,
+                    style = TextStyle(fontSize = 13.sp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+
+                // 上限选择器：合法区间 64..8192 MB（OfflineAudioCache.MIN_MB..MAX_MB）。
+                Box(
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        .fillMaxWidth().height(5.dp).clip(AppShapes.full)
+                        .background(metro.primary.copy(alpha = .13f))
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth((usedBytes.toFloat() / limitBytes).coerceIn(0f, 1f))
+                            .height(5.dp).background(metro.primary)
+                    )
+                }
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button) { limitExpanded = true }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MetroText(
+                            strings.offlineCacheLimitLabel,
+                            color = metro.onBackground,
+                            style = TextStyle(fontSize = 15.sp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetroText(
+                            "$limitMb MB",
+                            color = metro.primary,
+                            style = TextStyle(fontSize = 15.sp)
+                        )
+                        MetroIcon(
+                            Icons.Default.ArrowDropDown,
+                            contentDescription = null,
+                            tint = metro.onSurfaceVariant,
+                            sizeDp = 20.dp,
+                        )
+                    }
+                    MetroSelectorFlyout(
+                        expanded = limitExpanded,
+                        onDismissRequest = { limitExpanded = false },
+                        options = limitOptions,
+                        selectedIndex = selectedLimitIndex,
+                        onSelect = { index ->
+                            val mb = OFFLINE_CACHE_LIMIT_MB.getOrNull(index) ?: return@MetroSelectorFlyout
+                            limitMb = mb
+                            OfflineAudioCache.setMaxMb(context, mb)
+                            limitExpanded = false
+                        },
+                    )
+                }
+                MetroText(
+                    strings.offlineCacheLimitHint,
+                    color = metro.onSurfaceVariant,
+                    style = TextStyle(fontSize = 12.sp),
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                )
+
+                activeDownload?.let { download ->
+                    MetroText(
+                        download.song.name,
+                        color = metro.onBackground,
+                        style = LocalMetroTypography.current.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    SettingActionRow(
+                        label = strings.cancelCachingLabel,
+                        trailing = download.percent?.let { "$it%" } ?: strings.preparingCacheLabel,
+                        onClick = { OfflineCacheDownload.cancel() },
+                    )
+                }
+                MetroText(
+                    strings.offlineCacheListTitle(tracks.size),
+                    color = metro.onBackground,
+                    style = LocalMetroTypography.current.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp).semantics { heading() }
+                )
+
+                if (loaded && tracks.isEmpty()) {
+                    MetroText(
+                        strings.offlineCacheEmpty,
+                        color = metro.onSurfaceVariant,
+                        style = TextStyle(fontSize = 13.sp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
         }
     }
 }
 
-/** 单行：封面色块 + 标题 / 歌手 · 档位 · 占用 + **点播** + 删除入口。 */
+/** Playing and deleting are separate actions. Long status text never competes with the title. */
 @Composable
 private fun OfflineTrackRow(
     track: OfflineTrack,
@@ -291,82 +316,87 @@ private fun OfflineTrackRow(
     val audioLabel = qualityLabel(strings, track.level)
     val sizeLabel = if (bytes != null && bytes > 0L) formatCacheBytes(bytes) else strings.offlineCachePartial
 
+    val title = track.name?.takeIf { it.isNotBlank() } ?: strings.offlineCachePartial
+    val summary = listOfNotNull(
+        track.artist?.takeIf { it.isNotBlank() },
+        audioLabel,
+        sizeLabel,
+    ).joinToString(" · ")
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            // v3.3.0：整行可点 = 播放这一首。删除键是行内**后声明**的 48dp 命中盒，
-            // 在 Compose 里后声明的子节点优先拿到事件 ⇒ 点删除不会误触发播放
-            // （「后声明的赢命中测试」是仓库已记录的实测行为，见 v2.5.6 的平板控制条）。
-            .clickable(onClick = onPlay)
-            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(AppShapes.small)
+            .background(if (playing) metro.primary.copy(alpha = .11f) else Color.Transparent)
+            .semantics { selected = playing }
+            .clickable(role = Role.Button, onClickLabel = strings.playButton, onClick = onPlay)
+            .padding(start = 8.dp, end = if (playing) 12.dp else 0.dp, top = 9.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        // v2.5.0 · B：封面改为圆角 + 1dp 描边（**旧正典是「图片不裁圆角」，Kanesumi 铁律那一版**，
-        // 本版起封面一律裁圆角）。形状按渲染边长：48dp < 160dp ⇒ AppShapes.small。
-        // 底板（按 id 派生的稳定色块）一起裁 —— 列表行不因为缺封面塌成空白，
-        // 缺封面时它就是这块圆角色块。
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(AppShapes.small)
-                .background(coverPlaceholder(track.songId))
-        ) {
-            track.albumPicUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                AsyncImage(
-                    model = url,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .appCoverFrame(shape = AppShapes.small),
-                )
-            }
-        }
+        CachedAlbumArt(track)
         Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             MetroText(
-                track.name?.takeIf { it.isNotBlank() } ?: strings.offlineCachePartial,
-                color = metro.onBackground,
-                style = TextStyle(fontSize = 15.sp),
-                maxLines = 1,
+                title,
+                color = if (playing) metro.primary else metro.onBackground,
+                style = TextStyle(fontSize = 16.sp, lineHeight = 21.sp,
+                    fontWeight = if (playing) FontWeight.SemiBold else FontWeight.Medium),
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             MetroText(
-                listOfNotNull(
-                    track.artist?.takeIf { it.isNotBlank() },
-                    audioLabel,
-                    sizeLabel,
-                ).joinToString(" · "),
+                summary,
                 color = metro.onSurfaceVariant,
-                style = TextStyle(fontSize = 12.sp),
-                maxLines = 1,
+                style = TextStyle(fontSize = 13.sp, lineHeight = 18.sp),
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        if (playing) {
-            // 当前播放曲目：删它会让正在读的 span 消失 → CacheDataSource 回源网络
-            // （断网即播放错误）。这里直接禁用并说明原因，不给「删了才发现」的机会。
-            MetroText(
-                strings.offlineCachePlayingLocked,
-                color = metro.primary,
-                style = TextStyle(fontSize = 11.sp),
-                modifier = Modifier.padding(horizontal = 8.dp)
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clickable(onClick = onDelete)
-                    .semantics { contentDescription = strings.offlineCacheDeleteTrack },
-                contentAlignment = Alignment.Center
-            ) {
-                MetroIcon(
-                    Icons.Default.Delete,
-                    contentDescription = null,
-                    tint = metro.onSurfaceVariant,
-                    sizeDp = 20.dp,
-                )
+            if (playing) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SoundBars(Modifier.size(24.dp, 16.dp), metro.primary)
+                    Spacer(Modifier.width(6.dp))
+                    MetroText(
+                        strings.offlineCachePlayingLocked,
+                        color = metro.primary,
+                        style = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+                    )
+                }
             }
+        }
+        if (!playing) {
+            Box(
+                modifier = Modifier.size(48.dp)
+                    .clickable(role = Role.Button, onClick = onDelete)
+                    .semantics { contentDescription = "${strings.offlineCacheDeleteTrack} · $title" },
+                contentAlignment = Alignment.Center,
+            ) {
+                MetroIcon(Icons.Default.Delete, contentDescription = null, tint = metro.onSurfaceVariant, sizeDp = 20.dp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CachedAlbumArt(track: OfflineTrack) {
+    val accent = LocalMetroColors.current.primary
+    val url = track.albumPicUrl?.takeIf { it.isNotBlank() }
+    val frame = Modifier.size(52.dp).appCoverFrame(shape = AppShapes.small)
+    if (url != null) {
+        AsyncImage(
+            model = url,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            error = painterResource(R.drawable.widget_vinyl),
+            modifier = frame.background(accent.copy(alpha = .10f)),
+        )
+    } else {
+        val label = when (track.songId % 3L) {
+            0L -> Color(0xfff4b782)
+            1L -> Color(0xffb4a5ef)
+            else -> accent
+        }
+        Canvas(frame.background(label.copy(alpha = .15f))) {
+            drawVinyl(center, size.minDimension * .43f, label)
         }
     }
 }
@@ -384,6 +414,7 @@ private fun DeleteOfflineTrackDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(LocalNcrustColors.current.surfaceContainerHigh)
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp)
         ) {
             MetroText(
@@ -398,12 +429,11 @@ private fun DeleteOfflineTrackDialog(
                 style = LocalMetroTypography.current.bodyMedium,
             )
             Spacer(Modifier.height(24.dp))
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
                 OverlayDialogButton(text = strings.cancel, accent = false, onClick = onDismiss)
-                Spacer(Modifier.width(12.dp))
                 OverlayDialogButton(text = strings.offlineCacheDeleteTitle, accent = true, onClick = onConfirm)
             }
         }
@@ -415,8 +445,8 @@ private fun DeleteOfflineTrackDialog(
 private fun OverlayDialogButton(text: String, accent: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .height(48.dp)
-            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -433,15 +463,6 @@ private fun qualityLabel(strings: Strings, level: String?): String? {
     if (level.isNullOrBlank()) return null
     val index = PlayerViewModel.QUALITY_LEVELS.indexOf(level)
     return strings.qualityOptions.getOrNull(index) ?: level
-}
-
-/** 缺封面时的稳定色块：按歌曲 id 派生色相，同一首歌每次都是同一个颜色。 */
-private fun coverPlaceholder(songId: Long): Color {
-    // v2.1.0 · A：qm 的 id 带 2^62 标志位（见 SourceIds.QQ_ID_FLAG），
-    // `songId * 47L` 在长整型下会**溢出**成负数，取模后色相为负 —— Color.hsv 收到负色相
-    // 会得到意料之外的颜色。用 Math.floorMod 保证结果恒在 [0,360)。
-    val hue = Math.floorMod(songId * 47L, 360L).toFloat()
-    return Color.hsv(hue, 0.35f, 0.55f)
 }
 
 /** 上限候选（MB）。合法区间 64..8192，与 [OfflineAudioCache.maxBytes] 的夹取范围一致。 */
@@ -468,7 +489,7 @@ internal fun OfflineLibraryTab(
         loaded = true
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         if (!loaded) {
             // 读盘完成前不渲染空态：否则会闪一帧「还没有离线歌曲」的假结论
             // （与统计页「读盘完成前不渲染」同一条纪律）。
@@ -480,7 +501,7 @@ internal fun OfflineLibraryTab(
         } else {
             OfflineTrackList(
                 tracks, bytesOf, currentSongId,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
                 contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
                 onPlay = onPlayTrack,
                 onRemoved = { reload++ },
@@ -498,6 +519,7 @@ private fun OfflineTrackList(
     contentPadding: PaddingValues,
     onPlay: (SongItem?) -> Unit,
     onRemoved: () -> Unit,
+    header: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val strings = LocalStrings.current
@@ -506,6 +528,9 @@ private fun OfflineTrackList(
     var deleteTarget by remember { mutableStateOf<OfflineTrack?>(null) }
 
     LazyColumn(modifier = modifier, contentPadding = contentPadding) {
+        // The close action stays visible. Usage, limits and songs share the remaining
+        // scrollable area, including on short screens with larger fonts.
+        if (header != null) item(key = "storage") { Column(Modifier.fillMaxWidth()) { header() } }
         items(tracks, key = { it.songId }) { track ->
             OfflineTrackRow(
                 track = track,

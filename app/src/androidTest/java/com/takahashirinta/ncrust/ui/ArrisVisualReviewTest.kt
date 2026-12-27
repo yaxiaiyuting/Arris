@@ -125,12 +125,12 @@ class ArrisVisualReviewTest {
         }
     }
 
-    private fun screenshot(name: String) {
+    private fun screenshot(name: String, node: SemanticsNodeInteraction = compose.onRoot()) {
         compose.waitForIdle()
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val out = File(target.getExternalFilesDir(null), "ui-review/$name.png")
         out.parentFile?.mkdirs()
-        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val bitmap = node.captureToImage().asAndroidBitmap()
         try { out.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
         finally { bitmap.recycle() }
     }
@@ -826,6 +826,8 @@ class ArrisVisualReviewTest {
     }
     @Test fun offlineListDark() = reviewCachedTracks(dark = true)
     @Test fun offlineListLight() = reviewCachedTracks(dark = false)
+    @Test fun offlineListNarrow() = reviewCachedTracks(dark = true, narrow = true)
+    @Test fun cacheManagerLastTrackStaysReachable() = reviewCachedTracks(dark = true, manager = true, narrow = true)
     @Test fun offlineDeleteConfirmationCannotFollowPlayback() = reviewCachedTracks(dark = true, changeSong = true)
     @Test fun cacheManagerAlsoDismissesDeletionOnTrackChange() =
         reviewCachedTracks(dark = true, changeSong = true, manager = true)
@@ -868,9 +870,18 @@ class ArrisVisualReviewTest {
                     }
                 }
             }
-            compose.waitUntil(6_000L) { compose.onAllNodesWithText(titles[0]).fetchSemanticsNodes().isNotEmpty() }
+            if (manager) {
+                compose.waitUntil(6_000L) {
+                    compose.onAllNodesWithText(strings.offlineCacheListTitle(titles.size)).fetchSemanticsNodes().isNotEmpty()
+                }
+                if (!changeSong) screenshot("manager-$narrow", compose.onNode(isDialog()))
+                compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(titles[0]))
+            } else {
+                compose.waitUntil(6_000L) { compose.onAllNodesWithText(titles[0]).fetchSemanticsNodes().isNotEmpty() }
+            }
             if (changeSong) {
-                compose.onAllNodesWithContentDescription(strings.offlineCacheDeleteTrack, substring = true)[0].performClick()
+                val delete = compose.onNodeWithContentDescription("${strings.offlineCacheDeleteTrack} · ${titles[0]}")
+                delete.assertHasClickAction().performTouchInput { click() }
                 compose.onNodeWithText(strings.offlineCacheDeleteConfirm(titles[0])).assertIsDisplayed()
                 compose.runOnIdle { currentId.value = ids[0] }
                 compose.onNodeWithText(strings.offlineCacheDeleteConfirm(titles[0])).assertDoesNotExist()
@@ -879,16 +890,24 @@ class ArrisVisualReviewTest {
                 assertTrue(cache.isCached(OfflineKeys.key(ids[0], "higher"), 0, 64))
                 assertEquals(null, played)
                 // A separate, explicit confirmation for an unselected item must still work.
-                compose.onAllNodesWithContentDescription(strings.offlineCacheDeleteTrack, substring = true)[0].performClick()
+                delete.performClick()
                 compose.onNode(hasText(strings.offlineCacheDeleteTitle) and hasClickAction()).performClick()
                 compose.waitUntil(6_000L) { compose.onAllNodesWithText(titles[0]).fetchSemanticsNodes().isEmpty() }
                 assertTrue(!cache.isCached(OfflineKeys.key(ids[0], "higher"), 0, 64))
                 assertTrue(cache.isCached(OfflineKeys.key(ids[1], "lossless"), 0, 64))
                 assertEquals(null, played)
+            } else if (manager) {
+                compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(titles.last()))
+                compose.onNodeWithContentDescription(strings.close).assertIsDisplayed()
+                compose.onNodeWithText(titles.last()).assertIsDisplayed().performTouchInput { click() }
+                compose.runOnIdle { assertEquals(ids.last(), played) }
             } else {
                 screenshot("cached-$dark-$narrow")
                 assertFullLabel(titles[1])
-                compose.onNodeWithText(titles[2]).performClick()
+                assertFullLabel(strings.offlineCachePlayingLocked)
+                compose.onNodeWithText(titles[1]).assertIsSelected()
+                compose.onNodeWithContentDescription("${strings.offlineCacheDeleteTrack} · ${titles[1]}").assertDoesNotExist()
+                compose.onNodeWithText(titles[2]).performScrollTo().performTouchInput { click() }
                 compose.runOnIdle { assertEquals(ids[2], played) }
             }
         } finally {
