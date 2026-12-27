@@ -5769,6 +5769,96 @@ class BackgroundQueueTest {
     private fun sendAudioUnavailable(socket: Socket) = sendAudioFailure(socket, "503 Service Unavailable")
 
     @Test
+    fun firstTrackResumesPromptlyAfterAnEarlyGapWithFastRefill() = verifyEarlyGap()
+
+    @Test
+    fun firstTrackKeepsTheWeakNetworkReserveOnSlowRefill() = verifyEarlyGap(slow = true)
+
+    @Test
+    fun widgetPauseDuringAnEarlyGapSurvivesFastRefill() = verifyEarlyGap(pause = true)
+
+    private fun verifyEarlyGap(slow: Boolean = false, pause: Boolean = false) {
+        prepareTracks(gapless = false)
+        PlaybackStateManager.clearState(app)
+        val id = 963_080L
+        assertTrue(OfflineAudioCache.removeSong(app, id))
+        val audio = app.assets.open("playback-regression-silence.wav").use { it.readBytes() }
+        val release = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val requests = AtomicInteger()
+        fun respond(socket: Socket) {
+            requests.incrementAndGet()
+            val output = socket.getOutputStream()
+            output.write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: ${audio.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            // 24s PCM fixture. Drain the first four seconds, then deliver at 1.5x or 3x.
+            val bytesPerSecond = (audio.size - 44) / 24
+            val chunk = bytesPerSecond * 3 / if (slow) 20 else 10
+            var offset = 44 + 4 * bytesPerSecond
+            output.write(audio, 0, offset)
+            output.flush()
+            if (!release.await(9, TimeUnit.SECONDS)) return
+            while (offset < audio.size) {
+                val count = minOf(chunk, audio.size - offset)
+                output.write(audio, offset, count)
+                output.flush()
+                offset += count
+                SystemClock.sleep(100L)
+            }
+            finished.countDown()
+        }
+        withFailingAudioServer(::respond, ::respond) { port ->
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                try {
+                    await("Cold first selection") { PlaybackService.instance == null }
+                    scenario.onActivity {
+                        val url = OfflineKeys.withKey("http://127.0.0.1:$port/start.wav", id, "higher")
+                        app.startService(PlaybackCommands.intent(app)
+                            .putExtra("url", url).putExtra("songId", id).putExtra("title", "首曲短暂断流"))
+                    }
+                    awaitPlaying(id)
+                    val player = onMain { requireNotNull(PlaybackService.instance).player }
+                    await("Progress before the gap") { player.isPlaying && player.currentPosition >= 1_000 }
+                    await("Buffer underrun after playback starts") {
+                        player.playbackState == Player.STATE_BUFFERING && !player.isPlaying
+                    }
+                    val stoppedAt = onMain {
+                        assertTrue(player.playWhenReady && app.playback.showPause.value)
+                        player.currentPosition
+                    }
+                    if (pause) {
+                        main { PlaybackActionReceiver().onReceive(app, Intent().putExtra("action", "pause")) }
+                        await("Widget pause during underrun") { !player.playWhenReady }
+                    }
+                    val start = SystemClock.elapsedRealtime()
+                    release.countDown()
+                    if (!pause) {
+                        awaitPlaying(id)
+                        val waited = SystemClock.elapsedRealtime() - start
+                        val buffered = onMain { player.totalBufferedDuration }
+                        android.util.Log.i("ArrisRefill", "slow=$slow positionMs=$stoppedAt waitMs=$waited bufferedMs=$buffered")
+                        await("Progress after recovery") { player.currentPosition > stoppedAt + 500 }
+                        if (slow) assertTrue("Weak network reserve was bypassed", buffered >= 11_000L)
+                        else assertTrue("Fast refill took ${waited}ms", waited < 3_500L)
+                    }
+                    assertTrue(finished.await(9, TimeUnit.SECONDS))
+                    assertEquals(1, requests.get())
+                    if (pause) {
+                        await("Refilled while paused") { player.playbackState == Player.STATE_READY }
+                        main {
+                            assertFalse(player.playWhenReady || player.isPlaying || app.playback.showPause.value)
+                            assertEquals(stoppedAt, player.currentPosition)
+                        }
+                    }
+                } finally {
+                    release.countDown()
+                    main { app.playback.stopService() }
+                    OfflineAudioCache.removeSong(app, id)
+                }
+            }
+        }
+    }
+
+    @Test
     fun backgroundBufferingLetsTheOriginalLoadRetryWithoutReplacingTheSong() {
         val starter = prepareTracks(gapless = false).first()
         val id = 963_045L

@@ -59,7 +59,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
@@ -759,13 +758,11 @@ class PlaybackService : MediaLibraryService() {
             "LoadControl profile=" + (if (lowRamProfile) "low" else "default") +
                 " totalMem=" + memInfo.totalMem / (1024 * 1024) + "MB"
         )
-        val builder = DefaultLoadControl.Builder()
         return if (lowRamProfile) {
             // 低内存档：峰值缓冲 60s → 30s（常驻大致减半），续播阈值 15s → 12s。
-            builder.setBufferDurationsMs(15_000, 30_000, 2_000, 12_000).build()
+            PlaybackLoadControl(15_000, 30_000, 2_000, 12_000)
         } else {
-            // 常规档：保持既有的弱网优化配置不变。
-            builder.setBufferDurationsMs(30_000, 60_000, 2_500, 15_000).build()
+            PlaybackLoadControl(30_000, 60_000, 2_500, 15_000)
         }
     }
 
