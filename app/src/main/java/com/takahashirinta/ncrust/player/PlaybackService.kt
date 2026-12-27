@@ -8,7 +8,7 @@
  * 修改说明（B2 FFmpeg 集成）：
  *   - 挂载 DefaultRenderersFactory，扩展渲染器模式设为 ON：有平台解码器时仍走平台，
  *     没有时（API < 27 的 FLAC）才回退到随包分发的 FFmpeg 软件解码器。
- *   - B3-1：缓冲策略按物理内存分档，≤3.5GB 机型峰值缓冲减半。
+ *   - B3-1：缓冲策略按物理内存分档，≤3500 MiB 机型峰值缓冲减半。
  *   - B3-2：禁用流内嵌 ID3 元数据（封面等）解析，显示用的元数据全部来自 API。
  *   - B3-3 / 上游 f5593a8 / R2：音频 offload 能力探测 + 运行中兼容门控（见
  *     logAudioOffloadCapability、applyOffloadPolicy 与 observePcmDemand：波形/动效的
@@ -550,9 +550,6 @@ class PlaybackService : MediaLibraryService() {
     // 任务栏不会出现"新歌标题 + 上一首封面"的过渡窗口
     private var nextArtworkTask: ArtworkTask? = null
 
-    /** 低内存档阈值：≤3.5GB 视为低配（覆盖 2GB / 3GB 机型，4GB 及以上不降级）。 */
-    private val LOW_RAM_TOTAL_BYTES = 3_500L * 1024 * 1024 * 1024
-
     /**
      * B3-3 / 上游 f5593a8：音频 offload（硬件直通解码，低功耗路径）能力探测。
      *
@@ -742,28 +739,19 @@ class PlaybackService : MediaLibraryService() {
      * 所以此前把目标缓冲拉到了 30–60s。但峰值缓冲正是播放器常驻内存的主要来源：
      * 无损 FLAC 按 ~1000 kbps 估算约 125 KB/s，60s 峰值 ≈ 7.5 MB，30s ≈ 3.7 MB。
      *
-     * 3 GB 机型（如三星 S6 G9209）在系统内存紧张时更早被回收，因此对低内存档把峰值缓冲
-     * 减半；重缓冲续播阈值只从 15s 降到 12s —— 仍足以跨过弱网抖动，不至于退回
-     * 「播一点断一点」。
-     *
-     * 判定用 totalMem 而非 isLowRamDevice：Android 只对 ≤1GB 机型置 low-ram 标志，
-     * 3GB 机型不会被标记，达不到本次优化目标。
+     * 用 totalMem 覆盖 3 GB 机型。低内存档预读上限减半，两个档位都维持此前实际生效的
+     * 2 秒起播和 12 秒常规续播门槛。曲首快速回填仍由 EarlyRefill 单独判断。
      */
     private fun buildLoadControl(): LoadControl {
         val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
         val memInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-        val lowRamProfile = memInfo.totalMem in 1..LOW_RAM_TOTAL_BYTES
+        val profile = PlaybackBufferProfile.forMemory(memInfo.totalMem)
         Log.i(
             "PlaybackService",
-            "LoadControl profile=" + (if (lowRamProfile) "low" else "default") +
-                " totalMem=" + memInfo.totalMem / (1024 * 1024) + "MB"
+            "LoadControl profile=" + (if (profile == PlaybackBufferProfile.LOW) "low" else "default") +
+                " totalMem=" + memInfo.totalMem / (1024 * 1024) + "MiB"
         )
-        return if (lowRamProfile) {
-            // 低内存档：峰值缓冲 60s → 30s（常驻大致减半），续播阈值 15s → 12s。
-            PlaybackLoadControl(15_000, 30_000, 2_000, 12_000)
-        } else {
-            PlaybackLoadControl(30_000, 60_000, 2_500, 15_000)
-        }
+        return PlaybackLoadControl(profile)
     }
 
     override fun onCreate() {

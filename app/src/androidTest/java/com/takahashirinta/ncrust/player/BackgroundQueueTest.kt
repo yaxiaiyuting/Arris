@@ -5790,10 +5790,10 @@ class BackgroundQueueTest {
             requests.incrementAndGet()
             val output = socket.getOutputStream()
             output.write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: ${audio.size}\r\nConnection: close\r\n\r\n".toByteArray())
-            // 24s PCM fixture. Drain the first four seconds, then deliver at 1.5x or 3x.
+            // The pause case must start with less than 2.5s in hand, even on a large device.
             val bytesPerSecond = (audio.size - 44) / 24
             val chunk = bytesPerSecond * 3 / if (slow) 20 else 10
-            var offset = 44 + 4 * bytesPerSecond
+            var offset = 44 + if (pause) bytesPerSecond * 23 / 10 else 4 * bytesPerSecond
             output.write(audio, 0, offset)
             output.flush()
             if (!release.await(9, TimeUnit.SECONDS)) return
@@ -5837,7 +5837,7 @@ class BackgroundQueueTest {
                         val buffered = onMain { player.totalBufferedDuration }
                         android.util.Log.i("ArrisRefill", "slow=$slow positionMs=$stoppedAt waitMs=$waited bufferedMs=$buffered")
                         await("Progress after recovery") { player.currentPosition > stoppedAt + 500 }
-                        if (slow) assertTrue("Weak network reserve was bypassed", buffered >= 11_000L)
+                        if (slow) assertTrue("Expected 12s reserve, got ${buffered}ms", buffered in 11_000L..13_000L)
                         else assertTrue("Fast refill took ${waited}ms", waited < 3_500L)
                     }
                     assertTrue(finished.await(9, TimeUnit.SECONDS))

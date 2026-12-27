@@ -47,16 +47,8 @@ object VisualizerTier {
     /** 合法取值。越界值一律回落「解析出的默认档」，不写回盘（同 `offline_cache_mb` 的口径）。 */
     val RANGE: IntRange = SIMPLE..SHOWCASE
 
-    /**
-     * 低端机判据之一：物理内存 ≤ 3.5 GiB。
-     *
-     * **口径说明（重要，别照抄 PlaybackService 的数值）**：`PlaybackService.kt:291` 里
-     * `LOW_RAM_TOTAL_BYTES = 3_500L * 1024 * 1024 * 1024` 写的是 3.5 **TiB**（3500 × 1024³），
-     * 实际效果是「任何真机都命中低内存档」——那是播放缓冲档位的历史实现，不属于本次改动范围，
-     * 因此这里**取它想表达的值**（3.5 GiB = 3500 × 1024²）而不是复制它的字面量。
-     * 若将来把两处收敛成同一个常量，必须连着把那边的量级一起修，否则本档位会退化成「永远 T0」。
-     */
-    const val LOW_RAM_TOTAL_BYTES: Long = 3_500L * 1024 * 1024
+    /** 物理内存 ≤ 3500 MiB，与播放器的预读分档一致。 */
+    const val LOW_RAM_TOTAL_BYTES = com.takahashirinta.ncrust.player.PlaybackBufferProfile.LOW_RAM_TOTAL_BYTES
 
     /** 低端机判据之二：API < 26（`Build.VERSION_CODES.O`）。*/
     const val LOW_TIER_MAX_SDK_INT: Int = 25

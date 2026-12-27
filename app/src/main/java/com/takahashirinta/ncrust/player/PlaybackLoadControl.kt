@@ -9,12 +9,28 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 
+/** Physical memory changes read-ahead capacity only. Keep the previously effective start thresholds. */
+internal enum class PlaybackBufferProfile(val minMs: Int, val maxMs: Int) {
+    LOW(15_000, 30_000),
+    STANDARD(30_000, 60_000);
+
+    companion object {
+        const val LOW_RAM_TOTAL_BYTES = 3_500L * 1024 * 1024
+        const val START_MS = 2_000
+        const val RESUME_MS = 12_000
+
+        fun forMemory(bytes: Long) = if (bytes in 1..LOW_RAM_TOTAL_BYTES) LOW else STANDARD
+    }
+}
+
 /** Keep the same local and streaming settings as Builder.setBufferDurationsMs. */
 @OptIn(UnstableApi::class)
-internal class PlaybackLoadControl(minMs: Int, maxMs: Int, startMs: Int, resumeMs: Int) :
+internal class PlaybackLoadControl(profile: PlaybackBufferProfile) :
     DefaultLoadControl(
         DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
-        minMs, minMs, maxMs, maxMs, startMs, startMs, resumeMs, resumeMs,
+        profile.minMs, profile.minMs, profile.maxMs, profile.maxMs,
+        PlaybackBufferProfile.START_MS, PlaybackBufferProfile.START_MS,
+        PlaybackBufferProfile.RESUME_MS, PlaybackBufferProfile.RESUME_MS,
         DEFAULT_TARGET_BUFFER_BYTES,
         DEFAULT_PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS, DEFAULT_PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS,
         DEFAULT_BACK_BUFFER_DURATION_MS, DEFAULT_RETAIN_BACK_BUFFER_FROM_KEYFRAME, emptyMap(),
