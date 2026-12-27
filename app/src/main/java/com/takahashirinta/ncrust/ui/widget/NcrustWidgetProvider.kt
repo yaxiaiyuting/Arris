@@ -60,7 +60,11 @@ class NcrustWidgetProvider : AppWidgetProvider() {
         WidgetPresence.invalidate()
     }
 
-    override fun onEnabled(context: Context) = WidgetPresence.invalidate()
+    override fun onEnabled(context: Context) {
+        WidgetPresence.invalidate()
+        // The first instance can also come directly from the launcher's widget picker.
+        consumeWidgetAddHint(context)
+    }
 
     override fun onDisabled(context: Context) {
         WidgetPresence.refresh(IntArray(0), nowSec())

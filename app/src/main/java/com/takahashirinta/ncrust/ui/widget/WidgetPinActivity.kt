@@ -24,10 +24,22 @@ class WidgetPinActivity : Activity() {
     }
 }
 
+internal fun consumeWidgetAddHint(context: Context) {
+    context.getSharedPreferences(PREFS_SETTINGS, 0).edit().putBoolean(WidgetSettings.HINT_USED, true).apply()
+}
+
+/** An older build could already have a launcher binding without an in-app add action. */
+internal fun hasPlacedWidget(context: Context): Boolean = try {
+    AppWidgetManager.getInstance(context)
+        .getAppWidgetIds(ComponentName(context, NcrustWidgetProvider::class.java)).isNotEmpty()
+} catch (_: RuntimeException) {
+    // A temporarily unavailable launcher must not permanently consume a new user's hint.
+    false
+}
+
 /** The launcher owns confirmation and placement. Some OEM launchers only offer a manual picker. */
 internal fun requestLyricsWidget(context: Context, onDone: () -> Unit = {}) {
-    // This records use of the hint, not a successful pin. Confirmation belongs to the launcher.
-    context.getSharedPreferences(PREFS_SETTINGS, 0).edit().putBoolean(WidgetSettings.HINT_USED, true).apply()
+    consumeWidgetAddHint(context)
     val accepted = runCatching {
         val manager = AppWidgetManager.getInstance(context)
         manager.isRequestPinAppWidgetSupported && manager.requestPinAppWidget(

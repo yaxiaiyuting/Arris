@@ -30,6 +30,10 @@ import com.takahashirinta.ncrust.ui.screen.LibraryScreen
 import com.takahashirinta.ncrust.ui.settings.PREFS_SETTINGS
 import com.takahashirinta.ncrust.ui.settings.SettingsGroup
 import com.takahashirinta.ncrust.ui.settings.WidgetSettings
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import com.takahashirinta.ncrust.ui.widget.NcrustWidgetProvider
 import com.takahashirinta.ncrust.network.PlaylistApi
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
@@ -300,6 +304,7 @@ class ArrisVisualReviewTest {
             var opened: SettingsGroup? = null
             showTab { UserScreen(onOpenSettingsGroup = { opened = it }) }
             val hint = compose.onNodeWithText(zhCN.widget.widgetAdd)
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(zhCN.widget.widgetAdd).fetchSemanticsNodes().isNotEmpty() }
             hint.assertIsDisplayed().assertHasClickAction()
             // The shortcut and settings page write this while the profile remains composed.
             compose.runOnIdle { prefs.edit().putBoolean(WidgetSettings.HINT_USED, true).apply() }
@@ -307,6 +312,38 @@ class ArrisVisualReviewTest {
             compose.onNodeWithText(zhCN.widget.widgetTitle).performScrollTo().assertIsDisplayed().performClick()
             compose.runOnIdle { assertTrue(opened == SettingsGroup.WIDGET) }
         } finally {
+            val edit = prefs.edit()
+            if (previous == null) edit.remove(WidgetSettings.HINT_USED)
+            else edit.putBoolean(WidgetSettings.HINT_USED, previous)
+            edit.apply()
+        }
+    }
+
+    @Test fun widgetPlacedByLauncherBeforeUpgradeKeepsOnlyTheSettingsEntry() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("widgetHost") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = AppWidgetManager.getInstance(context)
+        val provider = ComponentName(context, NcrustWidgetProvider::class.java)
+        org.junit.Assume.assumeTrue(manager.getAppWidgetIds(provider).isEmpty())
+        val prefs = context.getSharedPreferences(PREFS_SETTINGS, 0)
+        val previous = prefs.all[WidgetSettings.HINT_USED] as? Boolean
+        val host = AppWidgetHost(context, 0x41524D)
+        try {
+            prefs.edit().remove(WidgetSettings.HINT_USED).apply()
+            val id = host.allocateAppWidgetId()
+            assertTrue(manager.bindAppWidgetIdIfAllowed(id, provider))
+            compose.waitUntil(5_000) { prefs.getBoolean(WidgetSettings.HINT_USED, false) }
+            // Emulate an upgrade from a build with a provider but no in-app pin action.
+            prefs.edit().remove(WidgetSettings.HINT_USED).apply()
+            var opened: SettingsGroup? = null
+            showTab { UserScreen(onOpenSettingsGroup = { opened = it }) }
+            compose.waitUntil(5_000) { prefs.getBoolean(WidgetSettings.HINT_USED, false) }
+            compose.onNodeWithText(zhCN.widget.widgetAdd).assertDoesNotExist()
+            compose.onNodeWithText(zhCN.widget.widgetTitle).performScrollTo().performClick()
+            compose.runOnIdle { assertTrue(opened == SettingsGroup.WIDGET) }
+            assertTrue(manager.getAppWidgetIds(provider).contentEquals(intArrayOf(id)))
+        } finally {
+            host.deleteHost()
             val edit = prefs.edit()
             if (previous == null) edit.remove(WidgetSettings.HINT_USED)
             else edit.putBoolean(WidgetSettings.HINT_USED, previous)

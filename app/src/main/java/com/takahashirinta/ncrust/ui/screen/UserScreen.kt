@@ -46,6 +46,8 @@ import com.takahashirinta.ncrust.R
 import com.takahashirinta.ncrust.ui.components.ArrisMasthead
 import com.takahashirinta.ncrust.ui.components.coverLight
 import com.takahashirinta.ncrust.ui.widget.requestLyricsWidget
+import com.takahashirinta.ncrust.ui.widget.consumeWidgetAddHint
+import com.takahashirinta.ncrust.ui.widget.hasPlacedWidget
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.luminance
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
@@ -54,10 +56,9 @@ import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.takahashirinta.ncrust.ui.settings.PREFS_SETTINGS
 import com.takahashirinta.ncrust.ui.settings.WidgetSettings
 import androidx.compose.runtime.collectAsState
@@ -114,6 +115,23 @@ fun UserScreen(
     val vipText = vipStatusText(strings, sessionState)
     // 更新状态在本组件自己的作用域订阅，不牵动 MainScreen 的重组。
     val updateState by UpdateService.state.collectAsState()
+    val context = LocalContext.current
+    val showWidgetHint by produceState(false, context) {
+        val prefs = context.getSharedPreferences(PREFS_SETTINGS, 0)
+        if (prefs.getBoolean(WidgetSettings.HINT_USED, false)) return@produceState
+        // Resolve old launcher bindings before showing anything. Never query from a playback tick.
+        if (withContext(Dispatchers.IO) { hasPlacedWidget(context) }) {
+            consumeWidgetAddHint(context)
+            return@produceState
+        }
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { store, key ->
+            if (key == WidgetSettings.HINT_USED) value = !store.getBoolean(key, false)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        // A shortcut or a launcher placement may have completed during the lookup.
+        value = !prefs.getBoolean(WidgetSettings.HINT_USED, false)
+        awaitDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
 
     // 宽屏设置内容居中限宽（上限 720dp），避免设置行横跨平板。
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -169,19 +187,8 @@ fun UserScreen(
                     Spacer(Modifier.height(14.dp))
                 }
             }
-            item(key = "user.add.widget") {
-                val context = LocalContext.current
-                val prefs = remember(context) { context.getSharedPreferences(PREFS_SETTINGS, 0) }
-                var used by remember(prefs) { mutableStateOf(prefs.getBoolean(WidgetSettings.HINT_USED, false)) }
-                if (!used) {
-                    // The widget page or launcher shortcut can consume the hint over this tab.
-                    DisposableEffect(prefs) {
-                        val listener = SharedPreferences.OnSharedPreferenceChangeListener { store, key ->
-                            if (key == WidgetSettings.HINT_USED) used = store.getBoolean(key, false)
-                        }
-                        prefs.registerOnSharedPreferenceChangeListener(listener)
-                        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-                    }
+            if (showWidgetHint) {
+                item(key = "user.add.widget") {
                     WidgetAddCard(strings.widget.widgetFeatures) { requestLyricsWidget(context) }
                 }
             }
