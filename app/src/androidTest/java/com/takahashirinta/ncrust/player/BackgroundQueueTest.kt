@@ -5876,11 +5876,18 @@ class BackgroundQueueTest {
     @Test
     fun changingSongsWhileRefreshingACutStreamKeepsTheNewSelection() = verifyMidSongGap(MidSongGap.CHANGE)
 
-    private enum class MidSongGap { FAST, RETURN, CUT, LATE, PAUSE, CHANGE }
+    @Test
+    fun transientFocusDuringLinkRefreshWaitsForTheOwnerToReleaseIt() = verifyMidSongGap(MidSongGap.FOCUS)
+
+    @Test
+    fun pauseDuringSuppressedLinkRefreshSurvivesFocusReturn() = verifyMidSongGap(MidSongGap.FOCUS_PAUSE)
+
+    private enum class MidSongGap { FAST, RETURN, CUT, LATE, PAUSE, CHANGE, FOCUS, FOCUS_PAUSE }
 
     private fun verifyMidSongGap(gap: MidSongGap) {
         val returnToApp = gap == MidSongGap.RETURN
-        val cut = gap == MidSongGap.CUT || gap == MidSongGap.PAUSE || gap == MidSongGap.CHANGE
+        val interrupted = gap == MidSongGap.FOCUS || gap == MidSongGap.FOCUS_PAUSE
+        val cut = interrupted || gap == MidSongGap.CUT || gap == MidSongGap.PAUSE || gap == MidSongGap.CHANGE
         val starter = prepareTracks(gapless = false).first()
         val id = 963_081L + gap.ordinal
         val original = requireNotNull(SourceRouter.provider(MusicSource.NETEASE))
@@ -5972,6 +5979,46 @@ class BackgroundQueueTest {
                     if (cut) {
                         await("Fresh link after repeated errors on the same network", 14_000L) { lookups.get() >= 2 }
                         assertTrue("Allow retries of the original stream", retries.get() >= 2)
+                        if (interrupted) {
+                            val audioManager = requireNotNull(app.getSystemService(AudioManager::class.java))
+                            val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                                .setOnAudioFocusChangeListener { }.build()
+                            try {
+                                assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, audioManager.requestAudioFocus(focus))
+                                await("Transient focus while the replacement is delayed") {
+                                    player.playbackSuppressionReason ==
+                                        Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+                                }
+                                replacement.complete(Unit)
+                                SystemClock.sleep(1_200L)
+                                if (gap == MidSongGap.FOCUS_PAUSE) {
+                                    withController { controller ->
+                                        main { controller.pause() }
+                                        await("Explicit pause while suppressed") { !player.playWhenReady }
+                                    }
+                                }
+                                main {
+                                    assertFalse("Refreshing a link must not take focus back", player.isPlaying)
+                                    assertEquals(stoppedAt, player.currentPosition)
+                                }
+                            } finally {
+                                audioManager.abandonAudioFocusRequest(focus)
+                            }
+                            if (gap == MidSongGap.FOCUS_PAUSE) {
+                                SystemClock.sleep(1_500L)
+                                main {
+                                    assertFalse(player.playWhenReady || player.isPlaying || app.playback.showPause.value)
+                                    assertEquals(stoppedAt, player.currentPosition)
+                                }
+                            } else {
+                                awaitPlaying(id, timeoutMs = 18_000L)
+                                await("Continue at the interrupted position", 3_000L) {
+                                    player.currentPosition > stoppedAt + 700L
+                                }
+                                assertEquals("Reuse the resolved link", 2, lookups.get())
+                            }
+                            return@withOnlineFixtureQueue
+                        }
                         if (gap == MidSongGap.CHANGE) {
                             main { app.playback.playSong(starter.id, starter.name, startPositionMs = 0L) }
                             awaitPlaying(starter.id)

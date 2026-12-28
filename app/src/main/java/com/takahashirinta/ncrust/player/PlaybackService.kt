@@ -247,6 +247,7 @@ class PlaybackService : MediaLibraryService() {
     private var pausedControllerSourceFailure: PausedControllerSourceFailure? = null
     internal val waitingForUncachedAudio: Boolean get() = failedPlayback?.sourceRecovery == SourceRecovery.WAIT_FOR_NETWORK
     private var playbackRecoveryJob: Job? = null
+    private val transientFocusLoss = MutableStateFlow(false)
 
     private val checkpoint = PlaybackCheckpoint()
     private val queuePreload = ExoPlayer.PreloadConfiguration(12_000_000L)
@@ -955,6 +956,8 @@ class PlaybackService : MediaLibraryService() {
                 // 焦点被抢时 playWhenReady 可能压根不翻（例如瞬时丢失后自动恢复），
                 // 只有这一行能证明「那几秒是被系统按住的」。
                 if (events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) {
+                    transientFocusLoss.value = player.playbackSuppressionReason ==
+                        Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
                     Log.i(
                         "PlaybackService",
                         "suppression changed -> ${suppressionName(player.playbackSuppressionReason)} " +
@@ -3277,6 +3280,15 @@ class PlaybackService : MediaLibraryService() {
             }) {
                 if (routes != null && requestRoute != null) PlaybackTransportRefresh.refresh(routes)
                 resolveRecoveryUrl(song, level, previousContent?.variant.orEmpty())
+            }
+            // A brief interruption can outlast the refetch. Keep this one result in the
+            // cancellable job instead of losing it to the next 30s backoff. Never request
+            // focus here, and leave the original loader alone if it has made progress.
+            if (attempt != null && bufferingHttp && !result?.url.isNullOrBlank() &&
+                player.playWhenReady && transientFocusLoss.value
+            ) {
+                withTimeoutOrNull(15_000L) { transientFocusLoss.first { !it } } ?: return@launch
+                if (!player.playWhenReady || !canRefreshStream(SystemClock.elapsedRealtime())) return@launch
             }
             if (!isActive) return@launch
             if (routes != null && requestRoute != null && !requestRoute.isSameDefaultRoute(routes.snapshot())) return@launch
