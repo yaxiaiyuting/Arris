@@ -365,7 +365,8 @@ class StringsConstructorBudgetTest {
             // v4.2.0：91 → 92（+`backgroundGuide` 子组参数；22 条文案在子组里，不占本组参数）。
             "com.takahashirinta.ncrust.ui.i18n.SettingsStrings" to 92,
             "com.takahashirinta.ncrust.ui.i18n.AboutStrings" to 27,
-            "com.takahashirinta.ncrust.ui.i18n.PlayerUiStrings" to 32,
+            // 32 → 33，普通播放器与歌词页共用的进度条读屏名称。外层参数不变。
+            "com.takahashirinta.ncrust.ui.i18n.PlayerUiStrings" to 33,
         )
         expected.forEach { (name, n) ->
             assertEquals("$name 的参数数变了", n, primaryParams(Class.forName(name)))
@@ -373,6 +374,14 @@ class StringsConstructorBudgetTest {
         // 三个组一共从主构造器搬走了 120 条，换来 3 个组参数 ⇒ 净腾 117 个槽位。
         // v2.5.4 · B：又加了一条（searchHistoryLegacyHint）⇒ 128 → 129。
         assertEquals("搬家账不对：245 - 120 + 3 + 1 应当等于 129", 129, 245 - 120 + 3 + 1)
+    }
+
+    @Test
+    fun playbackPositionHasItsOwnAccessibleNameInEveryLocale() {
+        for (strings in listOf(zhCN, zhTW, en, jpJP, jpMY, koNK, deDE, ruRU)) {
+            val label = strings.playerUi.playbackPosition
+            assertTrue(label.isNotBlank() && label != strings.playButton && label != strings.pauseButton)
+        }
     }
 
     // ---------------------------------------------------------------- 转发属性

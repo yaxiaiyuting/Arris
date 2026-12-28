@@ -2170,6 +2170,7 @@ data class PlayerUiStrings(
     // Player controls
     val prevButton: String,
     val playButton: String,
+    val playbackPosition: String,
     val pauseButton: String,
     val nextButton: String,
     val lyricsButton: String,

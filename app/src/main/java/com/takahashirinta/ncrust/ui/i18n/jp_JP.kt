@@ -261,6 +261,7 @@ val jpJP = Strings(
         karaoke = KaraokeStrings("カラオケ", "歌詞に戻る", "歌詞を読み込み中…", "歌い出しの準備", "原文", "翻訳", "メインの歌詞の言語を切り替え"),
         prevButton = "前へ",
         playButton = "再生",
+        playbackPosition = "再生位置",
         pauseButton = "一時停止",
         nextButton = "次へ",
         lyricsButton = "歌詞",

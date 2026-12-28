@@ -261,6 +261,7 @@ val zhCN = Strings(
         karaoke = KaraokeStrings("卡拉 OK · 跟唱", "返回歌词", "正在加载歌词…", "准备跟唱", "原文", "译文", "切换主行语言"),
         prevButton = "上一首",
         playButton = "播放",
+        playbackPosition = "播放进度",
         pauseButton = "暂停",
         nextButton = "下一首",
         lyricsButton = "歌词",

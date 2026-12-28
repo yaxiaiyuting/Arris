@@ -262,6 +262,7 @@ val ruRU = Strings(
         karaoke = KaraokeStrings("Петь вместе", "Назад к тексту", "Загрузка текста…", "Приготовьтесь", "Оригинал", "Перевод", "Сменить основной язык текста"),
         prevButton = "Предыдущий",
         playButton = "Воспроизвести",
+        playbackPosition = "Позиция воспроизведения",
         pauseButton = "Пауза",
         nextButton = "Следующий",
         lyricsButton = "Текст",

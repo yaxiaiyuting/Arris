@@ -262,6 +262,7 @@ val deDE = Strings(
         karaoke = KaraokeStrings("Mitsingen", "Zurück zum Liedtext", "Liedtext wird geladen …", "Gleich geht’s los", "Original", "Übersetzung", "Hauptsprache des Liedtexts wechseln"),
         prevButton = "Vorheriger",
         playButton = "Abspielen",
+        playbackPosition = "Wiedergabeposition",
         pauseButton = "Pause",
         nextButton = "Nächster",
         lyricsButton = "Liedtext",

@@ -251,6 +251,7 @@ val en = Strings(
         karaoke = KaraokeStrings("Sing along", "Back to lyrics", "Loading lyrics…", "Get ready", "Original", "Translation", "Switch primary lyric language"),
         prevButton = "Previous",
         playButton = "Play",
+        playbackPosition = "Playback position",
         pauseButton = "Pause",
         nextButton = "Next",
         lyricsButton = "Lyrics",

@@ -261,6 +261,7 @@ val koNK = Strings(
         karaoke = KaraokeStrings("따라 부르기", "가사로 돌아가기", "가사를 불러오는 중…", "따라 부를 준비", "원문", "번역", "주 가사의 언어 바꾸기"),
         prevButton = "이전곡",
         playButton = "재생",
+        playbackPosition = "재생 위치",
         pauseButton = "일시멈춤",
         nextButton = "다음곡",
         lyricsButton = "가사",
