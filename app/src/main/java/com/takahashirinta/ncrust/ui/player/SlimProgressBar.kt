@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -38,17 +40,24 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.formatDuration
+import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -57,7 +66,7 @@ import kotlin.math.sin
  *  - 拖动：手指按下即响应，进度跟随手指；轨道加厚至4dp，显示圆形滑块指示器
  *  - 缓冲：强调色短段在轨道上从左至右周期滑动，段长随时间脉动，直到 isBuffering=false
  *
- * progressFlow 在 Canvas draw scope 内读取，非拖动/seek 期间仅触发重绘，不触发 Composable 重组
+ * 播放帧由 Canvas 读取。无障碍范围按整百分比更新，避免跟随每帧进度重组。
  */
 @Composable
 fun SlimProgressBar(
@@ -83,6 +92,22 @@ fun SlimProgressBar(
     // seekTargetProgress >= 0 → 用户刚拖拽完，等待 ExoPlayer 缓冲确认
     var seekTargetProgress by remember { mutableFloatStateOf(-1f) }
     val isSeeking = seekTargetProgress >= 0f
+    val latestSeek by rememberUpdatedState(onSeek)
+    val positionLabel = LocalStrings.current.playerUi.playbackPosition
+    val spokenProgress by remember(progressState) {
+        derivedStateOf {
+            val value = progressState.value
+            if (value.isFinite()) (value.coerceIn(0f, 1f) * 100).roundToInt() / 100f else 0f
+        }
+    }
+
+    fun commitSeek(fraction: Float): Boolean {
+        if (durationState.value <= 0L || !fraction.isFinite()) return false
+        val target = fraction.coerceIn(0f, 1f)
+        seekTargetProgress = target
+        latestSeek(target)
+        return true
+    }
 
     // 位置流追平 seek 目标后清除悬挂态。
     // 旧实现靠 isBuffering 翻转来清：暂停态下 ExoPlayer 不会发任何 buffering 回调，
@@ -126,25 +151,37 @@ fun SlimProgressBar(
             .padding(horizontal = horizontalPadding)
             .height(40.dp)                        // 触摸区域保持 40dp
             .onSizeChanged { barWidth = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(Unit) {
+            .semantics {
+                contentDescription = positionLabel
+                if (durationState.value > 0L) {
+                    val position = if (seekTargetProgress >= 0f) seekTargetProgress else spokenProgress
+                    progressBarRangeInfo = ProgressBarRangeInfo(position, 0f..1f)
+                    setProgress { commitSeek(it) }
+                } else {
+                    progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+                }
+            }
+            .pointerInput(durationFlow) {
                 awaitEachGesture {
                     // 手指落下即刻响应，无 touchSlop 延迟
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (durationState.value <= 0L) return@awaitEachGesture
                     down.consume()
                     isDragging = true
                     dragProgress = (down.position.x / barWidth).coerceIn(0f, 1f)
 
-                    // 追踪拖动直到手指抬起
-                    drag(down.id) { change ->
-                        change.consume()
-                        dragProgress = (change.position.x / barWidth).coerceIn(0f, 1f)
+                    // 系统取消或手势被接管时只撤掉预览，不把最后的触点当作落点。
+                    val released = try {
+                        drag(down.id) { change ->
+                            change.consume()
+                            dragProgress = (change.position.x / barWidth).coerceIn(0f, 1f)
+                        }
+                    } finally {
+                        isDragging = false
                     }
-
-                    // 手指抬起：进入 seeking 悬挂态，等待缓冲动画接管
-                    isDragging = false
-                    seekTargetProgress = dragProgress
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onSeek(dragProgress)
+                    if (released && commitSeek(dragProgress)) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
                 }
             },
         contentAlignment = Alignment.Center

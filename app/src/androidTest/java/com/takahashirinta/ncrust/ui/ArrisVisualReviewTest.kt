@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
@@ -71,6 +72,7 @@ import com.takahashirinta.ncrust.ui.components.*
 import com.takahashirinta.ncrust.ui.player.PlayerCard
 import com.takahashirinta.ncrust.ui.player.PlayerCardCallbacks
 import com.takahashirinta.ncrust.ui.player.PlayerLayout
+import com.takahashirinta.ncrust.ui.player.SlimProgressBar
 import com.takahashirinta.ncrust.ui.player.motion.MotionPrefs
 import com.takahashirinta.ncrust.ui.screen.HomeScreen
 import com.takahashirinta.ncrust.ui.screen.RecognizeScreen
@@ -86,6 +88,7 @@ import com.takahashirinta.ncrust.ui.theme.color.CoverPalette
 import io.github.takahashirinta.kanesumi.core.theme.MetroTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Rule
@@ -990,6 +993,49 @@ class ArrisVisualReviewTest {
 
     @Test fun playerCoverAndTitleLight() = player(false, 1f)
     @Test fun playerCoverAndTitleLargeFont() = player(true, 1.5f)
+
+    @Test fun interruptedDragDoesNotSeekAndNextDragCommitsOnce() {
+        val positions = mutableListOf<Float>()
+        showTab(dark = true) {
+            SlimProgressBar(
+                remember { MutableStateFlow(0.2f) }, remember { MutableStateFlow(100_000L) },
+                remember { MutableStateFlow(false) }, { positions.add(it) }, Modifier.testTag("track"), 0.dp,
+            )
+        }
+        val track = compose.onNodeWithTag("track")
+        track.performTouchInput {
+            down(percentOffset(0.2f, 0.5f))
+            moveTo(percentOffset(0.65f, 0.5f))
+            cancel()
+        }
+        compose.runOnIdle { assertTrue("Cancelled seek: $positions", positions.isEmpty()) }
+        track.performTouchInput { swipe(percentOffset(0.2f, 0.5f), percentOffset(0.8f, 0.5f)) }
+        compose.runOnIdle { assertEquals(0.8f, positions.single(), 0.02f) }
+    }
+
+    @Test fun playbackProgressCanBeAdjustedByAccessibilityOnlyWithKnownDuration() {
+        val duration = MutableStateFlow(100_000L)
+        val positions = mutableListOf<Float>()
+        showTab {
+            SlimProgressBar(
+                remember { MutableStateFlow(0.2f) }, duration, remember { MutableStateFlow(false) },
+                { positions.add(it) }, Modifier.testTag("track"), 0.dp,
+            )
+        }
+        val track = compose.onNodeWithTag("track")
+        track.assertRangeInfoEquals(androidx.compose.ui.semantics.ProgressBarRangeInfo(0.2f, 0f..1f))
+        track.performSemanticsAction(SemanticsActions.SetProgress) { set ->
+            assertFalse(set(Float.NaN))
+            assertTrue(set(0.75f))
+        }
+        compose.runOnIdle {
+            assertEquals(listOf(0.75f), positions)
+            duration.value = 0L
+        }
+        track.assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetProgress))
+        track.performTouchInput { click() }
+        compose.runOnIdle { assertEquals(listOf(0.75f), positions) }
+    }
 
     @Test fun expandedLyricsAndQueueDark() = reviewPlaybackPanels(dark = true, large = false)
     @Test fun expandedLyricsAndQueueLight() = reviewPlaybackPanels(dark = false, large = false)
