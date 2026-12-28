@@ -994,6 +994,7 @@ class ArrisVisualReviewTest {
     @Test fun expandedLyricsAndQueueDark() = reviewPlaybackPanels(dark = true, large = false)
     @Test fun expandedLyricsAndQueueLight() = reviewPlaybackPanels(dark = false, large = false)
     @Test fun expandedLyricsAndQueueWithCover() = reviewPlaybackPanels(dark = true, large = true)
+    @Test fun expandedLyricsAndQueueLightCover() = reviewPlaybackPanels(dark = false, large = true)
 
     /** Real PlayerCard, with a local cover, paused time and no media requests or library writes. */
     private fun reviewPlaybackPanels(dark: Boolean, large: Boolean) {

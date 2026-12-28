@@ -61,6 +61,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.TransformOrigin
@@ -127,6 +128,9 @@ data class NcrustLyricLine(
 )
 
 private val LyricHandoff = tween<Float>(360, easing = SokuouTweens.CoverFade.easing)
+
+/** Small translations need darker ink on paper, including light cover palettes. */
+internal fun lyricCaptionAlpha(background: Color): Float = if (background.luminance() > 0.5f) 0.71f else 0.60f
 
 private data class LyricFocusTarget(val index: Int, val strength: Float)
 
@@ -239,8 +243,10 @@ internal fun NcrustLyricsPanel(
     val minFadePx = with(density) { LyricsPanelScroll.MIN_FADE_DP.dp.toPx() }
     val portrait = focusedRow != null
     val maxDefocusPx = with(density) { 1.dp.toPx() }
-    val ink = LocalMetroColors.current.onBackground
-    val pastLineColor = ink.copy(alpha = 0.64f)
+    val colors = LocalMetroColors.current
+    val ink = colors.onBackground
+    val captionAlpha = lyricCaptionAlpha(colors.background)
+    val pastLineColor = ink.copy(alpha = maxOf(0.64f, captionAlpha))
     val futureLineColor = ink.copy(alpha = 0.76f)
 
     fun correction(height: Int, item: LazyListItemInfo): Int =
@@ -511,7 +517,7 @@ internal fun NcrustLyricsPanel(
                                     LyricCaption(
                                         text = subtitle,
                                         style = TextStyle(fontSize = size * fontScale, lineHeight = height * fontScale),
-                                        color = { ink.copy(alpha = lerp(0.60f, 0.86f, emphasis())) },
+                                        color = { ink.copy(alpha = lerp(captionAlpha, 0.86f, emphasis())) },
                                         modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                                     )
                                 }

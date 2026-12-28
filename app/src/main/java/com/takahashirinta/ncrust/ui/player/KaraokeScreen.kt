@@ -263,6 +263,7 @@ internal fun PortraitFocusLyrics(
     val strings = LocalStrings.current
     val colors = LocalMetroColors.current
     val focusSweep = remember(sweep) { sweep.copy(inactiveAlpha = maxOf(sweep.inactiveAlpha, 0.62f)) }
+    val restingAlpha = maxOf(0.67f, lyricCaptionAlpha(colors.background) / CAPTION_WEIGHT)
     val animateRail = ValueAnimator.areAnimatorsEnabled()
     val followIndex = if (cue.current >= 0) cue.current else cue.next
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -310,7 +311,7 @@ internal fun PortraitFocusLyrics(
                                 animateRail = animateRail, modifier = Modifier.fillMaxWidth(),
                                 emphasis = emphasis,
                                 defocus = defocus,
-                                contextAlpha = if (browsing) 0.82f else 0.67f,
+                                contextAlpha = if (browsing) 0.82f else restingAlpha,
                                 focusColor = colors.primary,
                             )
                             if (index == cue.next && cue.count != null) {
@@ -327,6 +328,7 @@ internal fun PortraitFocusLyrics(
     }
 }
 
+private const val CAPTION_WEIGHT = 0.92f
 private val CueArrivalEasing = CubicBezierEasing(0.22f, 0.8f, 0.2f, 1f)
 
 @Composable
@@ -453,7 +455,7 @@ private fun KaraokeFocus(
                 ),
                 sweepConfig = sweep,
                 emphasis = emphasis,
-                restingColor = { colors.onBackground.copy(alpha = contextAlpha * 0.92f) },
+                restingColor = { colors.onBackground.copy(alpha = contextAlpha * CAPTION_WEIGHT) },
             )
         }
         if (line.romanization.isNotBlank()) {
@@ -461,7 +463,7 @@ private fun KaraokeFocus(
                 text = line.romanization,
                 modifier = Modifier.fillMaxWidth(),
                 color = {
-                    lerp(colors.onBackground.copy(alpha = contextAlpha * 0.92f), colors.onSurfaceVariant, emphasis())
+                    lerp(colors.onBackground.copy(alpha = contextAlpha * CAPTION_WEIGHT), colors.onSurfaceVariant, emphasis())
                 },
                 style = TextStyle(fontSize = (headline * 0.38f).sp, textAlign = TextAlign.Start),
             )
