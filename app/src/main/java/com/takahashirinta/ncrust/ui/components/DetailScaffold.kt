@@ -58,7 +58,8 @@ import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 @Composable
 fun DetailScaffold(
     title: String,
-    onBack: () -> Unit,
+    // A pinned selection bar supplies its own exit action.
+    onBack: (() -> Unit)?,
     isLoading: Boolean = false,
     // 缓存兜底：调用方已有可立即渲染的内容时传 true，跳过全屏 loader。
     hasCachedContent: Boolean = false,
@@ -191,7 +192,7 @@ fun DetailScaffold(
             )
         }
 
-        TopScrimIconButton(
+        if (onBack != null) TopScrimIconButton(
             icon = Icons.AutoMirrored.Filled.ArrowBack,
             contentDescription = strings.back,
             onClick = onBack,

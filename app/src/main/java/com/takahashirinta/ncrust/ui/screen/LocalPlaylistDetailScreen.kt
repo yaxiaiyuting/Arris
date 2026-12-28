@@ -10,47 +10,56 @@
 
 package com.takahashirinta.ncrust.ui.screen
 
-import androidx.compose.ui.draw.clip
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ClearAll
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.*
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import coil.compose.AsyncImage
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import android.widget.Toast
 import com.takahashirinta.ncrust.local.LocalPlaylist
 import com.takahashirinta.ncrust.local.LocalPlaylistRepository
-import com.takahashirinta.ncrust.network.CoverUrls
-import com.takahashirinta.ncrust.local.LocalPlaylistStore
 import com.takahashirinta.ncrust.local.LocalSyncOutcome
-import com.takahashirinta.ncrust.local.LocalTrackOrigin
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.source.PlaylistKey
+import com.takahashirinta.ncrust.ui.components.ArrisButton
 import com.takahashirinta.ncrust.ui.components.DetailScaffold
-import com.takahashirinta.ncrust.ui.components.PlaylistCoverPlaceholder
-import com.takahashirinta.ncrust.ui.components.appCoverFrame
-import com.takahashirinta.ncrust.ui.theme.AppShapes
+import com.takahashirinta.ncrust.ui.components.MetroIconButtonSurface
+import com.takahashirinta.ncrust.ui.components.PlaylistArt
 import com.takahashirinta.ncrust.ui.components.SongCard
 import com.takahashirinta.ncrust.ui.components.SongCardStyle
 import com.takahashirinta.ncrust.ui.components.SongMenuAction
+import com.takahashirinta.ncrust.ui.components.arrisAccentInk
+import com.takahashirinta.ncrust.ui.components.drawVinyl
+import com.takahashirinta.ncrust.ui.components.widestBoldLabel
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
-import io.github.takahashirinta.kanesumi.controls.MetroButton
+import com.takahashirinta.ncrust.ui.theme.AppShapes
 import io.github.takahashirinta.kanesumi.controls.MetroDialog
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
@@ -70,18 +79,12 @@ private fun ConfirmDialog(
     val typography = LocalMetroTypography.current
     val strings = LocalStrings.current
     MetroDialog(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
             MetroText(text, color = colors.onBackground, style = typography.bodyMedium)
             Spacer(Modifier.height(14.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Box(Modifier.clickable(onClick = onDismiss).padding(10.dp)) {
-                    MetroText(strings.cancel, color = colors.onSurfaceVariant)
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.clickable(onClick = onConfirm).padding(10.dp)) {
-                    MetroText(confirmLabel, color = colors.primary)
-                }
-            }
+            ArrisButton(strings.cancel, Modifier.fillMaxWidth(), onClick = onDismiss)
+            Spacer(Modifier.height(8.dp))
+            ArrisButton(confirmLabel, Modifier.fillMaxWidth(), primary = false, onClick = onConfirm)
         }
     }
 }
@@ -128,19 +131,34 @@ fun LocalPlaylistDetailScreen(
     var meta by remember { mutableStateOf<LocalPlaylist?>(null) }
     var tracks by remember { mutableStateOf(emptyList<com.takahashirinta.ncrust.local.LocalPlaylistTrack>()) }
     var isSyncing by remember { mutableStateOf(false) }
-    var showClearConfirm by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    // 多选：与云端歌单详情同一套交互（长按进入、点行切换、返回键先退出）。
-    // 这里按 trackKey.tag 记账而不是 songId：本地歌单的行可能还没有对应曲目（song == null），
-    // tag 才是这一行的稳定身份。
-    var selecting by remember { mutableStateOf(false) }
-    var selectedTags by remember { mutableStateOf(emptySet<String>()) }
+    var showManage by remember(playlistKey) { mutableStateOf(false) }
+    var showClearConfirm by remember(playlistKey) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(playlistKey) { mutableStateOf(false) }
+    // The source and track ID together identify a selection, including after a sync.
+    var selecting by remember(playlistKey) { mutableStateOf(false) }
+    var selectedTags by remember(playlistKey) { mutableStateOf(emptySet<String>()) }
     val listState = rememberLazyListState()
+    var enteredAtTop by remember(playlistKey) { mutableStateOf(false) }
+
+    fun leaveSelection() {
+        // Removing the header makes the first song the lazy list's anchor. Restore the
+        // cover and Play All only if we were at the top and the user did not scroll away.
+        if (enteredAtTop && listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
+            listState.requestScrollToItem(0)
+        }
+        selecting = false
+        selectedTags = emptySet()
+    }
 
     fun reload() {
         val (m, t) = LocalPlaylistRepository.read(context, playlistKey)
         meta = m
-        tracks = t
+        // A removed entry remains on disk to prevent it coming back during sync.
+        // Only rows that the listener can actually see may be selected or removed.
+        tracks = t.filter { it.isVisible && it.song != null }
+        if (selectedTags.isNotEmpty()) {
+            selectedTags = selectedTags.intersect(tracks.map { it.trackKey.tag }.toSet())
+        }
     }
 
     /** 行尾「⋯」的单条菜单（内容与旧的长按菜单逐项一致，只是换了入口）。 */
@@ -176,8 +194,7 @@ fun LocalPlaylistDetailScreen(
         reload()
         if (!failed) {
             Toast.makeText(context, strings.localPlaylistRemoved, Toast.LENGTH_SHORT).show()
-            selecting = false
-            selectedTags = emptySet()
+            leaveSelection()
         } else {
             Toast.makeText(context, strings.localPlaylist.syncFailed, Toast.LENGTH_SHORT).show()
             selectedTags = selectedTags.filterTo(mutableSetOf()) { tag -> tracks.any { it.trackKey.tag == tag } }
@@ -273,180 +290,197 @@ fun LocalPlaylistDetailScreen(
         )
     }
 
-    val visible = tracks.filter { it.isVisible }
-    val playable = visible.mapNotNull { it.song }
-
-    DetailScaffold(
-        title = "",
-        onBack = onBack,
-        isLoading = false,
-        hasCachedContent = true,
-        // 右上角：同步 + 更多（清空 / 删除）。**必须在顶部 scrim** ——
-        // 详情页底部的按钮会落进「播放器死带」（AGENTS.md 的 Compose 触摸陷阱第 2 条）。
-        listState = listState,
-        // 本地歌单的「刷新」只能同步远端来源，而纯本地歌单根本没有来源 —— 下拉刷新在这里
-        // 只会在按钮行里留一个转圈的空壳（真机视频）。同步入口保留在右上角那个按钮。
-
-        onTopEndAction = { runSync(force = true) },
-        topEndIcon = Icons.Default.Refresh,
-        topEndContentDescription = strings.localPlaylistSync,
-        header = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 56.dp, bottom = 8.dp),
-            ) {
-                if (selecting) {
-                    LocalSelectionBar(
-                        count = selectedTags.size,
-                        allSelected = selectedTags.size == tracks.size && tracks.isNotEmpty(),
-                        onExit = { selecting = false; selectedTags = emptySet() },
-                        onToggleAll = {
-                            val all = tracks.map { it.trackKey.tag }.toSet()
-                            selectedTags = if (selectedTags == all) emptySet() else all
-                        },
-                        onRemove = { removeSelected() },
-                    )
-                } else {
-                // 本应用内新建的歌单在服务端没有封面（本地也没有），标题旁给一块名字占位，
-                // 否则这一页看上去像"缺了封面"的半成品。
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    // 封面优先用**第一首歌的专辑封面**（多数播放器就是这个做法），
-                    // 只有歌单为空或那首歌也没封面时才退回名字占位。
-                    val coverUrl = playable.firstOrNull()?.album?.picUrl
-                    if (!coverUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = CoverUrls.small(coverUrl),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(72.dp)
-                                .appCoverFrame(shape = AppShapes.small),
-                        )
-                    } else {
-                        PlaylistCoverPlaceholder(
-                            name = meta?.name ?: strings.localPlaylistSectionTitle,
-                            letterSize = 26.sp,
-                            modifier = Modifier
-                                .size(72.dp)
-                                .clip(AppShapes.small),
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        MetroText(
-                            meta?.name ?: strings.localPlaylistSectionTitle,
-                            color = colors.onSurface,
-                            style = typography.titleLarge,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        MetroText(
-                            strings.playlistTrackCount(visible.size),
-                            color = colors.onSurfaceVariant,
-                            style = typography.bodySmall,
-                        )
-                    }
+    if (showManage) {
+        MetroDialog(onDismissRequest = { showManage = false }) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                MetroText(meta?.name.orEmpty(), color = colors.onBackground,
+                    style = typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(12.dp))
+                LocalMenuAction(strings.localPlaylistClear, Icons.Default.ClearAll) {
+                    showManage = false
+                    showClearConfirm = true
                 }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (playable.isNotEmpty()) {
-                        MetroButton(
-                            text = strings.playAllButton,
-                            onClick = { onReplaceAndPlay(playable) },
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    if (meta?.hasRemoteSource == true) {
-                        Box(
-                            modifier = Modifier
-                                .clickable(enabled = !isSyncing) { runSync(force = true) }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                        ) {
-                            MetroText(
-                                if (isSyncing) strings.localPlaylistSyncing else strings.localPlaylistSync,
-                                color = colors.primary,
-                                style = typography.bodyMedium,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Box(
-                        modifier = Modifier
-                            .clickable { showClearConfirm = true }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    ) {
-                        MetroText(strings.localPlaylistClear, color = colors.onSurfaceVariant, style = typography.bodyMedium)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clickable { showDeleteConfirm = true }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    ) {
-                        MetroText(strings.localPlaylistDelete, color = colors.onSurfaceVariant, style = typography.bodyMedium)
-                    }
+                LocalMenuAction(strings.localPlaylistDelete, Icons.Default.Delete) {
+                    showManage = false
+                    showDeleteConfirm = true
                 }
-                }
-            }
-        },
-    ) {
-        if (visible.isEmpty()) {
-            item(key = "empty") {
-                Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    MetroText(
-                        strings.localPlaylistEmptyTracks,
-                        color = colors.onSurfaceVariant,
-                        style = typography.bodyLarge,
-                    )
-                }
+                ArrisButton(strings.cancel, Modifier.fillMaxWidth(), primary = false) { showManage = false }
             }
         }
-        items(visible.size, key = { i -> "t-" + visible[i].trackKey.tag }) { i ->
-            val row = visible[i]
-            val song = row.song
-            if (song != null) {
+    }
+
+    BackHandler(enabled = selecting) { leaveSelection() }
+    val playable = remember(tracks) { tracks.mapNotNull { it.song } }
+    val title = meta?.name ?: strings.localPlaylistSectionTitle
+    Column(Modifier.fillMaxSize().background(colors.background)) {
+        // Keep the exit and selection actions reachable even when entering from a later row.
+        if (selecting) {
+            LocalSelectionBar(
+                count = selectedTags.size,
+                allSelected = selectedTags.size == tracks.size && tracks.isNotEmpty(),
+                onExit = ::leaveSelection,
+                onToggleAll = {
+                    selectedTags = if (selectedTags.size == tracks.size) emptySet()
+                    else tracks.mapTo(mutableSetOf()) { it.trackKey.tag }
+                },
+                onRemove = { removeSelected() },
+            )
+        }
+        DetailScaffold(
+            title = "",
+            onBack = if (selecting) null else onBack,
+            hasCachedContent = true,
+            listState = listState,
+            navigationOverArtwork = false,
+            onTopEndAction = if (meta?.hasRemoteSource == true && !selecting) {
+                { runSync(force = true) }
+            } else null,
+            topEndIcon = Icons.Default.Refresh,
+            topEndContentDescription = if (isSyncing) strings.localPlaylistSyncing else strings.localPlaylistSync,
+            header = {
+                if (!selecting) {
+                    LocalPlaylistHeader(
+                        title = title,
+                        cover = playable.firstOrNull()?.album?.picUrl,
+                        count = playable.size,
+                        onPlay = { onReplaceAndPlay(playable) },
+                        onManage = { showManage = true },
+                    )
+                }
+            },
+        ) {
+            if (tracks.isEmpty()) {
+                item(key = "empty") {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        MetroText(strings.localPlaylistEmptyTracks, color = colors.onSurfaceVariant,
+                            style = typography.bodyLarge)
+                    }
+                }
+            }
+            items(tracks.size, key = { i -> "t-" + tracks[i].trackKey.tag }) { i ->
+                val row = tracks[i]
+                val song = row.song ?: return@items
+                val tag = row.trackKey.tag
+                val checked = tag in selectedTags
                 SongCard(
                     song = song,
                     style = SongCardStyle.COMPACT,
-                    modifier = Modifier.background(
-                        if (row.trackKey.tag in selectedTags) LocalMetroColors.current.surfaceVariant
-                        else Color.Transparent
-                    ),
+                    coverSize = 54.dp,
+                    modifier = if (selecting) Modifier.semantics { selected = checked }
+                        .background(if (checked) colors.primary.copy(alpha = .12f) else Color.Transparent)
+                    else Modifier,
                     onClick = {
-                        // 多选时点行 = 切换选中，绝不触发播放。
-                        if (selecting) selectedTags = selectedTags.toggleTag(row.trackKey.tag)
+                        if (selecting) selectedTags = selectedTags.toggleTag(tag)
                         else onSongClick(song)
                     },
-                    // 长按 = 进多选并选中该行；单条菜单改由行尾「⋯」承担，两个入口不再抢同一个手势。
                     onShowMenu = {
-                        selectedTags = if (selecting) selectedTags.toggleTag(row.trackKey.tag)
-                        else setOf(row.trackKey.tag).also { selecting = true }
+                        if (selecting) selectedTags = selectedTags.toggleTag(tag)
+                        else {
+                            enteredAtTop = !listState.canScrollBackward
+                            selectedTags = setOf(tag)
+                            selecting = true
+                        }
                     },
-                    actions = when {
-                        selecting -> ({ LocalSelectionMark(row.trackKey.tag in selectedTags) })
-                        else -> ({ LocalMenuButton { openRowMenu(song, row.trackKey.tag) } })
+                    actions = {
+                        if (selecting) LocalSelectionMark(checked)
+                        else LocalMenuButton(song.name) { openRowMenu(song, tag) }
                     },
                 )
             }
         }
     }
+}
 
-    // 下拉刷新挂在内容 LazyColumn 上（DetailScaffold 内部持有它自己的 listState，
-    // 所以这里只能用「是否在顶部」这样一个与具体 state 无关的判据：
-    // DetailScaffold 的列表在顶部时 firstVisibleItemIndex == 0，而我们拿不到那个 state，
-    // 于是用 pullState 的位移累计 + 阈值即可 —— 阈值逻辑在 PullToRefresh 里已单测）。
+@Composable
+private fun LocalPlaylistHeader(
+    title: String,
+    cover: String?,
+    count: Int,
+    onPlay: () -> Unit,
+    onManage: () -> Unit,
+) {
+    val strings = LocalStrings.current
+    val colors = LocalMetroColors.current
+    val type = LocalMetroTypography.current
+    val tint = lerp(colors.background, colors.primary, .105f)
+    val short = LocalConfiguration.current.screenHeightDp < 410
+    BoxWithConstraints(Modifier.fillMaxWidth()
+        .background(Brush.verticalGradient(listOf(tint, colors.background)))
+        .statusBarsPadding().padding(horizontal = 16.dp)
+        .padding(top = if (short) 54.dp else 62.dp, bottom = 14.dp)) {
+        val wide = maxWidth >= 520.dp
+        val edge = if (short) 80.dp else (maxWidth * .29f).coerceIn(78.dp, 124.dp)
+        val identity: @Composable (Modifier) -> Unit = { area ->
+            Row(area, verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.width(edge * 1.16f).height(edge)) {
+                    if (!cover.isNullOrBlank()) {
+                        Canvas(Modifier.size(edge * .9f).align(Alignment.CenterEnd)) {
+                            drawVinyl(center, size.minDimension / 2f, colors.primary)
+                        }
+                    }
+                    PlaylistArt(title, cover, Modifier.size(edge))
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (!short) MetroText(strings.localPlaylistSectionTitle, color = arrisAccentInk(),
+                        style = type.bodySmall.copy(fontWeight = FontWeight.SemiBold))
+                    MetroText(title, color = colors.onBackground,
+                        style = type.titleLarge.copy(fontWeight = FontWeight.Bold), maxLines = 3,
+                        overflow = TextOverflow.Ellipsis)
+                    MetroText(strings.playlistTrackCount(count), color = colors.onSurfaceVariant, style = type.bodyMedium)
+                }
+            }
+        }
+        val actions: @Composable (Modifier) -> Unit = { area ->
+            Row(area, verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (count > 0) {
+                    Row(Modifier.weight(1f).clip(AppShapes.full).background(colors.primary)
+                        .clickable(role = Role.Button, onClick = onPlay)
+                        .heightIn(min = 50.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        MetroIcon(Icons.Default.PlayArrow, null, tint = colors.onPrimary, sizeDp = 25.dp)
+                        MetroText(strings.playAllButton, color = colors.onPrimary,
+                            style = type.bodyLarge.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
+                MetroIconButtonSurface(Icons.Default.MoreVert, "${strings.playlists.moreActions} · $title", onManage)
+            }
+        }
+        if (wide) {
+            val controlsWidth = if (count == 0) 48.dp else (maxWidth * .4f).coerceAtMost(290.dp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                identity(Modifier.weight(1f))
+                actions(Modifier.width(controlsWidth))
+            }
+        } else {
+            Column {
+                identity(Modifier.fillMaxWidth())
+                Spacer(Modifier.height(if (short) 10.dp else 18.dp))
+                actions(Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalMenuAction(text: String, icon: ImageVector, onClick: () -> Unit) {
+    val colors = LocalMetroColors.current
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
+        .heightIn(min = 52.dp).padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        MetroIcon(icon, null, tint = colors.onSurfaceVariant, sizeDp = 22.dp)
+        MetroText(text, color = colors.onBackground, style = LocalMetroTypography.current.bodyLarge)
+    }
 }
 
 /** 选中集切换：字符串 tag 版的 toggle（`PlaylistSelection` 只认 songId，本地行没有）。 */
 private fun Set<String>.toggleTag(tag: String): Set<String> =
     if (tag in this) this - tag else this + tag
 
-/**
- * 本地歌单的多选条。
- *
- * 为什么不做成和云端详情页同一个 `PlaylistSelectionBar`：那个是 `PlaylistDetailScreen`
- * 的私有实现，且动作集不同（云端是「移出歌单」/「下一首播放」，本地只有「从本地歌单移除」）。
- * 复制这 40 行比把两边耦合成一个带 6 个参数的通用控件更容易读。
- */
+/** Selection stays above the scrolling rows. A long translated action can use a second line. */
 @Composable
 private fun LocalSelectionBar(
     count: Int,
@@ -456,95 +490,59 @@ private fun LocalSelectionBar(
     onRemove: () -> Unit,
 ) {
     val colors = LocalMetroColors.current
-    val typography = LocalMetroTypography.current
+    val type = LocalMetroTypography.current
     val strings = LocalStrings.current
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier.heightIn(min = 48.dp).clickable(onClick = onExit).padding(horizontal = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            MetroText("✕", color = colors.onBackground, style = typography.titleMedium)
+    val summary = strings.playlists.selectionCount(count)
+    val toggle = if (allSelected) strings.playlists.clearSelection else strings.playlists.selectAll
+    val remove = strings.localPlaylistRemoveTrack
+    BoxWithConstraints(Modifier.fillMaxWidth().background(colors.surface)
+        .statusBarsPadding().padding(horizontal = 10.dp, vertical = 4.dp)) {
+        val textSize = type.bodyMedium.fontSize
+        val total = widestBoldLabel(listOf(summary), textSize) +
+            widestBoldLabel(listOf(strings.playlists.clearSelection, strings.playlists.selectAll), textSize) +
+            widestBoldLabel(listOf(remove), textSize)
+        val stacked = total + 96.dp > maxWidth
+        Column(horizontalAlignment = Alignment.End) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                MetroIconButtonSurface(Icons.Default.Close, strings.playlists.exitSelection, onExit)
+                MetroText(summary, modifier = Modifier.weight(1f).padding(start = 4.dp),
+                    color = colors.onBackground, style = type.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                LocalSelectionAction(toggle, colors.onBackground, onClick = onToggleAll)
+                if (!stacked) LocalSelectionAction(remove, arrisAccentInk(), count > 0, onRemove)
+            }
+            if (stacked) LocalSelectionAction(remove, arrisAccentInk(), count > 0, onRemove)
         }
-        MetroText(
-            strings.playlists.selectionCount(count),
-            modifier = Modifier.weight(1f),
-            color = colors.onBackground,
-            style = typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        LocalSelectionAction(
-            text = if (allSelected) strings.playlists.clearSelection else strings.playlists.selectAll,
-            color = colors.onBackground,
-            onClick = onToggleAll,
-        )
-        LocalSelectionAction(
-            text = strings.localPlaylistRemoveTrack,
-            color = if (count > 0) colors.primary else colors.onSurfaceVariant,
-            enabled = count > 0,
-            onClick = onRemove,
-        )
     }
 }
 
 @Composable
-private fun LocalSelectionAction(
-    text: String,
-    color: Color,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    // 与云端选择条同一套反馈：可被新点击打断的 Animatable，连点只留最后一次。
-    val feedback = remember { Animatable(0f) }
-    val scope = rememberCoroutineScope()
-    val interaction = remember { MutableInteractionSource() }
+private fun LocalSelectionAction(text: String, color: Color, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
-        modifier = Modifier.heightIn(min = 48.dp)
-            .clickable(enabled = enabled, interactionSource = interaction, indication = null) {
-                scope.launch {
-                    feedback.snapTo(0.16f)
-                    feedback.animateTo(0f, tween(220))
-                }
-                onClick()
-            }
-            .background(if (enabled) color.copy(alpha = feedback.value) else Color.Transparent)
-            .padding(horizontal = 10.dp),
+        Modifier.clip(AppShapes.medium).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        MetroText(text, color = color, style = LocalMetroTypography.current.bodyMedium, maxLines = 1)
+        MetroText(text, color = if (enabled) color else LocalMetroColors.current.onSurfaceVariant,
+            style = LocalMetroTypography.current.bodyMedium)
     }
 }
 
-/** 行尾勾选框：与云端详情页同一个视觉（方块 + 勾），多选时替换掉「⋯」。 */
 @Composable
 private fun LocalSelectionMark(checked: Boolean) {
     val colors = LocalMetroColors.current
-    Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-        Box(
-            modifier = Modifier
-                .size(20.dp)
-                .background(if (checked) colors.primary else colors.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (checked) {
-                MetroText("✓", color = colors.onPrimary, style = LocalMetroTypography.current.bodySmall)
-            }
+    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(24.dp).background(if (checked) colors.primary else colors.surfaceVariant, AppShapes.full),
+            contentAlignment = Alignment.Center) {
+            if (checked) MetroIcon(Icons.Default.Check, null, tint = colors.onPrimary, sizeDp = 18.dp)
         }
     }
 }
 
-/** 行尾「⋯」：单条菜单入口（长按已改为进多选）。 */
 @Composable
-private fun LocalMenuButton(onClick: () -> Unit) {
-    Box(
-        modifier = Modifier.size(40.dp).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        MetroIcon(
-            imageVector = Icons.Default.MoreVert,
-            contentDescription = LocalStrings.current.playlists.moreActions,
-            tint = LocalMetroColors.current.onSurfaceVariant,
-            sizeDp = 20.dp,
-        )
+private fun LocalMenuButton(title: String, onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).clip(AppShapes.full).clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        MetroIcon(Icons.Default.MoreVert, "${LocalStrings.current.playlists.moreActions} · $title",
+            tint = LocalMetroColors.current.onSurfaceVariant, sizeDp = 22.dp)
     }
 }

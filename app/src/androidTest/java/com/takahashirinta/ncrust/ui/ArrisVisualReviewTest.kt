@@ -27,6 +27,9 @@ import com.takahashirinta.ncrust.ui.screen.StatsContent
 import java.util.TimeZone
 import com.takahashirinta.ncrust.ui.i18n.zhCN
 import com.takahashirinta.ncrust.ui.screen.LibraryScreen
+import com.takahashirinta.ncrust.ui.screen.LocalPlaylistDetailScreen
+import com.takahashirinta.ncrust.local.LocalPlaylist
+import com.takahashirinta.ncrust.local.LocalPlaylistRepository
 import com.takahashirinta.ncrust.ui.settings.PREFS_SETTINGS
 import com.takahashirinta.ncrust.ui.settings.SettingsGroup
 import com.takahashirinta.ncrust.ui.settings.WidgetSettings
@@ -465,6 +468,116 @@ class ArrisVisualReviewTest {
             prefs.edit().clear().apply()
         }
     }
+    private fun withTestPlaylist(block: (LocalPlaylist, List<SongItem>) -> Unit) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeFalse(NetworkAvailability.isOnline(context))
+        val playlist = checkNotNull(LocalPlaylistRepository.createLocalOnly(context, "末班车开过雨后的山谷"))
+        try {
+            val songs = listOf("窗边的月亮", "High Tide at the Observatory", "灯影", "纸飞机", "已移除的曲目")
+                .mapIndexed { i, name ->
+                    val track = song.copy(id = 976_810L + i, name = name,
+                        artists = listOf(ArtistItem(name = if (i % 2 == 1) "Quiet Pines" else "林间乐团")),
+                        album = if (i % 2 == 1) AlbumItem(name = "月台", picUrl = "") else song.album)
+                    checkNotNull(LocalPlaylistRepository.addTrack(context, playlist.key, track))
+                    track
+                }
+            val last = LocalPlaylistRepository.read(context, playlist.key).second.last()
+            checkNotNull(LocalPlaylistRepository.removeTrack(context, playlist.key, last.trackKey))
+            block(playlist, songs.dropLast(1))
+        } finally {
+            check(LocalPlaylistRepository.deletePlaylist(context, playlist.key))
+        }
+    }
+
+    @Test fun localPlaylistInDarkMode() = reviewLocalPlaylist(dark = true)
+    @Test fun localPlaylistInLightMode() = reviewLocalPlaylist(dark = false)
+    @Test fun narrowLocalPlaylistWithLongEnglishActions() = reviewLocalPlaylist(dark = true, narrow = true)
+    @Test fun localPlaylistSelectsOnlyVisibleSongs() = reviewLocalPlaylist(dark = true, selectAll = true)
+
+    @Test fun selectingFurtherDownKeepsBothTheActionsAndTheReadingPosition() = withTestPlaylist { playlist, _ ->
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        repeat(21) { index ->
+            val item = song.copy(id = 976_900L + index, name = "月台 $index")
+            checkNotNull(LocalPlaylistRepository.addTrack(context, playlist.key, item))
+        }
+        val palette = CoverPalette.fromSeed(0xff693d96.toInt(), isDark = true)
+        show(dark = true, palette = palette) {
+            CompositionLocalProvider(LocalStrings provides zhCN) {
+                Box(Modifier.fillMaxSize().systemBarsPadding()) {
+                    LocalPlaylistDetailScreen(playlist.key, onBack = { error("Back must exit selection first") },
+                        onSongClick = { error("Long press must not play a song") })
+                }
+            }
+        }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(13)
+        val target = compose.onNodeWithText("月台 9")
+        target.assertIsDisplayed().performTouchInput { longClick() }
+        target.assertIsSelected()
+        compose.onNodeWithText(zhCN.playlists.selectionCount(1)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(zhCN.playlists.exitSelection).performTouchInput { click() }
+        target.assertIsDisplayed()
+        compose.onNodeWithText(zhCN.playAllButton).assertIsNotDisplayed()
+    }
+
+    private fun reviewLocalPlaylist(dark: Boolean, narrow: Boolean = false, selectAll: Boolean = false) =
+        withTestPlaylist { playlist, songs ->
+            val strings = if (narrow) en else zhCN
+            val suffix = "$dark-$narrow"
+            val plays = mutableListOf<List<Long>>()
+            val menus = mutableListOf<Long>()
+            showTab(dark, if (narrow) 1.55f else 1f) {
+                CompositionLocalProvider(LocalStrings provides strings) {
+                    Box(if (narrow) Modifier.width(320.dp) else Modifier.fillMaxSize()) {
+                        LocalPlaylistDetailScreen(playlist.key, onBack = {},
+                            onSongClick = { plays.add(listOf(it.id)) },
+                            onReplaceAndPlay = { queue -> plays.add(queue.map { it.id }) },
+                            onShowSongMenu = { track, _ -> menus.add(track.id) })
+                    }
+                }
+            }
+            val first = compose.onNodeWithText(songs.first().name)
+            first.assertIsDisplayed()
+            if (!selectAll) screenshot("local-$suffix")
+            compose.onNodeWithText(strings.playAllButton).performTouchInput { click() }
+            compose.onNodeWithContentDescription("${strings.playlists.moreActions} · ${songs.first().name}")
+                .assertWidthIsAtLeast(48.dp).performTouchInput { click() }
+            first.performTouchInput { click() }
+            compose.runOnIdle {
+                assertEquals(listOf(songs.map { it.id }, listOf(songs.first().id)), plays)
+                assertEquals(listOf(songs.first().id), menus)
+            }
+            first.performTouchInput { longClick() }
+            if (!selectAll) screenshot("local-select-$suffix")
+            if (selectAll) {
+                compose.onNodeWithText(strings.playlists.selectAll).performTouchInput { click() }
+                screenshot("local-all")
+                compose.onNodeWithText(strings.playlists.selectionCount(songs.size)).assertIsDisplayed()
+            } else {
+                assertFullLabel(strings.playlists.selectionCount(1))
+                assertFullLabel(strings.localPlaylistRemoveTrack)
+                first.assertIsSelected()
+                compose.onNodeWithText(songs[1].name).assertIsNotSelected().performTouchInput { click() }
+                compose.onNodeWithText(strings.playlists.selectionCount(2)).assertIsDisplayed()
+            }
+            compose.runOnIdle { assertEquals(2, plays.size) }
+            androidx.test.espresso.Espresso.pressBack()
+            compose.onNodeWithText(strings.playAllButton).assertIsDisplayed()
+            compose.onNodeWithContentDescription(strings.localPlaylistSync).assertDoesNotExist()
+            if (narrow) {
+                val manage = compose.onNodeWithContentDescription("${strings.playlists.moreActions} · ${playlist.name}")
+                for (option in listOf(strings.localPlaylistClear, strings.localPlaylistDelete)) {
+                    manage.performTouchInput { click() }
+                    assertFullLabel(option)
+                    compose.onNodeWithText(option).performTouchInput { click() }
+                    compose.onNodeWithText(strings.cancel).performScrollTo().performTouchInput { click() }
+                    first.assertIsDisplayed()
+                }
+                val context = InstrumentationRegistry.getInstrumentation().targetContext
+                val rows = LocalPlaylistRepository.read(context, playlist.key).second
+                assertEquals(songs.map { it.id }, rows.filter { it.isVisible }.map { it.song?.id })
+            }
+        }
+
     @Test fun libraryComponents() {
         show {
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 20.dp)) {

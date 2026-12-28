@@ -120,7 +120,7 @@ fun SongCard(
                     // v2.5.0 · B：封面圆角 + 1dp 描边。形状按**渲染边长**选，规则是
                     // 「≥160dp → AppShapes.large，<160dp → AppShapes.small」：本行封面是
                     // 72dp（搜索结果传 56dp），都 < 160 ⇒ small。
-                    val record = if (inQueue) painterResource(com.takahashirinta.ncrust.R.drawable.widget_vinyl) else null
+                    val record = painterResource(com.takahashirinta.ncrust.R.drawable.widget_vinyl)
                     AsyncImage(
                         model = CoverUrls.small(song.album?.picUrl),
                         contentDescription = if (inQueue) null else strings.coverDesc,
@@ -153,7 +153,7 @@ fun SongCard(
                             style = if (inQueue && isCurrentPlaying) {
                                 LocalMetroTypography.current.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
                             } else LocalMetroTypography.current.bodyLarge,
-                            maxLines = if (inQueue) 2 else 1,
+                            maxLines = if (inQueue || style == SongCardStyle.COMPACT && actions != null) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                             // weight 而不是 wrapContent：歌名过长时**让歌名自己省略**，
                             // 角标始终留在屏上。
@@ -194,7 +194,7 @@ fun SongCard(
                         actions.invoke(this)
                     }
                 }
-                if (!inQueue) Spacer(Modifier.width(16.dp))
+                if (!inQueue && actions == null) Spacer(Modifier.width(16.dp))
             }
         }
 
