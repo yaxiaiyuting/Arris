@@ -19,7 +19,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
@@ -96,7 +95,7 @@ fun SongCard(
             }
 
             val rowStyle = if (inQueue) {
-                Modifier.clip(RoundedCornerShape(16.dp))
+                Modifier.clip(AppShapes.large)
                     .background(LocalMetroColors.current.primary.copy(alpha = if (isCurrentPlaying) .13f else 0f))
                     .semantics { selected = isCurrentPlaying }
             } else Modifier
