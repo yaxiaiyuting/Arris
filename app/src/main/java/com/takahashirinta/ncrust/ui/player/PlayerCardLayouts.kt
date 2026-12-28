@@ -30,6 +30,8 @@
 package com.takahashirinta.ncrust.ui.player
 
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
@@ -71,6 +73,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.network.SongItem
@@ -101,17 +104,15 @@ private fun ColumnScope.PlayerSideCoverSlot(
     onCoverRegionMeasured: (center: Offset, sizePx: Float) -> Unit,
 ) {
     val cardRootOrigin = ui.cardRootOrigin
+    val corner = with(LocalDensity.current) { TrayLayout.TOP_BAR_COVER_START_DP.dp.toPx() }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Box(Modifier.fillMaxWidth().weight(1f).windowInsetsPadding(WindowInsets.displayCutout)) {
-        // Measure the cover in the area beside the button so the cover overlay cannot obscure it.
-        Box(Modifier.matchParentSize().padding(start = TrayLayout.TOP_BAR_COVER_START_DP.dp)) {
-            Box(Modifier.fillMaxSize().onGloballyPositioned { coords ->
-                val bounds = coords.boundsInRoot()
-                onCoverRegionMeasured(
-                    bounds.center - cardRootOrigin,
-                    PlayerLayout.squareCoverSizePx(bounds.width, bounds.height),
-                )
-            })
-        }
+        Box(Modifier.matchParentSize().onGloballyPositioned { coords ->
+            val bounds = coords.boundsInRoot()
+            val cover = PlayerLayout.sideCover(bounds.width, bounds.height, corner)
+            val dx = if (rtl) -cover.offsetFromCenter else cover.offsetFromCenter
+            onCoverRegionMeasured(bounds.center - cardRootOrigin + Offset(dx, 0f), cover.size)
+        })
         PlayerHeaderEqualizer(ui, Modifier.align(Alignment.TopStart))
     }
 }

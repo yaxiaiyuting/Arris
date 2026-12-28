@@ -22,6 +22,24 @@ import org.junit.Test
  *  - 真实分栏边界 = 0.44×2800 = 1232px，而旧实现用 1400px 当边界。
  */
 class PlayerLayoutTest {
+    @Test
+    fun `wide and tall slots center the artwork without covering the corner action`() {
+        val tablet = PlayerLayout.sideCover(264f, 620f, 60f)
+        assertEquals(264f * 0.88f, tablet.size, 0.001f)
+        assertEquals(0f, tablet.offsetFromCenter, 0.001f)
+        assertEquals(0f, PlayerLayout.sideCover(352f, 130f, 60f).offsetFromCenter, 0.001f)
+        for (width in 240..800 step 8) {
+            for (height in 60..900 step 4) {
+                val art = PlayerLayout.sideCover(width.toFloat(), height.toFloat(), 60f)
+                val left = (width - art.size) / 2 + art.offsetFromCenter
+                val top = (height - art.size) / 2
+                assertTrue(left >= 59.99f || top >= 59.99f)
+                assertTrue(left + art.size <= width && top >= 0f)
+                assertTrue(art.size >= PlayerLayout.squareCoverSizePx(width - 60f, height.toFloat()))
+            }
+        }
+    }
+
 
     // ---------- 大屏模式第三谓词 ----------
 

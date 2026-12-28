@@ -255,6 +255,18 @@ object PlayerLayout {
     fun squareCoverSizePx(availableWidthPx: Float, availableHeightPx: Float): Float =
         (minOf(availableWidthPx, availableHeightPx) * 0.88f).coerceAtLeast(1f)
 
+    internal data class SideCover(val size: Float, val offsetFromCenter: Float)
+
+    /** Keep the cover clear of the equalizer in the top start corner. */
+    internal fun sideCover(width: Float, height: Float, corner: Float): SideCover {
+        // A tall slot can fit the entire cover below the corner. Reduce the start
+        // inset continuously as the split opens so the shared artwork never jumps.
+        val start = (width + 2f * corner - height).coerceIn(0f, corner)
+        val size = squareCoverSizePx(width - start, height)
+        val shift = (start - (width - size) / 2f).coerceAtLeast(0f)
+        return SideCover(size, shift)
+    }
+
     /**
      * 唯一封面 overlay 在**实测之前**的兜底边长（px）。
      *

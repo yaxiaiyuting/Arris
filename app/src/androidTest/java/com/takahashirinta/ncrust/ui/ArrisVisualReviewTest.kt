@@ -1057,6 +1057,14 @@ class ArrisVisualReviewTest {
             screenshot("split-$suffix")
             fun button(label: String) = compose.onNodeWithContentDescription(label).assertIsDisplayed().assertHasClickAction()
             fun tap(label: String) = button(label).performTouchInput { click() }
+            if (compose.activity.resources.configuration.screenWidthDp >= PlayerLayout.WIDE_BREAKPOINT_DP) {
+                val art = compose.onNodeWithTag("player.cover", useUnmergedTree = true)
+                    .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val equalizer = button(strings.settings.equalizerEntryLabel).fetchSemanticsNode().boundsInRoot
+                val title = compose.onNodeWithTag("player.cover.title", useUnmergedTree = true)
+                    .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertTrue("Cover crosses equalizer or title", !art.overlaps(equalizer) && art.bottom <= title.top)
+            }
             fun checkDismissArea(label: String) {
                 val dismiss = button(strings.collapsePlayer).fetchSemanticsNode().boundsInRoot
                 val adjacent = button(label).fetchSemanticsNode().boundsInRoot
@@ -1094,6 +1102,12 @@ class ArrisVisualReviewTest {
             compose.onNode(hasText(lyrics[2].text) and isSelected() and hasClickAction()).assertIsDisplayed()
             tap(strings.collapsePlayer)
             compose.runOnIdle { assertEquals(listOf("next", "prev", "play", "play", "clear", "dismiss"), events) }
+            // The fixture records dismissal without navigating away. Open the menu
+            // through the real overlay but never select a preset or write settings.
+            if (compose.activity.resources.configuration.screenWidthDp >= PlayerLayout.WIDE_BREAKPOINT_DP) {
+                tap(strings.settings.equalizerEntryLabel)
+                compose.onNodeWithText(strings.settings.equalizerEntryLabel).assertIsDisplayed()
+            }
         } finally {
             compose.runOnUiThread {
                 vm.setLyricsFontScale(originalScale)
