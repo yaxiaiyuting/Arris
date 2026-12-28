@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.ui.semantics.Role
 import com.takahashirinta.ncrust.ui.components.arrisAccentInk
 import com.takahashirinta.ncrust.ui.components.arrisSurface
@@ -35,13 +36,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.takahashirinta.ncrust.local.LocalPlaylistRepository
 import com.takahashirinta.ncrust.local.LocalPlaylist
 import com.takahashirinta.ncrust.network.PlaylistApi
@@ -52,8 +50,7 @@ import com.takahashirinta.ncrust.playlist.PlaylistResult
 import com.takahashirinta.ncrust.qq.QqPlaylistRepository
 import com.takahashirinta.ncrust.source.Playlist
 import com.takahashirinta.ncrust.ui.BottomOverlayInsetDp
-import com.takahashirinta.ncrust.ui.components.PlaylistCoverPlaceholder
-import com.takahashirinta.ncrust.ui.components.appCoverFrame
+import com.takahashirinta.ncrust.ui.components.PlaylistArt
 import com.takahashirinta.ncrust.ui.components.appPressScale
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.theme.AppShapes
@@ -85,7 +82,7 @@ import io.github.takahashirinta.kanesumi.core.theme.MetroTypography
  * ## 「QQ 歌单一步可达」是怎么做到的（与 v2.2.0 的差别）
  *
  * v2.2.0 的库页里 QQ 歌单是一个**入口行**（`QqPlaylistEntryRow`，v2.3.0 已删），点进去才是列表 ——
- * 「看 QQ 歌单」要两步。本版把**列表本身**放进这一页：`QqPlaylistItem` 直接渲染，
+ * 「看 QQ 歌单」要两步。本版把**列表本身**放进这一页：`PlaylistCell` 直接渲染，
  * 点击才进入（只读的）详情。入口行因此退役（本文件不再引用它）。
  *
  * ## 为什么整页是**一个** `LazyVerticalGrid`
@@ -98,9 +95,7 @@ import io.github.takahashirinta.kanesumi.core.theme.MetroTypography
  *
  * ## v2.6.0 · P1：布局切换（卡片式 / 列表式）—— **容器一个都不换，只换 `columns`**
  *
- * `GridCells.Adaptive(160.dp)` ↔ `GridCells.Fixed(1)`，两种模式下每个条目
- * 自己决定「渲染成格子还是渲染成整行」（见 [PlaylistItem] / [LocalPlaylistItem] /
- * [QqPlaylistItem] / [NewPlaylistGridItem] 的 `listMode`）。
+ * [PlaylistCell] shares the card and row layouts across sources.
  *
  * 为什么不写成 `if (list) LazyColumn else LazyVerticalGrid`（探针
  * `docs/verification/v2.6.0/probe-layout-switch.md` §8 的结论）：本页**没有**向
@@ -209,11 +204,11 @@ fun LibraryPlaylistsTab(
     val collapsedQq = fold.isCollapsed(LibrarySection.QQMUSIC)
 
     LazyVerticalGrid(
-        columns = if (listMode) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 160.dp),
+        columns = if (listMode) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 136.dp),
         modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        contentPadding = PaddingValues(bottom = BottomOverlayInsetDp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (listMode) 0.dp else 6.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = BottomOverlayInsetDp),
         flingBehavior = rememberMetroFlingBehavior(),
     ) {
         // ==================================================== 顶部：布局切换
@@ -231,21 +226,21 @@ fun LibraryPlaylistsTab(
                 collapsed = collapsedLocal,
                 count = localPlaylists.size,
                 onToggle = { onToggleSection(LibrarySection.LOCAL) },
-                colors = colors,
-                typography = typography,
-            )
+            ) {
+                if (!collapsedLocal && localPlaylists.isNotEmpty()) {
+                    AddPlaylistButton(strings.localPlaylistNew, onCreateLocal)
+                }
+            }
         }
         if (!collapsedLocal) {
-            item(key = "local-create", span = {
-                if (localPlaylists.isEmpty()) GridItemSpan(maxLineSpan) else gridSpan(listMode)
-            }) {
-                val animated = Modifier.fillMaxWidth().animateItem(
-                    fadeInSpec = tween(150, easing = MetroDefault),
-                    placementSpec = tween(220, easing = MetroDefault),
-                    fadeOutSpec = tween(120, easing = MetroDefault),
-                )
-                if (localPlaylists.isEmpty()) {
-                    Row(animated.padding(horizontal = 16.dp).arrisSurface(emphasized = true)
+            if (localPlaylists.isEmpty()) {
+                item(key = "local-create", span = { GridItemSpan(maxLineSpan) }) {
+                    val animated = Modifier.fillMaxWidth().animateItem(
+                        fadeInSpec = tween(150, easing = MetroDefault),
+                        placementSpec = tween(220, easing = MetroDefault),
+                        fadeOutSpec = tween(120, easing = MetroDefault),
+                    )
+                    Row(animated.arrisSurface(emphasized = true)
                         .clickable(role = Role.Button, onClick = onCreateLocal).padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -260,12 +255,9 @@ fun LibraryPlaylistsTab(
                                 style = typography.bodySmall)
                         }
                     }
-                } else {
-                    NewPlaylistGridItem(modifier = animated, listMode = listMode,
-                        onClick = onCreateLocal, label = strings.localPlaylistNew)
                 }
             }
-            items(localPlaylists, key = { "local-" + it.key.tag }, span = { gridSpan(listMode) }) { pl ->
+            items(localPlaylists, key = { "local-" + it.key.tag }, span = { gridSpan(listMode || localPlaylists.size == 1) }) { pl ->
                 // 本地歌单没有远端封面：取第一首可见歌的专辑图（每张歌单只读一次，按 tag 缓存）。
                 val cover by produceState(localCovers[pl.key.tag], pl.key.tag) {
                     if (localCovers.containsKey(pl.key.tag)) return@produceState
@@ -274,10 +266,12 @@ fun LibraryPlaylistsTab(
                     localCovers[pl.key.tag] = first
                     value = first
                 }
-                LocalPlaylistItem(
-                    playlist = pl,
+                PlaylistCell(
+                    title = pl.name,
+                    subtitle = if (pl.hasRemoteSource) strings.localPlaylistSync else strings.localPlaylistLocalBadge,
+                    single = localPlaylists.size == 1,
                     listMode = listMode,
-                    coverUrl = cover,
+                    cover = cover,
                     modifier = Modifier.fillMaxWidth().animateItem(
                         fadeInSpec = tween(150, easing = MetroDefault),
                         placementSpec = tween(220, easing = MetroDefault),
@@ -295,9 +289,11 @@ fun LibraryPlaylistsTab(
                 collapsed = collapsedNetease,
                 count = neteasePlaylists.size,
                 onToggle = { onToggleSection(LibrarySection.NETEASE) },
-                colors = colors,
-                typography = typography,
-            )
+            ) {
+                if (!collapsedNetease && neteasePlaylists.isNotEmpty()) {
+                    AddPlaylistButton(strings.playlistNew, onCreateNetease)
+                }
+            }
         }
         if (!collapsedNetease) {
             when {
@@ -310,7 +306,7 @@ fun LibraryPlaylistsTab(
                 }
                 neteaseError != null && neteasePlaylists.isEmpty() -> {
                     item(key = "ne-error", span = { GridItemSpan(maxLineSpan) }) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).arrisSurface()
+                        Row(Modifier.fillMaxWidth().arrisSurface()
                             .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             MetroText(neteaseError, modifier = Modifier.weight(1f),
@@ -331,20 +327,12 @@ fun LibraryPlaylistsTab(
                     }
                 }
                 else -> {
-                    item(key = "ne-create", span = { gridSpan(listMode) }) {
-                        NewPlaylistGridItem(
-                            modifier = Modifier.fillMaxWidth().animateItem(
-                                fadeInSpec = tween(150, easing = MetroDefault),
-                                placementSpec = tween(220, easing = MetroDefault),
-                                fadeOutSpec = tween(120, easing = MetroDefault),
-                            ),
-                            listMode = listMode,
-                            onClick = onCreateNetease,
-                        )
-                    }
-                    items(neteasePlaylists, key = { "ne-" + it.id }, span = { gridSpan(listMode) }) { pl ->
-                        PlaylistItem(
-                            playlist = pl,
+                    items(neteasePlaylists, key = { "ne-" + it.id }, span = { gridSpan(listMode || neteasePlaylists.size == 1) }) { pl ->
+                        PlaylistCell(
+                            title = pl.name,
+                            subtitle = strings.trackCount(pl.trackCount),
+                            cover = pl.coverImgUrl,
+                            single = neteasePlaylists.size == 1,
                             listMode = listMode,
                             modifier = Modifier.fillMaxWidth().animateItem(
                                 fadeInSpec = tween(150, easing = MetroDefault),
@@ -352,7 +340,7 @@ fun LibraryPlaylistsTab(
                                 fadeOutSpec = tween(120, easing = MetroDefault),
                             ),
                             onClick = { onNeteaseClick(pl) },
-                            onPlayAll = { onPlayNetease(pl.id) },
+                            onPlay = { onPlayNetease(pl.id) },
                         )
                     }
                 }
@@ -360,20 +348,9 @@ fun LibraryPlaylistsTab(
         }
 
         // ============================================================ qm
-        // ⚠️ QQ 的标题**不是** [SectionHeader]：它右侧多一个手动刷新按钮，
-        //    所以折叠开关挂在这个内联 Row 上（探针 §(b) 的提醒：做进 SectionHeader 会漏掉 QQ）。
         item(key = "hdr-qq", span = { GridItemSpan(maxLineSpan) }) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button) { onToggleSection(LibrarySection.QQMUSIC) }
-                    .padding(start = 16.dp, end = 6.dp, top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MetroText(strings.sourceQqMusic, modifier = Modifier.weight(1f), color = colors.onBackground,
-                    style = typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                SectionFoldAction(collapsedQq, qqOrdered.size, typography)
-                // 手动刷新：与 QQ 歌单独立页面同一个入口形状（v2.2.0 的约定）。
+            SectionHeader(strings.sourceQqMusic, collapsedQq, qqOrdered.size,
+                onToggle = { onToggleSection(LibrarySection.QQMUSIC) }) {
                 Box(
                     modifier = Modifier
                         .size(48.dp).clip(AppShapes.full)
@@ -428,9 +405,16 @@ fun LibraryPlaylistsTab(
                     }
                 }
                 else -> {
-                    items(qqOrdered, key = { "qq-" + it.key.tag }, span = { gridSpan(listMode) }) { pl ->
-                        QqPlaylistItem(
-                            playlist = pl,
+                    items(qqOrdered, key = { "qq-" + it.key.tag }, span = { gridSpan(listMode || qqOrdered.size == 1) }) { pl ->
+                        PlaylistCell(
+                            title = pl.name,
+                            subtitle = when {
+                                !listMode -> strings.trackCount(pl.trackCount)
+                                pl.isFavorite -> strings.playlistTrackCount(pl.trackCount) + " · " + strings.playlistFavorite
+                                else -> strings.playlistTrackCount(pl.trackCount)
+                            },
+                            cover = pl.coverUrl,
+                            single = qqOrdered.size == 1,
                             listMode = listMode,
                             modifier = Modifier.fillMaxWidth().animateItem(
                                 fadeInSpec = tween(150, easing = MetroDefault),
@@ -465,38 +449,44 @@ private fun PlaylistHardFailure.toReason(): PlaylistLoadCoordinator.Reason = whe
     is PlaylistHardFailure.Other -> PlaylistLoadCoordinator.Reason.NETWORK
 }
 
-/**
- * 区块标题。整行 span，左对齐，与库页的 Groove 风格一致。
- *
- * v2.6.0 · P2：整行可点 ⇒ **手动**折叠。右侧的状态文字在展开时是
- * 「收起」、在收起时是「展开全部 N 个」。
- */
+/** Only the heading toggles the section. The neighbouring action remains independent. */
 @Composable
 private fun SectionHeader(
     text: String,
-    colors: MetroColors,
-    typography: MetroTypography,
-    collapsed: Boolean = false,
-    count: Int = 0,
-    onToggle: (() -> Unit)? = null,
+    collapsed: Boolean,
+    count: Int,
+    onToggle: () -> Unit,
+    endAction: @Composable () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (onToggle != null) Modifier.clickable(role = Role.Button, onClick = onToggle) else Modifier)
-            .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        MetroText(text, modifier = Modifier.weight(1f), color = colors.onBackground,
-            style = typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-        if (onToggle != null) SectionFoldAction(collapsed, count, typography)
+    val colors = LocalMetroColors.current
+    val type = LocalMetroTypography.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).clickable(role = Role.Button, onClick = onToggle)
+            .heightIn(min = 52.dp).padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            MetroText(text, modifier = Modifier.weight(1f), color = colors.onBackground,
+                style = type.titleMedium.copy(fontWeight = FontWeight.Bold))
+            SectionFoldAction(collapsed, count, type)
+        }
+        endAction()
     }
 }
 
-/** 区块内的说明 / 空状态。**不是**居中大空态 —— 它只是这一块没有内容，别的块还有。 */
+@Composable
+private fun AddPlaylistButton(label: String, onClick: () -> Unit) {
+    val colors = LocalMetroColors.current
+    Box(Modifier.size(48.dp).clip(AppShapes.full).clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.size(34.dp).background(colors.primary.copy(alpha = .12f), AppShapes.full),
+            contentAlignment = Alignment.Center) {
+            MetroIcon(Icons.Default.Add, label, tint = arrisAccentInk(), sizeDp = 23.dp)
+        }
+    }
+}
+
 @Composable
 private fun SectionHint(text: String, colors: MetroColors, typography: MetroTypography) {
-    Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp)) {
+    Box(modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 8.dp)) {
         MetroText(text, color = colors.onSurfaceVariant, style = typography.bodySmall)
     }
 }
@@ -547,7 +537,7 @@ private fun PlaylistLayoutSwitch(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .selectableGroup().padding(horizontal = 16.dp),
+            .selectableGroup(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.End,
     ) {
@@ -603,248 +593,62 @@ private fun LayoutSwitchChip(
     }
 }
 
-// ============================================================================================
-// 三种条目 × 两种布局（v2.6.0 · P1）
-//
-// 规格出处（探针 §(c)，全部从既有代码逐值量出来，没有新造的尺寸）：
-//   列表式：封面 48dp（原 QQ 整行）、行高 64dp = 48 + 8×2、封面↔文字 12dp、
-//           圆角 AppShapes.small（8dp）+ 1dp 描边、标题 bodyLarge 单行省略、
-//           副标题 bodySmall。
-//   卡片式：GridCells.Adaptive(160.dp)（窄屏 2 列 × 179dp）、封面 aspectRatio(1f)、
-//           圆角 AppShapes.large（16dp）+ 1dp 描边、▶ 36dp 右下 padding 6dp、
-//           标题 bodyMedium 单行、副标题 bodySmall、格间距 2dp。
-// ============================================================================================
-
-/**
- * QQ 歌单条目（v2.6.0 · P1 起两种布局）。
- *
- * 列表式逐值沿用 v2.3.0 的整行排布（它本来就是这个形状）；
- * 卡片式与另两段一致（大封面 + 歌单名 + 「N 首 · 我喜欢」）。
- */
+/** One item across local, ncm and qm. Only providers with an existing play callback
+ * get a transport button. The outer target always opens the playlist. */
 @Composable
-private fun QqPlaylistItem(
-    playlist: Playlist,
-    listMode: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val strings = LocalStrings.current
-    val subtitle = buildString {
-        append(strings.playlistTrackCount(playlist.trackCount))
-        if (playlist.isFavorite) {
-            append(" · ")
-            append(strings.playlistFavorite)
-        }
-    }
-    if (listMode) {
-        PlaylistListRow(
-            coverUrl = playlist.coverUrl,
-            title = playlist.name,
-            subtitle = subtitle,
-            modifier = modifier,
-            onClick = onClick,
-        )
-    } else {
-        PlaylistCardCell(
-            coverUrl = playlist.coverUrl,
-            title = playlist.name,
-            subtitle = strings.trackCount(playlist.trackCount),
-            modifier = modifier,
-            onClick = onClick,
-        )
-    }
-}
-
-/**
- * 本地歌单条目（v2.6.0 · P1）。
- *
- * 本地歌单**没有封面图**，所以两种布局都用占位色块 + 居中图标：
- * 卡片式用与同格封面同形的方形（`AppShapes.large`），列表式用 48dp 小方块
- * （`AppShapes.small`）。曲目数**不在这里读 prefs** ——
- * 列表渲染时对每个格子做一次 `SharedPreferences` 读会让滚动带上 IO
- * （v2.3.0 的既有约定，本版一行未改）。副标题因此是「本地 / 已绑定远程源」徽标。
- */
-@Composable
-private fun LocalPlaylistItem(
-    playlist: LocalPlaylist,
-    listMode: Boolean,
-    coverUrl: String?,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val strings = LocalStrings.current
-    val colors = LocalMetroColors.current
-    val subtitle = if (playlist.hasRemoteSource) strings.localPlaylistSync else strings.localPlaylistLocalBadge
-    if (listMode) {
-        PlaylistListRow(
-            coverUrl = coverUrl,
-            title = playlist.name,
-            subtitle = subtitle,
-            modifier = modifier,
-            onClick = onClick,
-        )
-    } else {
-        Column(modifier = modifier.appPressScale().clickable { onClick() }) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    // 栅格 minSize=160dp ⇒ 单元格 ≥160dp ⇒ AppShapes.large。
-                    .clip(AppShapes.large)
-                    .background(colors.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                // 优先第一首歌的专辑图；空歌单才退回名字占位（不再画通用播放列表图标）。
-                if (!coverUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = coverUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().appCoverFrame(shape = AppShapes.large),
-                    )
-                } else {
-                    PlaylistCoverPlaceholder(
-                        name = playlist.name,
-                        letterSize = 40.sp,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            MetroText(
-                playlist.name,
-                color = colors.onBackground,
-                style = LocalMetroTypography.current.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            )
-            MetroText(
-                subtitle,
-                color = colors.onSurfaceVariant,
-                style = LocalMetroTypography.current.bodySmall,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            )
-            Spacer(Modifier.height(6.dp))
-        }
-    }
-}
-
-/**
- * 列表式共用行：48dp 封面 + 标题 + 副标题。
- *
- * 三个源共用这一个 composable（而不是各写一份）：它们在这一档里**必须逐像素一致**
- * ——「统一布局」的全部意义就在这里，三份实现必然漂移成「QQ 那行高 64、
- * ncm 那行高 60」。
- */
-@Composable
-private fun PlaylistListRow(
-    coverUrl: String?,
+private fun PlaylistCell(
     title: String,
     subtitle: String,
-    modifier: Modifier = Modifier,
+    cover: String?,
+    single: Boolean,
+    listMode: Boolean,
+    modifier: Modifier,
     onClick: () -> Unit,
+    onPlay: (() -> Unit)? = null,
 ) {
     val colors = LocalMetroColors.current
-    val typography = LocalMetroTypography.current
-    Row(
-        modifier = modifier
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                // v2.5.0 · B：占位底板先裁圆，方形底才不会从圆角封面四角露出来。
-                .clip(AppShapes.small)
-                .background(colors.surfaceVariant),
-        ) {
-            if (!coverUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = coverUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    // 圆角 + 1dp 描边；形状按渲染边长：48dp < 160dp ⇒ AppShapes.small。
-                    modifier = Modifier.fillMaxSize().appCoverFrame(shape = AppShapes.small),
-                )
-            } else {
-                // 自建歌单没有封面：用名字占位，空底板会被误读成「封面没加载出来」。
-                PlaylistCoverPlaceholder(
-                    name = title,
-                    letterSize = 20.sp,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+    val type = LocalMetroTypography.current
+    val featured = single && !listMode
+    val open = modifier.appPressScale()
+        .then(if (featured) Modifier.arrisSurface(emphasized = true) else Modifier)
+        .clickable(role = Role.Button, onClick = onClick)
+    val labels: @Composable ColumnScope.() -> Unit = {
+        MetroText(title, color = colors.onBackground,
+            style = (if (listMode || featured) type.bodyLarge else type.bodyMedium).copy(fontWeight = FontWeight.SemiBold),
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        MetroText(subtitle, color = colors.onSurfaceVariant, style = type.bodySmall)
+    }
+    if (listMode || featured) {
+        Row(open.padding(if (featured) PaddingValues(12.dp) else PaddingValues(vertical = 8.dp)),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PlaylistArt(title, cover, Modifier.size(if (featured) 80.dp else 56.dp), AppShapes.small)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp), content = labels)
+            if (onPlay != null) PlaylistPlayButton(title, onPlay)
         }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            MetroText(
-                title,
-                color = colors.onSurface,
-                style = typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            MetroText(subtitle, color = colors.onSurfaceVariant, style = typography.bodySmall)
+    } else {
+        Column(open.padding(bottom = 6.dp)) {
+            Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+                PlaylistArt(title, cover, Modifier.matchParentSize())
+                if (onPlay != null) PlaylistPlayButton(title, onPlay,
+                    Modifier.align(Alignment.BottomEnd).padding(4.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            labels()
         }
     }
 }
 
-/** 卡片式共用格：大封面 + 标题 + 副标题。同上，三个源共用一份。 */
 @Composable
-private fun PlaylistCardCell(
-    coverUrl: String?,
-    title: String,
-    subtitle: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
+private fun PlaylistPlayButton(title: String, onPlay: () -> Unit, modifier: Modifier = Modifier) {
     val colors = LocalMetroColors.current
-    val typography = LocalMetroTypography.current
-    Column(modifier = modifier.appPressScale().clickable { onClick() }) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                // 栅格 minSize=160dp ⇒ 单元格 ≥160dp ⇒ AppShapes.large。
-                .clip(AppShapes.large)
-                .background(colors.surfaceVariant),
-        ) {
-            if (!coverUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = coverUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().appCoverFrame(shape = AppShapes.large),
-                )
-            } else {
-                // 同上：自建歌单没有封面时用名字占位。
-                PlaylistCoverPlaceholder(
-                    name = title,
-                    letterSize = 40.sp,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+    Box(modifier.size(48.dp).clip(AppShapes.full).clickable(role = Role.Button, onClick = onPlay),
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.size(38.dp).background(colors.primary, AppShapes.full),
+            contentAlignment = Alignment.Center) {
+            MetroIcon(Icons.Default.PlayArrow, "${LocalStrings.current.playAllButton} · $title",
+                tint = colors.onPrimary, sizeDp = 23.dp)
         }
-        Spacer(Modifier.height(6.dp))
-        MetroText(
-            title,
-            color = colors.onBackground,
-            style = typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 6.dp),
-        )
-        MetroText(
-            subtitle,
-            color = colors.onSurfaceVariant,
-            style = typography.bodySmall,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 6.dp),
-        )
-        Spacer(Modifier.height(6.dp))
     }
 }
 

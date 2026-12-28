@@ -27,7 +27,10 @@ import com.takahashirinta.ncrust.ui.screen.StatsContent
 import java.util.TimeZone
 import com.takahashirinta.ncrust.ui.i18n.zhCN
 import com.takahashirinta.ncrust.ui.screen.LibraryScreen
+import com.takahashirinta.ncrust.ui.screen.LibraryPlaylistsTab
+import com.takahashirinta.ncrust.ui.screen.LibrarySectionFold
 import com.takahashirinta.ncrust.ui.screen.LocalPlaylistDetailScreen
+import com.takahashirinta.ncrust.ui.screen.PlaylistLayout
 import com.takahashirinta.ncrust.local.LocalPlaylist
 import com.takahashirinta.ncrust.local.LocalPlaylistRepository
 import com.takahashirinta.ncrust.ui.settings.PREFS_SETTINGS
@@ -577,6 +580,61 @@ class ArrisVisualReviewTest {
                 assertEquals(songs.map { it.id }, rows.filter { it.isVisible }.map { it.song?.id })
             }
         }
+
+    @Test fun libraryPlaylistCardsAndRows() = reviewPlaylistShelf(false)
+    @Test fun largeEnglishPlaylistCardsAndRows() = reviewPlaylistShelf(true)
+    @Test fun lightPlaylistCardsAndRowsWithAnotherAccent() = reviewPlaylistShelf(false, dark = false)
+
+    private fun reviewPlaylistShelf(narrow: Boolean, dark: Boolean = true) = withTestPlaylist { playlist, _ ->
+        val strings = if (narrow) en else zhCN
+        val cloud = listOf("清晨的渡口", "Friday at the Observatory", "岩岸").mapIndexed { i, title ->
+            PlaylistApi.PlaylistInfo(976_830L + i, title, if (i == 1) song.album?.picUrl.orEmpty() else "",
+                16 + 5 * i, 0L, 0, 0)
+        }
+        val actions = mutableListOf<String>()
+        show(dark = dark, scale = if (narrow) 1.55f else 1f, themeIndex = if (dark) 0 else 2) {
+            var layout by remember { mutableStateOf(PlaylistLayout.CARD) }
+            var fold by remember { mutableStateOf(LibrarySectionFold.ALL_EXPANDED) }
+            CompositionLocalProvider(LocalStrings provides strings) {
+                Box(Modifier.systemBarsPadding().then(if (narrow) Modifier.width(320.dp) else Modifier.fillMaxSize())) {
+                    LibraryPlaylistsTab(listOf(playlist), cloud, false, null, {}, { actions.add("create-cloud") },
+                        onNeteaseClick = { actions.add("open-${it.id}") },
+                        onPlayNetease = { actions.add("play-$it") },
+                        onLocalClick = { actions.add("local") }, onCreateLocal = { actions.add("create-local") },
+                        onQqClick = {}, layout = layout, onLayoutChange = { layout = it },
+                        fold = fold, onToggleSection = { fold = fold.toggled(it) })
+                }
+            }
+        }
+        compose.onNodeWithText(playlist.name).assertIsDisplayed()
+        val variant = if (dark) narrow.toString() else "light"
+        screenshot("shelf-card-$variant")
+        val first = cloud.first()
+        val gridPlay = compose.onNodeWithContentDescription("${strings.playAllButton} · ${first.name}")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(
+            hasContentDescription("${strings.playAllButton} · ${first.name}"))
+        gridPlay.assertWidthIsAtLeast(48.dp).performTouchInput { click() }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.onNodeWithText(playlist.name).performTouchInput { click() }
+        compose.onNodeWithContentDescription(strings.localPlaylistNew).performTouchInput { click() }
+        compose.onNodeWithText(strings.localPlaylistSectionTitle).performTouchInput { click() }
+        compose.onNodeWithText(playlist.name).assertDoesNotExist()
+        compose.onNodeWithText(strings.localPlaylistSectionTitle).performTouchInput { click() }
+        compose.onNodeWithText(playlist.name).assertIsDisplayed()
+        compose.onNodeWithText(strings.playlists.layoutList).performTouchInput { click() }
+        compose.onNodeWithText(strings.playlists.layoutList).assertIsSelected()
+        screenshot("shelf-row-$variant")
+        compose.onNodeWithContentDescription(strings.playlistNew).performTouchInput { click() }
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(first.name))
+        compose.onNodeWithText(first.name).performTouchInput { click() }
+        val play = compose.onNodeWithContentDescription("${strings.playAllButton} · ${first.name}")
+        play.performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(listOf("play-${first.id}", "local", "create-local", "create-cloud", "open-${first.id}",
+                "play-${first.id}"), actions)
+        }
+        play.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+    }
 
     @Test fun libraryComponents() {
         show {
