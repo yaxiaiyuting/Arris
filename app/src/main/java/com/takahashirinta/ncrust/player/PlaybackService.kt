@@ -3287,7 +3287,13 @@ class PlaybackService : MediaLibraryService() {
             if (attempt != null && bufferingHttp && !result?.url.isNullOrBlank() &&
                 player.playWhenReady && transientFocusLoss.value
             ) {
-                withTimeoutOrNull(15_000L) { transientFocusLoss.first { !it } } ?: return@launch
+                val released = withTimeoutOrNull(15_000L) { transientFocusLoss.first { !it } }
+                if (released == null) {
+                    if (isActive && player.playWhenReady && canRefreshStream(SystemClock.elapsedRealtime()) &&
+                        playRequestGeneration.isCurrent(revision) && recoveryTrack() == track
+                    ) playbackRecovery.onFocusWaitExpired()
+                    return@launch
+                }
                 if (!player.playWhenReady || !canRefreshStream(SystemClock.elapsedRealtime())) return@launch
             }
             if (!isActive) return@launch

@@ -27,6 +27,7 @@ internal class PlaybackRecovery {
     private var windowStartedAtMs = UNSET
     private var attempts = 0
     private var lastAttemptAtMs = UNSET
+    private var expiredWhileSuppressed = false
     private var playingSinceMs = UNSET
 
     fun pauseForFailure(nowMs: Long) {
@@ -50,6 +51,7 @@ internal class PlaybackRecovery {
      * [onPlayingStopped] 里连续健康播放满 [HEALTHY_PLAY_MS]。
      */
     fun onPlayingStarted(nowMs: Long) {
+        expiredWhileSuppressed = false
         if (playingSinceMs == UNSET) playingSinceMs = nowMs
         failurePaused = false
     }
@@ -81,15 +83,23 @@ internal class PlaybackRecovery {
         }
         if (silentSinceMs == UNSET) silentSinceMs = nowMs
         if (!skipInitialDelay && nowMs - silentSinceMs < DEAD_AFTER_MS) return false
+        if (skipInitialDelay && expiredWhileSuppressed) return true
         return lastAttemptAtMs == UNSET ||
             nowMs - lastAttemptAtMs >= BACKOFF_MS[attempts.coerceAtMost(BACKOFF_MS.lastIndex)]
     }
 
     fun beginAttempt(nowMs: Long): Attempt {
+        expiredWhileSuppressed = false
         if (windowStartedAtMs == UNSET) windowStartedAtMs = silentSinceMs
         lastAttemptAtMs = nowMs
         attempts++
         return Attempt(attempts, nowMs - silentSinceMs)
+    }
+
+    /** A usable response expired during a long interruption. Allow one replacement
+     * once the stream is eligible again, keeping the retry count and original deadline. */
+    fun onFocusWaitExpired() {
+        expiredWhileSuppressed = true
     }
 
     /** Media state events can restart observation during a single retry window. */
@@ -99,6 +109,7 @@ internal class PlaybackRecovery {
 
     /** A usable new route can retry immediately within the current window. */
     fun resetBackoff(): Int {
+        expiredWhileSuppressed = false
         val previous = attempts
         attempts = 0
         lastAttemptAtMs = UNSET

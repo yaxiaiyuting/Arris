@@ -17,6 +17,31 @@ class PlaybackRecoveryTest {
     private val recovery = PlaybackRecovery()
 
     @Test
+    fun expiredFocusWaitAllowsOneEligibleRefetchWithoutResettingTheRetryLadder() {
+        assertTrue(recovery.isAttemptDue(0L, eligible = true, skipInitialDelay = true))
+        recovery.beginAttempt(0L)
+        recovery.onFocusWaitExpired()
+        assertFalse(recovery.isAttemptDue(16_000L, eligible = false, skipInitialDelay = true))
+        assertFalse(recovery.wantsRecovery(16_000L, playWhenReady = false))
+        assertFalse(recovery.isAttemptDue(17_000L, eligible = true))
+        assertTrue(recovery.isAttemptDue(17_000L, eligible = true, skipInitialDelay = true))
+        assertEquals(2, recovery.beginAttempt(17_000L).number)
+        assertFalse(recovery.isAttemptDue(76_999L, eligible = true, skipInitialDelay = true))
+        assertTrue(recovery.isAttemptDue(77_000L, eligible = true, skipInitialDelay = true))
+        assertFalse(recovery.wantsRecovery(PlaybackRecovery.RETRY_WINDOW_MS + 1L, playWhenReady = true))
+    }
+
+    @Test
+    fun originalStreamPlayingAgainConsumesTheExpiredFocusWait() {
+        recovery.isAttemptDue(0L, eligible = true, skipInitialDelay = true)
+        recovery.beginAttempt(0L)
+        recovery.onFocusWaitExpired()
+        recovery.onPlayingStarted(16_000L)
+        recovery.onPlayingStopped(17_000L)
+        assertFalse(recovery.isAttemptDue(18_000L, eligible = true, skipInitialDelay = true))
+    }
+
+    @Test
     fun `持续静音满十五秒才重新取链`() {
         assertFalse(isDue(0L))
         assertFalse(isDue(14_999L))

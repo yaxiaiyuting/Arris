@@ -5882,11 +5882,27 @@ class BackgroundQueueTest {
     @Test
     fun pauseDuringSuppressedLinkRefreshSurvivesFocusReturn() = verifyMidSongGap(MidSongGap.FOCUS_PAUSE)
 
-    private enum class MidSongGap { FAST, RETURN, CUT, LATE, PAUSE, CHANGE, FOCUS, FOCUS_PAUSE }
+    @Test
+    fun originalStreamRefillsDuringSuppressedLinkRefresh() = verifyMidSongGap(MidSongGap.FOCUS_REFILL)
+
+    @Test
+    fun longInterruptionOutlastsTheRefreshedLink() = verifyMidSongGap(MidSongGap.FOCUS_LONG)
+
+    @Test
+    fun pausingAfterTheFocusWaitExpiresPreventsARefetch() = verifyMidSongGap(MidSongGap.FOCUS_LONG_PAUSE)
+
+    @Test
+    fun networkReplacementDuringSuppressedLinkRefresh() = verifyMidSongGap(MidSongGap.FOCUS_ROUTE)
+
+    private enum class MidSongGap(val interrupts: Boolean = false) {
+        FAST, RETURN, CUT, LATE, PAUSE, CHANGE, FOCUS(true), FOCUS_PAUSE(true),
+        FOCUS_REFILL(true), FOCUS_LONG(true), FOCUS_ROUTE(true), FOCUS_LONG_PAUSE(true)
+    }
 
     private fun verifyMidSongGap(gap: MidSongGap) {
         val returnToApp = gap == MidSongGap.RETURN
-        val interrupted = gap == MidSongGap.FOCUS || gap == MidSongGap.FOCUS_PAUSE
+        val interrupted = gap.interrupts
+        val pauseDuringFocus = gap == MidSongGap.FOCUS_PAUSE || gap == MidSongGap.FOCUS_LONG_PAUSE
         val cut = interrupted || gap == MidSongGap.CUT || gap == MidSongGap.PAUSE || gap == MidSongGap.CHANGE
         val starter = prepareTracks(gapless = false).first()
         val id = 963_081L + gap.ordinal
@@ -5923,8 +5939,14 @@ class BackgroundQueueTest {
             }
         }
         withFailingAudioServer(::respond, { socket ->
-            retries.incrementAndGet()
-            sendAudioUnavailable(socket)
+            val retry = retries.incrementAndGet()
+            if (gap == MidSongGap.FOCUS_REFILL && retry >= 3) {
+                socket.getOutputStream().apply {
+                    write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: ${audio.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    write(audio)
+                    flush()
+                }
+            } else sendAudioUnavailable(socket)
         }) { port ->
             withOnlineFixtureQueue(listOf(starter)) { scenario ->
                 val player = onMain { requireNotNull(PlaybackService.instance).player }
@@ -5991,7 +6013,24 @@ class BackgroundQueueTest {
                                 }
                                 replacement.complete(Unit)
                                 SystemClock.sleep(1_200L)
-                                if (gap == MidSongGap.FOCUS_PAUSE) {
+                                when (gap) {
+                                    MidSongGap.FOCUS_REFILL -> await("Original stream refilled", 12_000L) {
+                                        player.playbackState == Player.STATE_READY && player.bufferedPosition >= 23_900L
+                                    }
+                                    MidSongGap.FOCUS_LONG, MidSongGap.FOCUS_LONG_PAUSE -> {
+                                        SystemClock.sleep(15_500L)
+                                        assertEquals("No new request while suppressed", 2, lookups.get())
+                                    }
+                                    MidSongGap.FOCUS_ROUTE -> {
+                                        val routes = DefaultNetworkObserver(app)
+                                        val old = routes.snapshot()
+                                        setFixtureWifi(false)
+                                        setFixtureWifi(true)
+                                        await("New virtual network") { !old.isSameDefaultRoute(routes.snapshot()) }
+                                    }
+                                    else -> Unit
+                                }
+                                if (pauseDuringFocus) {
                                     withController { controller ->
                                         main { controller.pause() }
                                         await("Explicit pause while suppressed") { !player.playWhenReady }
@@ -6004,18 +6043,25 @@ class BackgroundQueueTest {
                             } finally {
                                 audioManager.abandonAudioFocusRequest(focus)
                             }
-                            if (gap == MidSongGap.FOCUS_PAUSE) {
-                                SystemClock.sleep(1_500L)
+                            if (pauseDuringFocus) {
+                                SystemClock.sleep(3_000L)
+                                assertEquals("Pause cancels the refresh", 2, lookups.get())
                                 main {
                                     assertFalse(player.playWhenReady || player.isPlaying || app.playback.showPause.value)
                                     assertEquals(stoppedAt, player.currentPosition)
                                 }
                             } else {
-                                awaitPlaying(id, timeoutMs = 18_000L)
+                                val returnedAt = SystemClock.elapsedRealtime()
+                                awaitPlaying(id, timeoutMs = if (gap == MidSongGap.FOCUS_LONG) 6_000L else 18_000L)
+                                val delayMs = SystemClock.elapsedRealtime() - returnedAt
                                 await("Continue at the interrupted position", 3_000L) {
                                     player.currentPosition > stoppedAt + 700L
                                 }
-                                assertEquals("Reuse the resolved link", 2, lookups.get())
+                                val originalStream = onMain { player.currentMediaItem?.localConfiguration?.uri?.scheme == "http" }
+                                android.util.Log.i("ArrisRefill", "gap=$gap lookups=$lookups retries=$retries returnMs=$delayMs original=$originalStream")
+                                assertEquals(gap == MidSongGap.FOCUS_REFILL, originalStream)
+                                val fresh = gap == MidSongGap.FOCUS_LONG || gap == MidSongGap.FOCUS_ROUTE
+                                assertEquals("No redundant or stale resolution", if (fresh) 3 else 2, lookups.get())
                             }
                             return@withOnlineFixtureQueue
                         }
