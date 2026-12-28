@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -118,46 +119,66 @@ internal fun CompactTransportControls(
     transport: PlayerCardCallbacks,
     modifier: Modifier = Modifier,
 ) {
-    val strings = LocalStrings.current
-    val haptic = LocalHapticFeedback.current
-    val playInteraction = remember { MutableInteractionSource() }
-    Row(
-        modifier,
-        horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CompactSkipButton(PlayerGlyphs.Previous, strings.prevButton, previousEnabled) {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            transport.onPlayPrevious()
-        }
-        Box(
-            Modifier.size(48.dp)
-                .clickable(interactionSource = playInteraction, indication = null, role = Role.Button) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    transport.onPlayPause()
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            TransportDisc(playInteraction, isPlaying, 24.dp)
-        }
-        CompactSkipButton(PlayerGlyphs.Next, strings.nextButton, enabled = true) {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            transport.onPlayNext()
-        }
-    }
+    TransportButtons(
+        isPlaying, previousEnabled, transport.onPlayPrevious, transport.onPlayPause, transport.onPlayNext,
+        modifier = modifier, gap = 14.dp, playSize = 48.dp, playIcon = 24.dp,
+    )
 }
 
 @Composable
 private fun CompactSkipButton(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = LocalMetroColors.current
     Box(
-        Modifier.size(48.dp).clip(AppShapes.full).clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        Modifier.size(PlayerLayout.CONTROLS_SIDE_BUTTON_DP.dp).clip(AppShapes.full)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         MetroIcon(
             icon, contentDescription = label, sizeDp = 23.dp,
             tint = if (enabled) colors.onBackground else colors.onSurfaceVariant.copy(alpha = 0.5f),
         )
+    }
+}
+
+@Composable
+private fun TransportButtons(
+    playing: Boolean,
+    previousEnabled: Boolean,
+    previous: () -> Unit,
+    playPause: () -> Unit,
+    next: () -> Unit,
+    modifier: Modifier = Modifier,
+    gap: Dp = 0.dp,
+    playSize: Dp = PlayerLayout.CONTROLS_PLAY_DP.dp,
+    playIcon: Dp = 29.dp,
+) {
+    val strings = LocalStrings.current
+    val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    fun tick() = haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    Row(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CompactSkipButton(PlayerGlyphs.Previous, strings.prevButton, previousEnabled) {
+            tick()
+            previous()
+        }
+        Box(
+            Modifier.size(playSize)
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
+                    tick()
+                    playPause()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            TransportDisc(interaction, playing, playIcon)
+        }
+        CompactSkipButton(PlayerGlyphs.Next, strings.nextButton, enabled = true) {
+            tick()
+            next()
+        }
     }
 }
 
@@ -199,7 +220,7 @@ fun FullPlayerControls(
     onPlayNext: () -> Unit = {},
     onToggleLyrics: () -> Unit,
     onToggleQueue: () -> Unit,
-    onAddToLibrary: () -> Unit = {},
+    onAddToLibrary: (() -> Unit)? = {},
     // 当前歌是否已在收藏库: true 显示对号, 按下走"移出库"分支
     isInLibrary: Boolean = false,
     isBufferingFlow: StateFlow<Boolean>,
@@ -233,7 +254,7 @@ fun FullPlayerControls(
      * 默认 `false` ⇒ 手机横屏与既有调用点一行都不用改；判据在
      * [PlayerLayout.bigScreenEntrySlot]（纯函数 + A/B 矩阵，有单测）。
      *
-     * 为什么挂在**左组末尾**（歌词 / 队列 / 收藏 之后）而不是 `trailing` 槽位：
+     * 为什么挂在**左组末尾**（歌词 / 队列之后）而不是 `trailing` 槽位：
      * `trailing` 在 `showQuality = true` 时被音质选择器占着，而横向控件条上
      * `showQuality` 恒为真（大屏模式才把它搬走）；挂在 `trailing` 会与音质入口抢同一个位置。
      */
@@ -292,21 +313,12 @@ fun FullPlayerControls(
     val toggleIcon = if (compact) 23.dp else 26.dp
 
     if (landscape) {
-        // 宽屏横向控件条：进度行（位置 · 进度 · 时长）+ 操作行（面板开关 · 音质 · 传输），
-        // 扁平铺开，不再照搬手机的竖向大按钮堆叠。
-        val lPad = if (compact) 12.dp else 20.dp
-        val lTop = if (compact) 2.dp else 4.dp
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, end = 8.dp, bottom = 6.dp)
-                .padding(horizontal = lPad, vertical = lTop)
-        ) {
+        Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 8.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                PositionText(positionFlow = positionFlow, modifier = Modifier)
+                PositionText(positionFlow, Modifier)
                 Spacer(Modifier.width(8.dp))
                 SlimProgressBar(
                     progressFlow = progressFlow,
@@ -317,197 +329,70 @@ fun FullPlayerControls(
                     horizontalPadding = 0.dp,
                 )
                 Spacer(Modifier.width(8.dp))
-                DurationText(durationFlow = durationFlow, modifier = Modifier)
+                DurationText(durationFlow, Modifier)
             }
             Spacer(Modifier.height(6.dp))
-            // v2.5.6 · P1：三段式控制条。
-            //
-            // ## 为什么从 `Box` + 三个 `align` 的 Row 改成**一条顺序 `Row`**
-            //
-            // 旧写法（v2.5.5）是：
-            //     Box(fillMaxWidth) {
-            //         Row(align(CenterStart)) { 左组 }   // 歌词/队列/收藏/[⤢]
-            //         Row(align(Center))      { 传输三键 }
-            //         if (showQuality) PlayerQualityChip(align(CenterEnd))
-            //     }
-            // 三个子节点**互相独立定位**，容器一窄就必然叠在一起，而 Compose 里
-            // **后声明的赢命中测试** ⇒ 居中的传输组盖住左组第 4 个按钮（⤢）。
-            //
-            // WGR-W09 竖屏真机实测（`docs/verification/v2.5.6/probe-tablet-rotate.md`）：
-            // 容器 352dp、左组 8~168dp、传输组 103~247dp，重叠 65dp，
-            // ⤢ 的槽位（128~168dp）100% 在重叠区里 —— 点它触发的是「播放/暂停」。
-            // 横屏容器 563dp 不重叠，所以这个缺陷**只在竖屏出现**。
-            //
-            // 顺序 `Row` 的子节点是**依次摆放**的，结构上不可能重叠 ——
-            // 这比「算准一个阈值别让它叠」可靠：阈值会随按钮增减/字号/语言漂移，
-            // 而顺序布局的这条性质不随任何东西漂移。
-            //
-            // 让位规则见 [PlayerLayout.qualityChipFits]：左组（含 ⤢）与传输组不可让，
-            // 让的是音质片。真机上平板竖屏会因此不挂音质片（它在竖屏控制条里仍在），
-            // 平板横屏（563dp）则照旧挂载。
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val bigScreenEntryVisible = showBigScreenEntry
-                val qualityFits = PlayerLayout.qualityChipFits(
-                    availableWidthDp = maxWidth.value,
-                    sideButtonCount = PlayerLayout.sideButtonCount(bigScreenEntryVisible),
-                )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clickable(enabled = !lyricsUnavailable) {
-                                tick()
-                                onToggleLyrics()
-                            },
-                        contentAlignment = Alignment.Center
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val side = PlayerLayout.CONTROLS_SIDE_BUTTON_DP.dp
+                val count = PlayerLayout.sideButtonCount(showBigScreenEntry, onAddToLibrary != null)
+                val free = PlayerLayout.remainingControlsWidthDp(maxWidth.value, count)
+                val showChip = showQuality && PlayerLayout.qualityChipFits(maxWidth.value, count)
+                val rowModifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = (PlayerLayout.CONTROLS_HORIZONTAL_PADDING_DP / 2).dp)
+                val toggles: @Composable () -> Unit = {
+                    PlayerPanelToggles(
+                        showLyrics, showQueue, isInLibrary, lyricsUnavailable,
+                        onToggleLyrics, onToggleQueue, onAddToLibrary, side, 24.dp,
                     ) {
-                        PanelSelection(showLyrics && !lyricsUnavailable)
-                        MetroIcon(
-                            imageVector = PlayerGlyphs.Lyrics,
-                            contentDescription = strings.lyricsButton,
-                            tint = if (lyricsUnavailable) LocalMetroColors.current.onSurfaceVariant.copy(alpha = 0.5f)
-                            else if (showLyrics) LocalMetroColors.current.primary else LocalMetroColors.current.onBackground,
-                            sizeDp = 24.dp
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clickable {
-                                tick()
-                                onToggleQueue()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        PanelSelection(showQueue)
-                        MetroIcon(
-                            imageVector = PlayerGlyphs.Queue,
-                            contentDescription = strings.queueButton,
-                            tint = if (showQueue) LocalMetroColors.current.primary else LocalMetroColors.current.onBackground,
-                            sizeDp = 24.dp
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clickable {
-                                tick()
-                                onAddToLibrary()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        PanelSelection(isInLibrary)
-                        MetroIcon(
-                            imageVector = if (isInLibrary) PlayerGlyphs.Saved else PlayerGlyphs.Add,
-                            contentDescription = strings.addToLibraryButton,
-                            tint = if (isInLibrary) LocalMetroColors.current.primary else LocalMetroColors.current.onBackground,
-                            sizeDp = 24.dp
-                        )
-                    }
-                    // v2.5.5 · E：平板上的大屏幕模式入口。判据见 PlayerLayout.bigScreenEntrySlot
-                    // （只有「平板 + 不在大屏」两格挂载；手机横屏逐格不变）。
-                    // 40dp 与同一行另外三个按钮一致；图标语义与竖屏那一处逐字相同
-                    // （进入 ⤢ / 退出 ⤡，退出态在 `trailing`，不会同时出现两个）。
-                    if (showBigScreenEntry) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clickable {
+                        if (showBigScreenEntry) {
+                            Box(
+                                Modifier.size(side).clickable(role = Role.Button) {
                                     tick()
                                     onToggleBigScreen()
                                 },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            MetroIcon(
-                                imageVector = PlayerGlyphs.Expand,
-                                contentDescription = strings.bigScreenEnter,
-                                tint = LocalMetroColors.current.onBackground,
-                                sizeDp = 24.dp
-                            )
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                MetroIcon(
+                                    PlayerGlyphs.Expand, contentDescription = strings.bigScreenEnter,
+                                    tint = LocalMetroColors.current.onBackground, sizeDp = 24.dp,
+                                )
+                            }
                         }
                     }
                 }
-                // 中组：吃掉左组与右组之外的剩余空间，三键在**这段空间内**居中。
-                // 用 `weight(1f)`（参与顺序布局、拿到的是一段确定的空间）而不是
-                // `align(Center)`（相对整个 Box 独立定位）—— 后者正是重叠的来源。
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clickable(enabled = previousEnabled) {
-                                tick()
-                                onPlayPrevious()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        MetroIcon(
-                            imageVector = PlayerGlyphs.Previous,
-                            contentDescription = strings.prevButton,
-                            tint = if (previousEnabled) LocalMetroColors.current.onBackground else LocalMetroColors.current.onSurfaceVariant.copy(alpha = 0.5f),
-                            sizeDp = 28.dp
-                        )
+                val transport: @Composable () -> Unit = {
+                    TransportButtons(isPlaying, previousEnabled, onPlayPrevious, onPlayPause, onPlayNext)
+                }
+                if (free < (if (trailing != null) side.value else 0f)) {
+                    Column(rowModifier, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            toggles()
+                            trailing?.invoke()
+                        }
+                        transport()
                     }
-                    val playInteraction = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clickable(interactionSource = playInteraction, indication = null) {
-                                tick()
-                                onPlayPause()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        TransportDisc(playInteraction, isPlaying, 29.dp)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clickable {
-                                tick()
-                                onPlayNext()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        MetroIcon(
-                            imageVector = PlayerGlyphs.Next,
-                            contentDescription = strings.nextButton,
-                            tint = LocalMetroColors.current.onBackground,
-                            sizeDp = 28.dp
-                        )
+                } else {
+                    Row(rowModifier, verticalAlignment = Alignment.CenterVertically) {
+                        toggles()
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { transport() }
+                        if (showChip) {
+                            PlayerQualityChip(
+                                qualityIndexFlow = qualityIndexFlow,
+                                qualityStatusFlow = qualityStatusFlow,
+                                qualityBitrateFlow = qualityBitrateFlow,
+                                options = qualityOptions,
+                                trialFlow = trialFlow,
+                                preferredIndexProvider = preferredQualityIndexProvider,
+                                pickerStatuses = qualityPickerStatuses,
+                                onSelect = onQualitySelect,
+                                maxHeightDp = qualityPickerMaxHeightDp,
+                                horizontalAlignment = Alignment.End,
+                                // Leave room for each button's dp-to-pixel rounding.
+                                modifier = Modifier.widthIn(max = (free - 2f).dp),
+                            )
+                        } else trailing?.invoke()
                     }
                 }
-                // 右组。v2.5.6 · P1：音质片只在**放得下**时挂载，判据见
-                // `PlayerLayout.qualityChipFits`。放不下时让位的是它 ——
-                // 左组（含 ⤢）与传输三键都不可让（后者是铁律 19 点名的核心功能）。
-                if (showQuality && qualityFits) {
-                    // v1.8.0 · T2：宽屏竖屏（平板/折叠展开）的控制条右端也改成就地选择器，
-                    // 与竖屏 / 横屏大屏两处共用同一个组件。
-                    PlayerQualityChip(
-                        qualityIndexFlow = qualityIndexFlow,
-                        qualityStatusFlow = qualityStatusFlow,
-                        qualityBitrateFlow = qualityBitrateFlow,
-                        options = qualityOptions,
-                        trialFlow = trialFlow,
-                        preferredIndexProvider = preferredQualityIndexProvider,
-                        pickerStatuses = qualityPickerStatuses,
-                        onSelect = onQualitySelect,
-                        maxHeightDp = qualityPickerMaxHeightDp,
-                        horizontalAlignment = Alignment.End,
-                    )
-                } else if (trailing != null) {
-                    Box { trailing() }
-                }
-            }
             }
         }
         return
@@ -731,7 +616,7 @@ fun PlayerPanelToggles(
     lyricsUnavailable: Boolean,
     onToggleLyrics: () -> Unit,
     onToggleQueue: () -> Unit,
-    onAddToLibrary: () -> Unit,
+    onAddToLibrary: (() -> Unit)?,
     toggleBtn: Dp,
     toggleIcon: Dp,
     modifier: Modifier = Modifier,
@@ -745,7 +630,8 @@ fun PlayerPanelToggles(
         Box(
             modifier = Modifier
                 .size(toggleBtn)
-                .clickable(enabled = !lyricsUnavailable) {
+                .semantics { selected = showLyrics && !lyricsUnavailable }
+                .clickable(enabled = !lyricsUnavailable, role = Role.Button) {
                     tick()
                     onToggleLyrics()
                 },
@@ -763,7 +649,8 @@ fun PlayerPanelToggles(
         Box(
             modifier = Modifier
                 .size(toggleBtn)
-                .clickable {
+                .semantics { selected = showQueue }
+                .clickable(role = Role.Button) {
                     tick()
                     onToggleQueue()
                 },
@@ -777,24 +664,35 @@ fun PlayerPanelToggles(
                 sizeDp = toggleIcon
             )
         }
-        Box(
-            modifier = Modifier
-                .size(toggleBtn)
-                .clickable {
-                    tick()
-                    onAddToLibrary()
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            PanelSelection(isInLibrary)
-            MetroIcon(
-                imageVector = if (isInLibrary) PlayerGlyphs.Saved else PlayerGlyphs.Add,
-                contentDescription = strings.addToLibraryButton,
-                tint = if (isInLibrary) LocalMetroColors.current.primary else LocalMetroColors.current.onBackground,
-                sizeDp = toggleIcon
-            )
+        if (onAddToLibrary != null) {
+            PlayerLibraryButton(isInLibrary, onAddToLibrary, toggleBtn, toggleIcon)
         }
         extraContent?.invoke(this)
+    }
+}
+
+@Composable
+internal fun PlayerLibraryButton(
+    saved: Boolean,
+    onClick: () -> Unit,
+    buttonSize: Dp = 48.dp,
+    iconSize: Dp = 24.dp,
+) {
+    val haptic = LocalHapticFeedback.current
+    Box(
+        Modifier.size(buttonSize).semantics { selected = saved }.clickable(role = Role.Button) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onClick()
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        PanelSelection(saved)
+        MetroIcon(
+            imageVector = if (saved) PlayerGlyphs.Saved else PlayerGlyphs.Add,
+            contentDescription = LocalStrings.current.addToLibraryButton,
+            tint = if (saved) LocalMetroColors.current.primary else LocalMetroColors.current.onBackground,
+            sizeDp = iconSize,
+        )
     }
 }
 

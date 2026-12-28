@@ -208,6 +208,10 @@ internal fun ColumnScope.PlayerCardExpanded(
     val context = LocalContext.current
     val standaloneKaraoke = ui.focusLyricsActive && geo.usesSideCover
     val unifiedLyrics = !geo.usesSideCover && ui.lyricsPanelSelected
+    // The floating dismiss button shares the header only in the normal two-pane layout.
+    val dismissSpace = if (geo.isWidePlayer && !geo.bigScreenActive) {
+        (TrayLayout.TOP_BAR_ACTION_START_DP + TrayLayout.TOP_BAR_ACTION_SIZE_DP).dp
+    } else 0.dp
     val exitFocus: () -> Unit = {
         ui.showKaraoke = false
         ui.lyricLocateTrigger++
@@ -251,6 +255,7 @@ internal fun ColumnScope.PlayerCardExpanded(
             onFontScaleStep = playerViewModel::stepLyricsFontScale,
             dynamicFontEnabled = showDynamicLyricFont,
             centeredLayout = geo.usesSideCover,
+            dismissSpace = dismissSpace,
             lyricPulseEnabled = motion.lyricPulse,
             trackKey = "${song.source}:${song.id}",
             karaoke = karaoke,
@@ -265,6 +270,7 @@ internal fun ColumnScope.PlayerCardExpanded(
             val s = song!!
             val heightClass = LocalHeightClass.current
             val tinyPlayer = !geo.usesSideCover && heightClass == HeightClass.Tiny
+            val libraryBesideTitle = geo.isWidePlayer && !geo.bigScreenActive
             // 底部切换行与 Tiny 顶栏使用同一组回调，保留歌词重试与收藏即时刷新行为。
             val onToggleLyricsAction: () -> Unit = {
                 val nowReady = lyricsReady
@@ -344,9 +350,9 @@ internal fun ColumnScope.PlayerCardExpanded(
                     onPlayNext = callbacks.onPlayNext,
                     onToggleLyrics = onToggleLyricsAction,
                     onToggleQueue = onToggleQueueAction,
-                    onAddToLibrary = onAddToLibraryAction,
+                    onAddToLibrary = if (libraryBesideTitle) null else onAddToLibraryAction,
                     // K05：控制条上那颗红心同样自己订阅（第二个、也是最后一个订阅点）。
-                    isInLibrary = rememberLibrarySaved(song.id),
+                    isInLibrary = if (libraryBesideTitle) false else rememberLibrarySaved(song.id),
                     isBufferingFlow = playerViewModel.isBuffering,
                     onSeek = { fraction ->
                         val dur = playerViewModel.duration.value
@@ -391,7 +397,7 @@ internal fun ColumnScope.PlayerCardExpanded(
                         {
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(PlayerLayout.CONTROLS_SIDE_BUTTON_DP.dp)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
@@ -458,7 +464,7 @@ internal fun ColumnScope.PlayerCardExpanded(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .padding(start = 16.dp, end = 16.dp + dismissSpace, top = 8.dp, bottom = 8.dp)
                                 .onGloballyPositioned {
                                     queueHeaderHeightPx = it.size.height.toFloat()
                                 },
@@ -468,6 +474,8 @@ internal fun ColumnScope.PlayerCardExpanded(
                                 strings.queueTitle,
                                 color = LocalMetroColors.current.onBackground,
                                 style = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
                             MetroIconButton(onClick = callbacks.onTogglePlayMode) {
@@ -552,6 +560,7 @@ internal fun ColumnScope.PlayerCardExpanded(
                     progress = progress,
                     onCoverRegionMeasured = onCoverRegionMeasured,
                     onSongInfoClick = callbacks.onSongInfoClick,
+                    libraryButton = { PlayerLibraryButton(rememberLibrarySaved(song.id), onAddToLibraryAction) },
                     playerPanels = playerPanels,
                     playerControls = playerControls,
                 )

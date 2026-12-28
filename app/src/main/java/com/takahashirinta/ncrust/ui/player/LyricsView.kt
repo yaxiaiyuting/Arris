@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.lyric.DynamicLyricFont
@@ -124,6 +125,7 @@ internal fun LyricsView(
     // 而不是竖屏的 0.36 —— 短面板下 0.36 看起来是歪的（见 LyricsPanelScroll.CENTER_FRACTION）。
     // 默认 false ⇒ 竖屏调用点的渲染位置一个像素都不动。
     centeredLayout: Boolean = false,
+    dismissSpace: Dp = 0.dp,
     karaoke: KaraokeControls? = null,
     onOpenKaraoke: (() -> Unit)? = null,
 ) {
@@ -155,7 +157,7 @@ internal fun LyricsView(
                 MetroText(strings.noLyrics, color = LocalMetroColors.current.onSurfaceVariant, style = TextStyle(fontSize = 18.sp))
             }
             if (enabled && onOpenKaraoke != null) {
-                Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 2.dp)) {
+                Box(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 8.dp + dismissSpace)) {
                     KaraokeButton(PlayerGlyphs.Karaoke, strings.playerUi.karaoke.enter, onOpenKaraoke)
                 }
             }
@@ -512,7 +514,7 @@ internal fun LyricsView(
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 8.dp),
+                    .padding(end = 8.dp + dismissSpace),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // v3.3.0 · 9：分享歌词。放在 A- / A+ 左边（先于字号调节）——

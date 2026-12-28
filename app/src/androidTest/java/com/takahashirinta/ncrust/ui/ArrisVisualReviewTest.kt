@@ -61,6 +61,8 @@ import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.ui.screen.OfflineLibraryTab
 import com.takahashirinta.ncrust.ui.screen.OfflineCacheManagerDialog
 import com.takahashirinta.ncrust.library.SearchHistoryManager
+import com.takahashirinta.ncrust.lyric.LrcLine
+import com.takahashirinta.ncrust.lyric.LrcWord
 import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.network.SongItem
 import com.takahashirinta.ncrust.network.model.AlbumItem
@@ -68,6 +70,7 @@ import com.takahashirinta.ncrust.network.model.ArtistItem
 import com.takahashirinta.ncrust.ui.components.*
 import com.takahashirinta.ncrust.ui.player.PlayerCard
 import com.takahashirinta.ncrust.ui.player.PlayerCardCallbacks
+import com.takahashirinta.ncrust.ui.player.PlayerLayout
 import com.takahashirinta.ncrust.ui.player.motion.MotionPrefs
 import com.takahashirinta.ncrust.ui.screen.HomeScreen
 import com.takahashirinta.ncrust.ui.screen.RecognizeScreen
@@ -987,6 +990,117 @@ class ArrisVisualReviewTest {
 
     @Test fun playerCoverAndTitleLight() = player(false, 1f)
     @Test fun playerCoverAndTitleLargeFont() = player(true, 1.5f)
+
+    @Test fun expandedLyricsAndQueueDark() = reviewPlaybackPanels(dark = true, large = false)
+    @Test fun expandedLyricsAndQueueLight() = reviewPlaybackPanels(dark = false, large = false)
+    @Test fun expandedLyricsAndQueueWithCover() = reviewPlaybackPanels(dark = true, large = true)
+
+    /** Real PlayerCard, with a local cover, paused time and no media requests or library writes. */
+    private fun reviewPlaybackPanels(dark: Boolean, large: Boolean) {
+        assumeFalse(NetworkAvailability.isOnline(compose.activity))
+        val vm = (compose.activity.application as NcrustApplication).playback
+        val strings = if (large) en else zhCN
+        val palette = if (large) {
+            val pixels = IntArray(32 * 32) { if (it % 32 < 24) 0xff813d93.toInt() else 0xff33294b.toInt() }
+            checkNotNull(CoverThemeExtractor.extractBoth(pixels, 32, 32)).forMode(dark)
+        } else null
+        val tracks = listOf("松间小路", "午夜的站台", "Friday at the Observatory", "海风来信").mapIndexed { i, name ->
+            song.copy(id = -970_101L - i, name = name)
+        }
+        val lyrics = listOf("车窗外的树影", "从白墙边掠过", "只剩远处的灯", "陪着夜班车", "转过那道弯").mapIndexed { i, line ->
+            val t = 1_000L + i * 5_000L
+            LrcLine(t, line, line.mapIndexed { n, c -> LrcWord(t + 560L * n, 560L, c.toString(), n, n + 1) },
+                endMs = t + line.length * 560L)
+        }
+        val captions = listOf("Shadows outside the window", "Slip past a white wall", "Only a distant light",
+            "Keeps the night bus company", "Around the bend")
+        val events = mutableListOf<String>()
+        val actions = PlayerCardCallbacks(
+            onPlayPause = { events.add("play"); vm.showPause.value = !vm.showPause.value },
+            onPlayPrevious = { events.add("prev") }, onPlayNext = { events.add("next") },
+            onPlayFromQueue = { events.add("queue-$it") }, onDismiss = { events.add("dismiss") },
+            onClearQueue = { events.add("clear") },
+        )
+        val restore = mutableListOf<() -> Unit>()
+        fun <T> fixture(flow: MutableStateFlow<T>, value: T) {
+            val old = flow.value
+            restore.add { flow.value = old }
+            flow.value = value
+        }
+        val originalScale = vm.lyricsFontScale.value
+        try {
+            compose.runOnUiThread {
+                vm.lyricsFontScale.value = 1f
+                fixture(vm.showPause, false)
+                fixture(vm.currentPosition, 12_720L)
+                fixture(vm.duration, 208_000L)
+                fixture(vm.progress, 12_720f / 208_000)
+                fixture(vm.lyrics, lyrics)
+                fixture(vm.translatedLyrics, lyrics.mapIndexed { i, l -> LrcLine(l.timeMs, captions[i]) })
+                fixture(vm.showLyricsTranslation, true)
+                fixture(vm.lyricsLoading, false)
+                fixture(vm.lyricsSongId, tracks[1].id)
+            }
+            show(dark, if (large) 1.5f else 1f, palette = palette) {
+                CompositionLocalProvider(LocalStrings provides strings) {
+                    val density = LocalDensity.current
+                    BoxWithConstraints {
+                        val height = with(density) { maxHeight.toPx() }
+                        PlayerCard(song = tracks[1], playerViewModel = vm, isPlaying = false,
+                            screenHeightPx = height, totalDragDistancePx = height,
+                            progress = remember { Animatable(1f) }, playbackQueue = tracks,
+                            currentQueueIndex = 1, playMode = 0, callbacks = actions)
+                    }
+                }
+            }
+            val suffix = "$dark-$large"
+            screenshot("split-$suffix")
+            fun button(label: String) = compose.onNodeWithContentDescription(label).assertIsDisplayed().assertHasClickAction()
+            fun tap(label: String) = button(label).performTouchInput { click() }
+            fun checkDismissArea(label: String) {
+                val dismiss = button(strings.collapsePlayer).fetchSemanticsNode().boundsInRoot
+                val adjacent = button(label).fetchSemanticsNode().boundsInRoot
+                assertTrue("$label overlaps collapse ($adjacent vs $dismiss)", !adjacent.overlaps(dismiss))
+            }
+            checkDismissArea(strings.lyricsFontLarger)
+            tap(strings.lyricsFontLarger)
+            compose.runOnIdle { assertTrue(vm.lyricsFontScale.value > 1f) }
+            tap(strings.lyricsFontSmaller)
+            compose.runOnIdle { assertEquals(1f, vm.lyricsFontScale.value, 0.001f) }
+            fun verifyTransport() {
+                val wide = compose.activity.resources.configuration.screenWidthDp >= PlayerLayout.WIDE_BREAKPOINT_DP
+                val side = if (wide) 48.dp else 44.dp
+                button(strings.prevButton).assertWidthIsAtLeast(side)
+                button(strings.playButton).assertWidthIsAtLeast(48.dp)
+                button(strings.nextButton).assertWidthIsAtLeast(side)
+            }
+            verifyTransport()
+            button(strings.lyricsButton).assertIsSelected()
+            button(strings.addToLibraryButton)
+            tap(strings.nextButton)
+            tap(strings.prevButton)
+            tap(strings.playButton)
+            tap(strings.pauseButton)
+            compose.runOnIdle { assertEquals(listOf("next", "prev", "play", "play"), events) }
+            tap(strings.queueButton)
+            screenshot("split-queue-$suffix")
+            compose.onNodeWithText(strings.queueTitle).assertIsDisplayed()
+            button(strings.queueButton).assertIsSelected()
+            checkDismissArea(strings.clearQueue)
+            tap(strings.clearQueue)
+            compose.runOnIdle { assertEquals("clear", events.last()) }
+            verifyTransport()
+            tap(strings.lyricsButton)
+            compose.onNode(hasText(lyrics[2].text) and isSelected() and hasClickAction()).assertIsDisplayed()
+            tap(strings.collapsePlayer)
+            compose.runOnIdle { assertEquals(listOf("next", "prev", "play", "play", "clear", "dismiss"), events) }
+        } finally {
+            compose.runOnUiThread {
+                vm.setLyricsFontScale(originalScale)
+                restore.asReversed().forEach { it() }
+            }
+        }
+    }
 
     @Test fun darkPlayerUsesTheColorExtractedFromALocalSampleForPlay() {
         val sample = IntArray(32 * 32) { if (it % 32 < 24) 0xff813d93.toInt() else 0xff33294b.toInt() }

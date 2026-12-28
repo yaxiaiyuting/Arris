@@ -290,6 +290,7 @@ internal fun PlayerCardWideLayout(
     progress: Animatable<Float, AnimationVector1D>,
     onCoverRegionMeasured: (center: Offset, sizePx: Float) -> Unit,
     onSongInfoClick: () -> Unit,
+    libraryButton: @Composable () -> Unit,
     playerPanels: @Composable (Modifier) -> Unit,
     playerControls: @Composable () -> Unit,
 ) {
@@ -326,32 +327,36 @@ internal fun PlayerCardWideLayout(
             }
             // 歌名 / 歌手 + 控件：限宽居中，与封面成组（单栏时不再铺满整宽显得散）。
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(
+                Row(
                     modifier = Modifier
-                        .testTag("player.cover.title")
                         .widthIn(max = 560.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp)
-                        .graphicsLayer { alpha = ((progress.value - 0.7f) / 0.3f).coerceIn(0f, 1f) }
-                        .clickable { onSongInfoClick() }
+                        .padding(start = 16.dp, end = 8.dp)
+                        .graphicsLayer { alpha = ((progress.value - 0.7f) / 0.3f).coerceIn(0f, 1f) },
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    MetroText(
-                        song.name,
-                        color = LocalMetroColors.current.onBackground,
-                        style = LocalMetroTypography.current.titleLarge.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.35).sp,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    // v2.1.0 · F：音源角标（宽屏左栏，两个音源都标）。
-                    ArtistLineWithSource(
-                        song = song,
-                        color = LocalMetroColors.current.onSurfaceVariant,
-                        style = LocalMetroTypography.current.bodyMedium,
-                        badgeStyle = LocalMetroTypography.current.bodySmall
-                    )
+                    Column(
+                        Modifier.weight(1f).testTag("player.cover.title").clickable(onClick = onSongInfoClick),
+                    ) {
+                        MetroText(
+                            song.name,
+                            color = LocalMetroColors.current.onBackground,
+                            style = LocalMetroTypography.current.titleLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.35).sp,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        // v2.1.0 · F：音源角标（宽屏左栏，两个音源都标）。
+                        ArtistLineWithSource(
+                            song = song,
+                            color = LocalMetroColors.current.onSurfaceVariant,
+                            style = LocalMetroTypography.current.bodyMedium,
+                            badgeStyle = LocalMetroTypography.current.bodySmall
+                        )
+                    }
+                    libraryButton()
                 }
             }
             Spacer(Modifier.height(12.dp))

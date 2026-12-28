@@ -195,22 +195,21 @@ class ControlsBarBudgetTest {
     private val phoneLandscapeDp = 640f
 
     @Test
-    fun `真机平板竖屏——4 个左键时音质片必须让位`() {
-        // 352dp 装不下 4×40 + 142 + 72 = 374dp ⇒ 不挂音质片，但左组与传输组都留得住。
+    fun `实测平板竖屏——收藏移到歌名旁后仍要给播放三键留位`() {
+        // 352dp 需要放下左右边距、三个面板按钮和播放三键。
         assertFalse(
             PlayerLayout.qualityChipFits(
                 availableWidthDp = tabletPortraitDp,
-                sideButtonCount = PlayerLayout.sideButtonCount(bigScreenEntryVisible = true),
+                sideButtonCount = PlayerLayout.sideButtonCount(bigScreenEntryVisible = true, libraryInRow = false),
             )
         )
     }
 
     @Test
     fun `真机平板竖屏——让位后剩下的两组确实放得下`() {
-        // 把音质片摘掉之后，左组 + 传输组 = 160 + 142 = 302 ≤ 352 - 16 = 336 ⇒ 放得下。
         // 这条是上一条的**互补断言**：只说「音质片让位」不够，
-        // 还要证明让位之后 ⤢ 那 40dp 真的在预算之内。
-        val left = PlayerLayout.CONTROLS_SIDE_BUTTON_DP * 4
+        // 还要证明让位之后 ⤢ 那 48dp 真的在预算之内。
+        val left = PlayerLayout.CONTROLS_SIDE_BUTTON_DP * 3
         val usable = tabletPortraitDp - PlayerLayout.CONTROLS_HORIZONTAL_PADDING_DP
         assertTrue(left + PlayerLayout.CONTROLS_TRANSPORT_DP <= usable)
     }
@@ -222,7 +221,7 @@ class ControlsBarBudgetTest {
                 "width=$width 应该放得下",
                 PlayerLayout.qualityChipFits(
                     availableWidthDp = width,
-                    sideButtonCount = PlayerLayout.sideButtonCount(bigScreenEntryVisible = true),
+                    sideButtonCount = PlayerLayout.sideButtonCount(bigScreenEntryVisible = true, libraryInRow = false),
                 )
             )
         }
@@ -230,12 +229,11 @@ class ControlsBarBudgetTest {
 
     @Test
     fun `没有 ⤢ 时（手机）预算更宽裕——手机竖屏 360dp 也放得下`() {
-        // 手机竖屏 360dp：3×40 + 142 + 72 = 334 > 344? 不 —— 344 是可用宽，
         // 334 ≤ 344 ⇒ 放得下。这条钉住「本版的让位规则**没有**顺手改掉手机的既有行为」。
         assertTrue(
             PlayerLayout.qualityChipFits(
                 availableWidthDp = 360f,
-                sideButtonCount = PlayerLayout.sideButtonCount(bigScreenEntryVisible = false),
+                sideButtonCount = PlayerLayout.sideButtonCount(bigScreenEntryVisible = false, libraryInRow = false),
             )
         )
     }
@@ -251,8 +249,20 @@ class ControlsBarBudgetTest {
     }
 
     @Test
-    fun `sideButtonCount 只有 3 与 4 两格`() {
-        assertEquals(3, PlayerLayout.sideButtonCount(bigScreenEntryVisible = false))
-        assertEquals(4, PlayerLayout.sideButtonCount(bigScreenEntryVisible = true))
+    fun `按实际挂载的面板开关和收藏键计算宽度`() {
+        assertEquals(2, PlayerLayout.sideButtonCount(bigScreenEntryVisible = false, libraryInRow = false))
+        assertEquals(3, PlayerLayout.sideButtonCount(bigScreenEntryVisible = true, libraryInRow = false))
+        assertEquals(3, PlayerLayout.sideButtonCount(bigScreenEntryVisible = false, libraryInRow = true))
+    }
+
+    @Test
+    fun `最窄横屏分栏仍能完整容纳上一首与下一首`() {
+        val phoneButtons = PlayerLayout.sideButtonCount(bigScreenEntryVisible = false, libraryInRow = false)
+        for (screen in listOf(600f, 640f, 800f)) {
+            val pane = screen * PlayerLayout.wideLeftFraction(true, 1f)
+            assertTrue(PlayerLayout.remainingControlsWidthDp(pane, phoneButtons) >= 0)
+        }
+        assertTrue(PlayerLayout.remainingControlsWidthDp(264f, 3) < 0)
+        assertTrue(PlayerLayout.remainingControlsWidthDp(336f, 3) < PlayerLayout.CONTROLS_SIDE_BUTTON_DP)
     }
 }

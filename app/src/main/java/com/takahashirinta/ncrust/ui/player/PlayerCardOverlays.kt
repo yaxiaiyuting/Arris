@@ -228,11 +228,11 @@ internal fun PlayerCardDismissButton(
             // 与顶栏的 56dp 是两份定义，改了任何一处都会错开）。
             .height(TrayLayout.TOP_BAR_HEIGHT_DP.dp)
             .graphicsLayer { alpha = ((progress.value - 0.7f) / 0.3f).coerceIn(0f, 1f) }
-            .padding(end = 8.dp),
+            .padding(end = TrayLayout.TOP_BAR_ACTION_START_DP.dp),
         contentAlignment = Alignment.CenterEnd
     ) {
         if (dismissEnabled) {
-            MetroIconButton(onClick = onDismiss) {
+            MetroIconButton(onClick = onDismiss, touchTargetDp = TrayLayout.TOP_BAR_ACTION_SIZE_DP.dp) {
                 MetroIcon(
                     PlayerGlyphs.Dismiss,
                     strings.collapsePlayer,
