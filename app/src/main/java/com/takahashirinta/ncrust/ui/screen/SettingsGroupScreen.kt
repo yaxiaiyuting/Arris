@@ -74,6 +74,7 @@ import com.takahashirinta.ncrust.ui.components.arrisAccentInk
 import com.takahashirinta.ncrust.ui.theme.AppShapes
 import com.takahashirinta.ncrust.ui.i18n.LanguagePreset
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.i18n.browse
 import com.takahashirinta.ncrust.ui.i18n.UpdateStrings
 import com.takahashirinta.ncrust.ui.i18n.Strings
 import com.takahashirinta.ncrust.ui.i18n.formatCacheBytes
@@ -845,13 +846,13 @@ private fun SettingsPreferenceGroupPage(
                                 }
                             )
                             // OfflineAudioCache.setMaxMb()（唯一写入口；上限在**下次启动**生效，
-                            // 淘汰器构造时固化 —— 提示文案见 offlineCacheLimitHint）
+                            // 淘汰器构造时固化 —— 提示文案见 browse.cacheLimitHint）
                             "offline_cache_mb" -> MetroDropdownRow(
                                 label = strings.offlineCacheLimitLabel,
                                 selectedIndex = SettingsRegistry.OFFLINE_CACHE_MB_CHOICES
                                     .indexOf(offlineCacheMb).coerceAtLeast(0),
                                 options = offlineCacheOptions,
-                                hint = strings.offlineCacheLimitHint,
+                                hint = strings.browse.cacheLimitHint,
                                 onSelect = { index ->
                                     SettingsRegistry.OFFLINE_CACHE_MB_CHOICES.getOrNull(index)?.let { mb ->
                                         offlineCacheMb = mb

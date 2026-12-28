@@ -78,6 +78,7 @@ import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineTrack
 import com.takahashirinta.ncrust.ui.components.appCoverFrame
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.i18n.browse
 import com.takahashirinta.ncrust.ui.i18n.Strings
 import com.takahashirinta.ncrust.ui.i18n.formatCacheBytes
 import com.takahashirinta.ncrust.ui.theme.AppShapes
@@ -263,7 +264,7 @@ internal fun OfflineCacheManagerDialog(
                     )
                 }
                 MetroText(
-                    strings.offlineCacheLimitHint,
+                    strings.browse.cacheLimitHint,
                     color = metro.onSurfaceVariant,
                     style = TextStyle(fontSize = 12.sp),
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
