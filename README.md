@@ -12,8 +12,8 @@
 
 **Arris 是 [GuitaristRin/Ncrust](https://github.com/GuitaristRin/Ncrust) 的 GPLv3 fork（v3.4.8 起改名），由 [yaxiaiyuting](https://github.com/yaxiaiyuting) 维护。上游原始代码以 MIT 许可发布，本 fork 的修改与新增部分以 GPLv3 分发。**
 
-[![Version](https://img.shields.io/badge/version-4.1.15--gpl-brightgreen?style=flat-square)](https://github.com/yaxiaiyuting/Arris/releases)
-[![APK](https://img.shields.io/badge/APK-10.46%20MiB-blue?style=flat-square)](https://github.com/yaxiaiyuting/Arris/releases)
+[![Version](https://img.shields.io/badge/version-4.2.0--gpl-brightgreen?style=flat-square)](https://github.com/yaxiaiyuting/Arris/releases)
+[![APK](https://img.shields.io/badge/APK-10.60%20MiB-blue?style=flat-square)](https://github.com/yaxiaiyuting/Arris/releases)
 [![API](https://img.shields.io/badge/API-29%2B-green?style=flat-square&logo=android)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-purple?style=flat-square&logo=kotlin)](https://kotlinlang.org)
 [![Compose](https://img.shields.io/badge/Compose-BOM%202024.12-blue?style=flat-square&logo=jetpackcompose)](https://developer.android.com/jetpack/compose)
@@ -38,6 +38,7 @@
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| **4.2.0** | 2026-12-29 | 界面重绘（唱片 + 声波统一五个主页面、深色音乐库/播放页/底栏、封面色柔光）、全新桌面小组件（唱片卡 / 歌词横条 / 快捷方式 / 四档歌词模式）、播放链路与账号网络加固、八语言进度读屏 |
 | **4.1.15** | 2026-12-11 | 熄屏 + 耳机间歇掉播：一次 10s 读超时不再清空整首（瞬时错误按 1/2/4/8/16/30s 重试，403 立刻重取链）、卡顿自愈不与 loader 抢、出声不再清零复活退避、熄屏强制关 offload 以持续持锁；主线并入源码重构线（车机离线队列 / 换网取链 / 续播断点） |
 | **4.1.14** | 2026-11-27 | 后台复活链路加固：网络恢复后 2 秒内自动重试（实测 1.5s 恢复播放）、退避不再被「重推同一首」清零、播放启停日志带上 reason/suppression |
 | **4.1.13** | 2026-11-25 | 修 4.1.12 搜索页筛选档浮在结果行上（`只看 ncm/qm/B站` 压住第一行）；其余同 4.1.12，**4.1.12 请跳过** |
@@ -405,6 +406,7 @@ app/src/main/java/com/takahashirinta/ncrust/
 
 | 版本 | 日期 | 内容 |
 |---|---|---|
+| v4.2.0-gpl | 2026-12-29 | **界面重绘 + 桌面小组件**：深色音乐库/播放页/底栏换新（墨色 + 薄荷绿，月夜封套），五个主页面统一「唱片 + 声波」；全新桌面唱片卡（按尺寸自适应、逐字歌词、进度）与两格歌词横条、快捷方式；「我的 → 桌面小组件」四档歌词模式；播放链路加固一批（前台服务核对、缓冲暂停入口、断流快速回填、长失焦补链）；八语言进度读屏与大字布局修复 |
 | v4.1.14-gpl | 2026-11-27 | **复活链路加固**：服务订阅网络变化，路由 online 即清退避 ⇒ 恢复网络后 2 秒内重试（实测 1.5s 恢复）；`updateTrackMetadata` 只在曲目身份变化时清复活计数（原先把同一首的重推也当换歌，退避永远停在 15s）；`playWhenReady` 日志带 reason 名称 + suppression + state，并单独记录 suppression 变化 |
 | v4.1.13-gpl | 2026-11-25 | **修搜索页筛选档浮在结果行上**：v4.1.12 把搜索页的 `when` 包进 `Box` 后兄弟节点变成叠放，筛选档压住第一行结果；改成 Box 内再包一层 Column 恢复竖排。内容与 4.1.12 相同 |
 | v4.1.12-gpl | 2026-11-25 | **库页表头随拖动收起**（整块高度缩 + 上滑出 + 裁顶边，不是压扁；惯性段参与收起、手势结束按甩动方向吸附到两端）；**单曲 tab 本地搜索**（只过滤已收藏、三段分别匹配、多词 AND、不带 Locale）与显式**「加载更多」**；**艺人页单曲最多 200 首**（改走 `/eapi/v1/artist/songs` 按艺人 id 分页，回落名字搜索）；**识曲结果点按即播/长按搜索**；**下拉刷新指示器改悬浮层**（不再挤进列表）；**后台死掉时服务自己重新取链续播**（15 秒判死 + 不设次数上限的退避 + 30 分钟窗口） |
