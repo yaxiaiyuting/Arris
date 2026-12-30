@@ -1075,7 +1075,10 @@ class PlaybackService : MediaLibraryService() {
                 val itemIdentity = trackForMediaId(mediaItem.mediaId)
                 val itemSource = itemIdentity?.source
                 val itemSongId = itemIdentity?.id
-                if (itemSongId != mediaSongId || itemSource?.key != mediaSourceKey) resetPlaybackRecovery()
+                if (itemSongId != mediaSongId || itemSource?.key != mediaSourceKey) {
+                    resetTogetherPlaybackSpeed()
+                    resetPlaybackRecovery()
+                }
                 failedPlayback = null
                 checkpoint.reset(player.currentPosition.coerceAtLeast(0L))
                 if (auto && itemSongId != null && itemSongId > 0L) {
@@ -3055,20 +3058,60 @@ class PlaybackService : MediaLibraryService() {
         return parsedMediaTrack
     }
 
+    private var lastTogetherSeekElapsedMs: Long = -100_000L
+    private var togetherSpeedAdjusted: Boolean = false
+
+    internal fun resetTogetherPlaybackSpeed() {
+        if (!togetherSpeedAdjusted) return
+        togetherSpeedAdjusted = false
+        if (player.playbackParameters.speed != 1f || player.playbackParameters.pitch != 1f) {
+            player.playbackParameters = androidx.media3.common.PlaybackParameters(1f, 1f)
+        }
+    }
+
     /** Called on the player thread; a remote snapshot must not control a different or idle item. */
     internal fun applyTogetherTransport(
         track: com.takahashirinta.ncrust.source.TrackKey,
         positionMs: Long,
         playing: Boolean,
         align: Boolean = false,
+        hostJumped: Boolean = false,
     ): Boolean {
         if (playingTrackKey() != track || player.playbackState == Player.STATE_IDLE) return false
-        val target = positionMs.coerceIn(0, player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
-        val drift = kotlin.math.abs(target - player.currentPosition)
-        if ((align && drift > 500L) || drift > 5_000L || player.playbackState == Player.STATE_ENDED && playing) {
-            player.seekTo(target)
+        if (align && playing && player.playbackState == Player.STATE_BUFFERING) {
+            if (!player.playWhenReady) player.playWhenReady = true
+            return false
         }
-        if (!playing) resetPlaybackRecovery()
+        val target = positionMs.coerceIn(0L, player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+        val signedDrift = target - player.currentPosition
+        val absDrift = kotlin.math.abs(signedDrift)
+        val nowElapsed = SystemClock.elapsedRealtime()
+
+        if (player.playbackState == Player.STATE_ENDED && playing) {
+            resetTogetherPlaybackSpeed()
+            lastTogetherSeekElapsedMs = nowElapsed
+            player.seekTo(target)
+        } else if (absDrift > 4_500L) {
+            if (hostJumped || ((nowElapsed - lastTogetherSeekElapsedMs) >= 5_000L && player.playbackState != Player.STATE_BUFFERING)) {
+                resetTogetherPlaybackSpeed()
+                lastTogetherSeekElapsedMs = nowElapsed
+                player.seekTo(target)
+            }
+        } else if (playing && player.playbackState == Player.STATE_READY) {
+            if (absDrift <= 300L) {
+                resetTogetherPlaybackSpeed()
+            } else {
+                val desiredSpeed = (1f + (signedDrift / 2_500f).coerceIn(-1f, 1f) * 0.04f).coerceIn(0.96f, 1.04f)
+                if (kotlin.math.abs(desiredSpeed - player.playbackParameters.speed) >= 0.005f) {
+                    player.playbackParameters = androidx.media3.common.PlaybackParameters(desiredSpeed, 1f)
+                    togetherSpeedAdjusted = true
+                }
+            }
+        }
+        if (!playing) {
+            resetTogetherPlaybackSpeed()
+            resetPlaybackRecovery()
+        }
         if (player.playWhenReady != playing) player.playWhenReady = playing
         return true
     }
@@ -4928,6 +4971,7 @@ class PlaybackService : MediaLibraryService() {
         // they must survive a service stop/restart cycle (e.g. stopSelf then play again).
         // ViewModel.onCleared() is responsible for clearing them when the ViewModel dies.
         currentArtwork = null
+        resetTogetherPlaybackSpeed()
         mediaSession?.release()
         player.release()
         // R2：显式停掉 PCM 需求监听，避免已销毁的服务继续持有 snapshot observer。

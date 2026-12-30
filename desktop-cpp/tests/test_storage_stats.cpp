@@ -708,6 +708,82 @@ private slots:
         QCOMPARE(reloaded.visibleSongs().size(), size_t{1501});
         QVERIFY(reloaded.isLiked(removed.trackKey()));
     }
+
+    void playlistImportAndBatchSavePreserveForwardOrder() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        const SongItem s1 = makeNcmSong(101, "First", "Artist", 180000);
+        const SongItem s2 = makeNcmSong(102, "Second", "Artist", 180000);
+        const SongItem s3 = makeNcmSong(103, "Third", "Artist", 180000);
+        const SongItem s4 = makeNcmSong(104, "Fourth", "Artist", 180000);
+        const SongItem existing = makeNcmSong(999, "Existing", "Artist", 180000);
+
+        // SavedSongsStore: forward order for brand-new batch
+        {
+            const QString ssPath = tmp.filePath(QStringLiteral("order_saved.json"));
+            SavedSongsStore store(ssPath);
+            QCOMPARE(store.addSongs({s1, s2, s3, s4}, 1000), 4);
+            auto vis = store.visibleSongs();
+            QCOMPARE(vis.size(), size_t{4});
+            QCOMPARE(vis[0].id, int64_t{101});
+            QCOMPARE(vis[1].id, int64_t{102});
+            QCOMPARE(vis[2].id, int64_t{103});
+            QCOMPARE(vis[3].id, int64_t{104});
+
+            SavedSongsStore reloaded(ssPath);
+            QVERIFY(reloaded.load());
+            vis = reloaded.visibleSongs();
+            QCOMPARE(vis.size(), size_t{4});
+            QCOMPARE(vis[0].id, int64_t{101});
+            QCOMPARE(vis[1].id, int64_t{102});
+            QCOMPARE(vis[2].id, int64_t{103});
+            QCOMPARE(vis[3].id, int64_t{104});
+        }
+
+        // SavedSongsStore: resurrecting tombstoned tracks added in reverse keeps forward order at head
+        {
+            const QString ssPath = tmp.filePath(QStringLiteral("order_tombstone.json"));
+            SavedSongsStore store(ssPath);
+            QVERIFY(store.addSong(existing, 1000));
+            QVERIFY(store.addSong(s3, 1001));
+            QVERIFY(store.addSong(s2, 1002));
+            QVERIFY(store.removeSong(s3.trackKey()));
+            QVERIFY(store.removeSong(s2.trackKey()));
+
+            QCOMPARE(store.addSongs({s1, s2, s3, s4}, 2000), 4);
+            auto vis = store.visibleSongs();
+            QCOMPARE(vis.size(), size_t{5});
+            QCOMPARE(vis[0].id, int64_t{101});
+            QCOMPARE(vis[1].id, int64_t{102});
+            QCOMPARE(vis[2].id, int64_t{103});
+            QCOMPARE(vis[3].id, int64_t{104});
+            QCOMPARE(vis[4].id, int64_t{999});
+        }
+
+        // LocalPlaylistStore: addTracks preserves forward order before and after reload
+        {
+            const QString lpPath = tmp.filePath(QStringLiteral("order_playlists.json"));
+            LocalPlaylistStore store(lpPath);
+            const auto pl = store.createPlaylist("Imported", 1000);
+            QVERIFY(store.addTracks(pl.key, {s1, s2, s3, s4}, 1001));
+            auto vis = store.visibleTracks(pl.key);
+            QCOMPARE(vis.size(), size_t{4});
+            QCOMPARE(vis[0].trackKey.id, int64_t{101});
+            QCOMPARE(vis[1].trackKey.id, int64_t{102});
+            QCOMPARE(vis[2].trackKey.id, int64_t{103});
+            QCOMPARE(vis[3].trackKey.id, int64_t{104});
+
+            LocalPlaylistStore reloaded(lpPath);
+            QVERIFY(reloaded.load());
+            vis = reloaded.visibleTracks(pl.key);
+            QCOMPARE(vis.size(), size_t{4});
+            QCOMPARE(vis[0].trackKey.id, int64_t{101});
+            QCOMPARE(vis[1].trackKey.id, int64_t{102});
+            QCOMPARE(vis[2].trackKey.id, int64_t{103});
+            QCOMPARE(vis[3].trackKey.id, int64_t{104});
+        }
+    }
 };
 
 QTEST_MAIN(TestStorageStats)

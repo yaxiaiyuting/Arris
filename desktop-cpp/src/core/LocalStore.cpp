@@ -943,48 +943,42 @@ int SavedSongsStore::addSongs(const std::vector<SongItem>& songs, int64_t nowMs)
     }
 
     int addedCount = 0;
-    bool anyChanged = false;
     std::vector<SavedSongEntry> prepended;
     prepended.reserve(songs.size());
-    std::unordered_set<TrackKey, TrackKeyHash> newlyPrepended;
-    newlyPrepended.reserve(songs.size() * 2 + 1);
+    std::unordered_set<TrackKey, TrackKeyHash> promotedKeys;
+    promotedKeys.reserve(songs.size() * 2 + 1);
 
     for (const auto& song : songs) {
         if (song.id <= 0) continue;
         const TrackKey key = song.trackKey();
+        if (promotedKeys.find(key) != promotedKeys.end()) continue;
         const auto it = indexByKey.find(key);
-        if (it == indexByKey.end()) {
-            if (!newlyPrepended.insert(key).second) continue;
-            SavedSongEntry fresh;
-            fresh.trackKey = key;
-            fresh.origin = SavedSongOrigin::Local;
-            fresh.addedAt = ts;
-            fresh.tombstoned = false;
-            fresh.song = song;
-            prepended.push_back(std::move(fresh));
-            ++addedCount;
-            anyChanged = true;
-        } else {
-            SavedSongEntry& existing = m_entries[it->second];
-            if (existing.tombstoned) {
-                existing.tombstoned = false;
-                existing.origin = SavedSongOrigin::Local;
-                existing.addedAt = ts;
-                existing.song = song;
-                ++addedCount;
-                anyChanged = true;
-            }
+        if (it != indexByKey.end() && !m_entries[it->second].tombstoned) {
+            continue; // Already live: idempotent, keep existing order and origin
         }
+        SavedSongEntry fresh;
+        fresh.trackKey = key;
+        fresh.origin = SavedSongOrigin::Local;
+        fresh.addedAt = ts;
+        fresh.tombstoned = false;
+        fresh.song = song;
+        prepended.push_back(std::move(fresh));
+        promotedKeys.insert(key);
+        ++addedCount;
     }
 
-    if (anyChanged) {
-        if (!prepended.empty()) {
-            std::vector<SavedSongEntry> merged;
-            merged.reserve(prepended.size() + m_entries.size());
-            for (auto& e : prepended) merged.push_back(std::move(e));
-            for (auto& e : m_entries) merged.push_back(std::move(e));
-            m_entries = std::move(merged);
+    if (!prepended.empty()) {
+        std::vector<SavedSongEntry> merged;
+        merged.reserve(prepended.size() + m_entries.size());
+        for (auto& e : prepended) {
+            merged.push_back(std::move(e));
         }
+        for (auto& e : m_entries) {
+            if (promotedKeys.find(e.trackKey) == promotedKeys.end()) {
+                merged.push_back(std::move(e));
+            }
+        }
+        m_entries = std::move(merged);
         rebuildLikedIndex();
         save();
     }

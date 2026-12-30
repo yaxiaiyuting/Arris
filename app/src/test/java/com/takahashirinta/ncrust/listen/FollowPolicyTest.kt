@@ -54,4 +54,21 @@ class FollowPolicyTest {
         assertFalse(FollowPolicy.needsTransportFix(snap("歌", 1, playing = true), snap("歌", 1, playing = true)))
         assertFalse(FollowPolicy.needsTransportFix(null, snap("歌", 1, playing = false)))
     }
+
+    @Test
+    fun `livePositionMs 仅在播放态且带接收时间戳时平滑外推并限制在 5 秒内`() {
+        val playing = PlaybackSnapshot(
+            title = "歌", artist = "", positionMs = 10_000L, playing = true,
+            songId = 1L, receivedElapsedMs = 1_000L,
+        )
+        assertTrue(playing.livePositionMs(2_500L) == 11_500L)
+        assertTrue(playing.livePositionMs(9_000L) == 15_000L)
+        assertTrue(playing.livePositionMs(500L) == 10_000L)
+
+        val paused = playing.copy(playing = false)
+        assertTrue(paused.livePositionMs(2_500L) == 10_000L)
+
+        val noStamp = playing.copy(receivedElapsedMs = 0L)
+        assertTrue(noStamp.livePositionMs(2_500L) == 10_000L)
+    }
 }

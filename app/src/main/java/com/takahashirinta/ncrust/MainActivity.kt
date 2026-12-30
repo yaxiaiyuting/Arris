@@ -1180,7 +1180,7 @@ private fun MainScreen(
                     title = title,
                     artist = playerViewModel.currentSongArtist.value.orEmpty(),
                     positionMs = playerViewModel.currentPosition.value,
-                    playing = playerViewModel.isPlaying.value,
+                    playing = playerViewModel.isPlaying.value || playerViewModel.showPause.value,
                     // 带上平台 ID 与音源：成员据此**按 id 精确起播**，
                     // 不必靠标题搜索（那正是「连上了但不同步」的根因之一）。
                     songId = playerViewModel.currentSongId.value,
@@ -1344,6 +1344,12 @@ private fun MainScreen(
                 }
             }
 
+            override fun onLeaveRoom() {
+                handler.post {
+                    com.takahashirinta.ncrust.player.PlaybackService.instance?.resetTogetherPlaybackSpeed()
+                }
+            }
+
             private fun sameRequest(
                 first: com.takahashirinta.ncrust.listen.PlaybackSnapshot?,
                 second: com.takahashirinta.ncrust.listen.PlaybackSnapshot,
@@ -1406,8 +1412,9 @@ private fun MainScreen(
                 val local = com.takahashirinta.ncrust.player.PlaybackService.instance?.playingTrackKey()
                 val owner = resolvedLocal ?: requested
                 if (owner != null && local == owner) {
+                    val livePos = snapshot.livePositionMs(android.os.SystemClock.elapsedRealtime())
                     com.takahashirinta.ncrust.player.PlaybackService.instance?.applyTogetherTransport(
-                        owner, snapshot.positionMs, snapshot.playing,
+                        owner, livePos, snapshot.playing, hostJumped = snapshot.hostJumped,
                     )
                     prepareNext(snapshot, owner)
                     return
@@ -1426,15 +1433,17 @@ private fun MainScreen(
                         return@launchFollow
                     }
                     val play = playItemHolder.value ?: return@launchFollow
-                    play(target, activeFollow?.takeIf { sameRequest(it, snapshot) } ?: return@launchFollow)
+                    val latest = activeFollow?.takeIf { sameRequest(it, snapshot) } ?: return@launchFollow
+                    play(target, latest.copy(positionMs = latest.livePositionMs(android.os.SystemClock.elapsedRealtime())))
                     resolvedLocal = QueueKeys.keyOf(target)
                     val playEpoch = com.takahashirinta.ncrust.player.playRequestGeneration.current
                     repeat(60) {
                         if (!session.isCurrentFollow(snapshot.followGeneration) ||
                             !com.takahashirinta.ncrust.player.playRequestGeneration.isCurrent(playEpoch)) return@launchFollow
                         val current = activeFollow?.takeIf { sameRequest(it, snapshot) } ?: return@launchFollow
+                        val livePos = current.livePositionMs(android.os.SystemClock.elapsedRealtime())
                         val applied = com.takahashirinta.ncrust.player.PlaybackService.instance?.applyTogetherTransport(
-                            QueueKeys.keyOf(target), current.positionMs, current.playing, align = true,
+                            QueueKeys.keyOf(target), livePos, current.playing, align = true, hostJumped = current.hostJumped,
                         )
                         if (applied == true) {
                             prepareNext(current, QueueKeys.keyOf(target))
@@ -1448,6 +1457,7 @@ private fun MainScreen(
         session.bind(bridge)
         onDispose {
             session.bind(null)
+            com.takahashirinta.ncrust.player.PlaybackService.instance?.resetTogetherPlaybackSpeed()
             followJob?.cancel()
             nextJob?.cancel()
             handler.removeCallbacksAndMessages(null)

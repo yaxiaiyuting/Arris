@@ -31,6 +31,8 @@ interface PlaybackSource {
     fun current(): PlaybackSnapshot?
     /** 跟随房主：把本地播放器调到给定状态。 */
     fun follow(snapshot: PlaybackSnapshot)
+    /** 离开房间时回调（用于还原临时倍速等状态）。 */
+    fun onLeaveRoom() {}
 }
 
 /** 一个"正在播什么"的快照（跨源无关，只用展示字段 + 进度）。 */
@@ -66,7 +68,15 @@ data class PlaybackSnapshot(
     val nextMediaId: String? = null,
     val nextDurationMs: Long = 0L,
     val followGeneration: Long = 0L,
-)
+    val receivedElapsedMs: Long = 0L,
+    val hostJumped: Boolean = false,
+) {
+    fun livePositionMs(nowElapsedMs: Long): Long {
+        if (!playing || receivedElapsedMs <= 0L) return positionMs
+        val dt = (nowElapsedMs - receivedElapsedMs).coerceIn(0L, 5_000L)
+        return positionMs + dt
+    }
+}
 
 /**
  * 一起听会话（v3.8.0）。
@@ -103,6 +113,7 @@ object TogetherSession {
     private const val SEEK_TOLERANCE_MS = 5_000L
 
     /** 超过这个偏差才算真的走远，强制对齐（此前会一直忍着）。 */
+    private const val SMOOTH_DRIFT_MS = 300L
 
     /** 房主的播放/暂停态要连续这么多次快照一致，才跟着改（防瞬时缓冲导致成员被暂停）。 */
     private const val TRANSPORT_CONFIRMATIONS = 2
@@ -132,6 +143,10 @@ object TogetherSession {
         var pendingPlaying: Boolean? = null
         var transportCount = 0
         var nextIdentity: CanonicalTrack? = null
+        var lastTrackId: String? = null
+        var lastTargetPosMs: Long = -1L
+        var lastTargetElapsedMs: Long = 0L
+        var speedAdjusted: Boolean = false
     }
 
     fun isCurrentFollow(generation: Long): Boolean =
@@ -455,6 +470,7 @@ object TogetherSession {
         if (old != null) notificationContext?.let { LiveUpdateNotifier.cancel(it, LiveUpdateKind.ROOM, old) }
         member?.scope?.cancel()
         member = null
+        source?.onLeaveRoom()
         publishMemberPlayback()
         _members.value = 0
         _nextUp.value = null
@@ -578,6 +594,19 @@ object TogetherSession {
         } ?: 0L
         val advance = if (state.transport.playing) elapsed else 0L
         val target = state.transport.positionMs.coerceIn(0L, Long.MAX_VALUE - 3_000) + advance
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val expected = if (session.lastTrackId == track.roomTrackId && session.lastTargetPosMs >= 0L) {
+            val dt = if (state.transport.playing) (nowElapsed - session.lastTargetElapsedMs).coerceIn(0L, 5_000L) else 0L
+            session.lastTargetPosMs + dt
+        } else {
+            target
+        }
+        val hostJumped = session.lastTrackId == track.roomTrackId &&
+            session.lastTargetPosMs >= 0L &&
+            kotlin.math.abs(target - expected) > 2_500L
+        session.lastTrackId = track.roomTrackId
+        session.lastTargetPosMs = target
+        session.lastTargetElapsedMs = nowElapsed
         val remote = PlaybackSnapshot(
             title = track.title,
             artist = track.artist,
@@ -596,11 +625,14 @@ object TogetherSession {
             nextMediaId = nextTrack?.publicIds?.get("mediaId")?.takeIf(String::isNotBlank),
             nextDurationMs = nextTrack?.durationMs?.coerceAtLeast(0L) ?: 0L,
             followGeneration = session.generation,
+            receivedElapsedMs = nowElapsed,
+            hostJumped = hostJumped,
         )
         val local = src.current()
         if (!FollowPolicy.isSameSong(local, remote) || local == null) {
             session.pendingPlaying = null
             session.transportCount = 0
+            session.speedAdjusted = false
             src.follow(remote)
             _status.value = "房主在放：${remote.title}"
             return
@@ -609,13 +641,18 @@ object TogetherSession {
             if (session.pendingPlaying != remote.playing) session.transportCount = 0
             session.pendingPlaying = remote.playing
             session.transportCount++
-            if (session.transportCount >= TRANSPORT_CONFIRMATIONS) src.follow(remote)
+            if (session.transportCount >= TRANSPORT_CONFIRMATIONS) {
+                session.speedAdjusted = false
+                src.follow(remote)
+            }
             return
         }
         session.pendingPlaying = null
         session.transportCount = 0
-        if (nextChanged || kotlin.math.abs(remote.positionMs - local.positionMs) > SEEK_TOLERANCE_MS) {
+        val absDrift = kotlin.math.abs(remote.positionMs - local.positionMs)
+        if (nextChanged || hostJumped || absDrift > SMOOTH_DRIFT_MS || session.speedAdjusted) {
             src.follow(remote)
+            session.speedAdjusted = remote.playing && absDrift in (SMOOTH_DRIFT_MS + 1)..4_500L
         }
     }
 

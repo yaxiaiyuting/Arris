@@ -13,6 +13,7 @@
 #include "providers/ProviderManager.hpp"
 #include "providers/TogetherClient.hpp"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -125,6 +126,9 @@ private:
                           std::optional<int64_t> overridePosMs = std::nullopt,
                           std::optional<bool> overridePlaying = std::nullopt);
     void applyTogetherSnapshot(const TogetherSnapshot& snap);
+    int64_t liveFollowTargetPosMs() const;
+    void resetTogetherPlaybackSpeed();
+    void applyTogetherDriftCorrection(int64_t targetPosMs, bool hostJumped);
     bool isSameTogetherTrack(const TogetherTrack& remote) const;
     void resolveAndPlayTogetherTrack(uint64_t followGen, const TogetherTrack& track, bool allowDirectTry = true);
     void searchFallbackTogetherTrack(uint64_t followGen, const TogetherTrack& track);
@@ -188,11 +192,25 @@ private:
     bool m_pendingInitialFollowAlign = false;
     std::optional<TogetherFollowIdentity> m_lastFollowRemoteId;
     std::optional<TrackKey> m_lastFollowResolvedKey;
-    int64_t m_latestFollowTargetPosMs = 0;
+    int64_t m_latestFollowAnchorPosMs = 0;
+    int64_t m_latestFollowAnchorMonoMs = 0;
+    double m_latestFollowRate = 1.0;
+    bool m_latestFollowAnchorValid = false;
     bool m_latestFollowPlaying = false;
+    bool m_togetherSpeedAdjusted = false;
+    int64_t m_lastFollowSeekMonoMs = -100'000;
     QString m_lastTogetherNextUp;
     int64_t m_lastFailedResolveAtMs = 0;
     std::optional<TogetherFollowIdentity> m_lastFailedRemoteId;
+
+    QElapsedTimer m_monoClock;
+    bool m_audioBuffering = false;
+    bool m_resolvingTrack = false;
+    bool m_resolvingAutoPlay = true;
+    int64_t m_resolvingStartPosMs = 0;
+    bool m_pendingHostSeek = false;
+    int64_t m_pendingHostSeekTargetMs = 0;
+    int64_t m_pendingHostSeekMonoMs = 0;
 };
 
 } // namespace arris

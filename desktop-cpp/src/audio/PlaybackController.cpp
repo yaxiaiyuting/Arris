@@ -76,6 +76,7 @@ PlaybackController::PlaybackController(IAudioEngine* audio,
       m_mediaControls(mediaControls),
       m_stateFilePath(std::move(stateFilePath)),
       m_writer(std::make_shared<StateWriter>()) {
+    m_monoClock.start();
     if (m_audio) {
         if (m_settings) {
             m_audio->setVolume(m_settings->settings().volume);
@@ -95,9 +96,10 @@ PlaybackController::PlaybackController(IAudioEngine* audio,
                 if (m_pendingInitialFollowAlign && m_together && m_together->isInRoom() && !m_together->isHost()) {
                     m_pendingInitialFollowAlign = false;
                     if (!m_latestFollowPlaying) {
+                        resetTogetherPlaybackSpeed();
                         pause();
-                    } else if (std::abs(m_latestFollowTargetPosMs - positionMs()) > 800) {
-                        seekMs(m_latestFollowTargetPosMs);
+                    } else {
+                        applyTogetherDriftCorrection(liveFollowTargetPosMs(), /*hostJumped=*/false);
                     }
                 }
             } else {
@@ -133,7 +135,10 @@ PlaybackController::PlaybackController(IAudioEngine* audio,
             if (m_mediaControls) m_mediaControls->updateDurationMs(durMs);
         });
 
-        connect(m_audio, &IAudioEngine::bufferingChanged, this, &PlaybackController::bufferingChanged);
+        connect(m_audio, &IAudioEngine::bufferingChanged, this, [this](bool buffering) {
+            m_audioBuffering = buffering;
+            emit bufferingChanged(buffering);
+        });
 
         connect(m_audio, &IAudioEngine::trackFinished, this, [this]() {
             if (m_stats) {
@@ -353,6 +358,7 @@ int64_t PlaybackController::durationMs() const {
 QString PlaybackController::currentLyricLine() const { return m_activeLyricLine; }
 
 void PlaybackController::playSong(const SongItem& song) {
+    resetTogetherPlaybackSpeed();
     m_demoPosMs = -1;
     m_demoDurMs = -1;
     m_restoredPosMs = 0;
@@ -371,6 +377,7 @@ void PlaybackController::playSong(const SongItem& song) {
 
 void PlaybackController::playList(const std::vector<SongItem>& songs, int startIndex, bool enterFm) {
     if (songs.empty()) return;
+    resetTogetherPlaybackSpeed();
     m_demoPosMs = -1;
     m_demoDurMs = -1;
     m_restoredPosMs = 0;
@@ -394,6 +401,7 @@ void PlaybackController::playList(const std::vector<SongItem>& songs, int startI
 
 void PlaybackController::playIndex(int index) {
     if (index < 0 || index >= m_queue.size()) return;
+    resetTogetherPlaybackSpeed();
     m_demoPosMs = -1;
     m_demoDurMs = -1;
     m_restoredPosMs = 0;
@@ -495,12 +503,16 @@ void PlaybackController::moveInQueue(int fromIndex, int toIndex) {
 }
 
 void PlaybackController::clearQueue() {
+    resetTogetherPlaybackSpeed();
+    m_resolvingTrack = false;
+    m_pendingHostSeek = false;
     ++m_resolveGen;
     ++m_preloadGen;
     ++m_infinityGen;
     m_extendingInfinity = false;
     m_consecutiveAutoSkips = 0;
     m_restoredPosMs = 0;
+    m_pendingHostSeek = false;
     m_preloadedUrl = {};
     m_currentUrl = {};
     m_queue.clear();
@@ -533,6 +545,9 @@ void PlaybackController::togglePlayPause() {
 }
 
 void PlaybackController::play() {
+    if (m_resolvingTrack) {
+        m_resolvingAutoPlay = true;
+    }
     if (!m_audio) return;
     const auto st = m_audio->state();
     if (st == PlaybackState::Playing || st == PlaybackState::Loading) {
@@ -547,10 +562,16 @@ void PlaybackController::play() {
 }
 
 void PlaybackController::pause() {
+    if (m_resolvingTrack) {
+        m_resolvingAutoPlay = false;
+    }
     if (m_audio) m_audio->pause();
 }
 
 void PlaybackController::stop() {
+    resetTogetherPlaybackSpeed();
+    m_resolvingTrack = false;
+    m_pendingHostSeek = false;
     ++m_resolveGen;
     ++m_preloadGen;
     m_preloadedUrl = {};
@@ -564,6 +585,7 @@ void PlaybackController::stop() {
 
 void PlaybackController::next(bool autoAdvance) {
     if (m_queue.empty()) return;
+    resetTogetherPlaybackSpeed();
     if (!autoAdvance) {
         m_consecutiveAutoSkips = 0;
     }
@@ -593,6 +615,7 @@ void PlaybackController::next(bool autoAdvance) {
 
 void PlaybackController::previous() {
     if (m_queue.empty()) return;
+    resetTogetherPlaybackSpeed();
     m_consecutiveAutoSkips = 0;
     if (positionMs() > 3500) {
         seekMs(0);
@@ -611,6 +634,9 @@ void PlaybackController::previous() {
 void PlaybackController::seekMs(int64_t posMs) {
     const int64_t clampedPos = std::max<int64_t>(0, posMs);
     m_restoredPosMs = 0;
+    m_pendingHostSeek = true;
+    m_pendingHostSeekTargetMs = clampedPos;
+    m_pendingHostSeekMonoMs = m_monoClock.elapsed();
     if (m_audio) {
         m_audio->seekMs(clampedPos);
         if (m_mediaControls) m_mediaControls->notifySeeked(clampedPos);
@@ -722,6 +748,7 @@ void PlaybackController::startCurrentTrack(int64_t startPosMs,
     const SongItem song = *songOpt;
 
     m_restoredPosMs = 0;
+    m_pendingHostSeek = false;
     m_preloadedUrl = {};
     const uint64_t gen = ++m_resolveGen;
     ++m_preloadGen;
@@ -775,20 +802,38 @@ void PlaybackController::startCurrentTrack(int64_t startPosMs,
             cachedRes.br = hit->metadata.brBps;
             cachedRes.type = hit->metadata.ext.toStdString();
             cachedRes.isTrial = hit->metadata.isTrial;
+            m_resolvingTrack = false;
             m_currentUrl = cachedRes;
             emit urlInfoChanged(cachedRes);
+            const int64_t effectiveStart =
+                (togetherFollowGen != 0 && togetherFollowGen == m_togetherFollowGen)
+                    ? liveFollowTargetPosMs()
+                    : startPosMs;
+            const bool effectivePlay =
+                (togetherFollowGen != 0 && togetherFollowGen == m_togetherFollowGen)
+                    ? m_latestFollowPlaying
+                    : autoPlay;
             if (m_audio) {
-                m_audio->playMedia(hit->localPath, {}, startPosMs);
-                if (!autoPlay) m_audio->pause();
+                m_audio->playMedia(hit->localPath, {}, effectiveStart);
+                if (!effectivePlay) m_audio->pause();
             }
             preloadNextTrack();
             saveStateDebounced();
-            syncTogetherHost(true, startPosMs, autoPlay);
+            syncTogetherHost(true, effectiveStart, effectivePlay);
             return;
         }
     }
 
-    if (!m_providers) return;
+    if (!m_providers) {
+        m_resolvingTrack = false;
+        return;
+    }
+
+    // Track logical resolve state so Host does not broadcast a fake playing=false snapshot
+    // while asynchronously resolving a remote URL.
+    m_resolvingTrack = true;
+    m_resolvingAutoPlay = autoPlay;
+    m_resolvingStartPosMs = startPosMs;
 
     // Stop previous track cleanly while resolving the new track asynchronously,
     // without broadcasting a spurious playing=false snapshot to Listen Together members.
@@ -807,6 +852,7 @@ void PlaybackController::startCurrentTrack(int64_t startPosMs,
         [self, gen, song, startPosMs, autoPlay, allowTrial,
          togetherFollowGen, togetherFallbackTrack = std::move(togetherFallbackTrack)](const SongUrlResult& res) {
             if (!self || gen != self->m_resolveGen) return;
+            self->m_resolvingTrack = false;
             self->m_currentUrl = res;
             emit self->urlInfoChanged(res);
 
@@ -849,12 +895,12 @@ void PlaybackController::startCurrentTrack(int64_t startPosMs,
 
             const int64_t effectiveStart =
                 (togetherFollowGen != 0 && togetherFollowGen == self->m_togetherFollowGen)
-                    ? self->m_latestFollowTargetPosMs
+                    ? self->liveFollowTargetPosMs()
                     : startPosMs;
             const bool effectivePlay =
                 (togetherFollowGen != 0 && togetherFollowGen == self->m_togetherFollowGen)
                     ? self->m_latestFollowPlaying
-                    : autoPlay;
+                    : self->m_resolvingAutoPlay;
 
             if (self->m_audio) {
                 self->m_audio->playMedia(QString::fromStdString(res.url), res.httpHeaders, effectiveStart);
@@ -1067,6 +1113,7 @@ void PlaybackController::setDemoState(const std::vector<SongItem>& songs,
 }
 
 void PlaybackController::onTogetherSessionChanged(bool inRoom, bool isHost, const QString& roomId) {
+    resetTogetherPlaybackSpeed();
     m_togetherInRoom = inRoom;
     m_togetherIsHost = isHost;
     m_togetherRoomId = roomId;
@@ -1078,6 +1125,7 @@ void PlaybackController::onTogetherSessionChanged(bool inRoom, bool isHost, cons
     m_lastHostSentPosMs = 0;
     m_lastHostSentAtMs = 0;
     m_lastHostPlaying = false;
+    m_pendingHostSeek = false;
 
     ++m_togetherFollowGen;
     m_followResolving = false;
@@ -1086,8 +1134,12 @@ void PlaybackController::onTogetherSessionChanged(bool inRoom, bool isHost, cons
     m_lastFollowResolvedKey.reset();
     m_lastFailedRemoteId.reset();
     m_lastFailedResolveAtMs = 0;
-    m_latestFollowTargetPosMs = 0;
+    m_latestFollowAnchorPosMs = 0;
+    m_latestFollowAnchorMonoMs = 0;
+    m_latestFollowRate = 1.0;
+    m_latestFollowAnchorValid = false;
     m_latestFollowPlaying = false;
+    m_lastFollowSeekMonoMs = -100'000;
     m_togetherPlayFilter.reset(playbackState() == PlaybackState::Playing);
 
     if (!m_lastTogetherNextUp.isEmpty()) {
@@ -1103,6 +1155,64 @@ void PlaybackController::onTogetherSessionChanged(bool inRoom, bool isHost, cons
     }
 }
 
+int64_t PlaybackController::liveFollowTargetPosMs() const {
+    if (!m_latestFollowAnchorValid) return 0;
+    if (!m_latestFollowPlaying) return m_latestFollowAnchorPosMs;
+    const int64_t dt = std::clamp<int64_t>(m_monoClock.elapsed() - m_latestFollowAnchorMonoMs, 0, 5000);
+    return std::max<int64_t>(0, m_latestFollowAnchorPosMs + static_cast<int64_t>(std::llround(dt * m_latestFollowRate)));
+}
+
+void PlaybackController::resetTogetherPlaybackSpeed() {
+    if (!m_togetherSpeedAdjusted) return;
+    m_togetherSpeedAdjusted = false;
+    if (m_audio) {
+        m_audio->setSpeed(1.0);
+    }
+    if (m_mediaControls) {
+        m_mediaControls->updateRate(1.0);
+    }
+}
+
+void PlaybackController::applyTogetherDriftCorrection(int64_t targetPosMs, bool hostJumped) {
+    if (!m_audio) return;
+    const int64_t signedDrift = targetPosMs - positionMs();
+    const int64_t absDrift = std::llabs(signedDrift);
+    const double baseRate = std::clamp(m_latestFollowRate, 0.5, 2.0);
+    const int64_t nowMono = m_monoClock.elapsed();
+
+    if (absDrift > 4500) {
+        if (hostJumped || (!m_audioBuffering && (nowMono - m_lastFollowSeekMonoMs) >= 6000)) {
+            if (m_togetherSpeedAdjusted || std::abs(m_audio->speed() - baseRate) >= 0.005) {
+                m_audio->setSpeed(baseRate);
+                m_togetherSpeedAdjusted = (std::abs(baseRate - 1.0) >= 0.005);
+                if (m_mediaControls) m_mediaControls->updateRate(baseRate);
+            }
+            m_lastFollowSeekMonoMs = nowMono;
+            seekMs(targetPosMs);
+        }
+        return;
+    }
+
+    if (absDrift <= 300) {
+        if (m_togetherSpeedAdjusted || std::abs(m_audio->speed() - baseRate) >= 0.005) {
+            m_audio->setSpeed(baseRate);
+            m_togetherSpeedAdjusted = (std::abs(baseRate - 1.0) >= 0.005);
+            if (m_mediaControls) m_mediaControls->updateRate(baseRate);
+        }
+        return;
+    }
+
+    // Moderate drift (300ms..4500ms): smoothly converge via pitch-preserved tempo adjustment.
+    if (!m_audioBuffering) {
+        const double ratio = std::clamp(static_cast<double>(signedDrift) / 2500.0, -1.0, 1.0);
+        const double desired = std::clamp(baseRate * (1.0 + ratio * 0.04), 0.5, 2.0);
+        if (std::abs(desired - m_audio->speed()) >= 0.005) {
+            m_audio->setSpeed(desired);
+            m_togetherSpeedAdjusted = true;
+        }
+    }
+}
+
 void PlaybackController::syncTogetherHost(bool force,
                                           std::optional<int64_t> overridePosMs,
                                           std::optional<bool> overridePlaying) {
@@ -1112,10 +1222,28 @@ void PlaybackController::syncTogetherHost(bool force,
     if (!song) return;
 
     const int64_t localNowMs = QDateTime::currentMSecsSinceEpoch();
-    const int64_t pos = overridePosMs ? std::max<int64_t>(0, *overridePosMs) : positionMs();
+    const int64_t monoNow = m_monoClock.elapsed();
     const auto st = playbackState();
-    const bool playing = overridePlaying.value_or(
-        st == PlaybackState::Playing || st == PlaybackState::Loading);
+    bool playing = false;
+    int64_t pos = 0;
+
+    if (m_resolvingTrack && !overridePlaying.has_value()) {
+        playing = m_resolvingAutoPlay;
+        pos = overridePosMs ? std::max<int64_t>(0, *overridePosMs) : m_resolvingStartPosMs;
+    } else {
+        playing = overridePlaying.value_or(
+            st == PlaybackState::Playing || st == PlaybackState::Loading);
+        pos = overridePosMs ? std::max<int64_t>(0, *overridePosMs) : positionMs();
+        if (!overridePosMs.has_value() && m_pendingHostSeek) {
+            if (std::llabs(pos - m_pendingHostSeekTargetMs) <= 1500 ||
+                (monoNow - m_pendingHostSeekMonoMs) >= 2000) {
+                m_pendingHostSeek = false;
+            } else {
+                const int64_t dt = playing ? std::max<int64_t>(0, monoNow - m_pendingHostSeekMonoMs) : 0;
+                pos = m_pendingHostSeekTargetMs + dt;
+            }
+        }
+    }
     const QString tag = song->trackKey().tagQ();
 
     const int nxtIdx = m_queue.peekNextIndex(true);
@@ -1243,7 +1371,13 @@ void PlaybackController::applyTogetherSnapshot(const TogetherSnapshot& snap) {
         : 0;
     const int64_t targetPos = std::max<int64_t>(0, snap.positionMs + (snap.playing ? elapsed : 0));
 
-    m_latestFollowTargetPosMs = targetPos;
+    const bool hadAnchor = m_latestFollowAnchorValid;
+    const int64_t prevLivePos = hadAnchor ? liveFollowTargetPosMs() : targetPos;
+    const int64_t nowMono = m_monoClock.elapsed();
+    m_latestFollowAnchorPosMs = targetPos;
+    m_latestFollowAnchorMonoMs = nowMono;
+    m_latestFollowRate = (std::isfinite(snap.rate) && snap.rate > 0.0 && snap.rate <= 4.0) ? snap.rate : 1.0;
+    m_latestFollowAnchorValid = true;
     m_latestFollowPlaying = snap.playing;
 
     const TogetherFollowIdentity remoteId{active.songId, active.sourceKey, active.title, active.artist};
@@ -1253,6 +1387,8 @@ void PlaybackController::applyTogetherSnapshot(const TogetherSnapshot& snap) {
             (nowMs - m_lastFailedResolveAtMs) < 5000) {
             return;
         }
+        resetTogetherPlaybackSpeed();
+        m_lastFollowSeekMonoMs = -100'000;
         const uint64_t gen = ++m_togetherFollowGen;
         m_followResolving = true;
         m_pendingInitialFollowAlign = true;
@@ -1283,18 +1419,30 @@ void PlaybackController::applyTogetherSnapshot(const TogetherSnapshot& snap) {
         return;
     }
 
+    const bool hostJumped = hadAnchor && std::llabs(targetPos - prevLivePos) > 2500;
     const bool localPlaying = (playbackState() == PlaybackState::Playing);
     if (localPlaying != snap.playing) {
         if (const auto flipped = m_togetherPlayFilter.observe(snap.playing)) {
-            if (*flipped) play();
-            else pause();
+            if (*flipped) {
+                play();
+            } else {
+                resetTogetherPlaybackSpeed();
+                pause();
+            }
         }
     } else {
         m_togetherPlayFilter.reset(localPlaying);
     }
 
-    if (std::abs(targetPos - positionMs()) > 5000) {
-        seekMs(targetPos);
+    if (snap.playing && playbackState() == PlaybackState::Playing) {
+        applyTogetherDriftCorrection(targetPos, hostJumped);
+    } else if (!snap.playing && playbackState() == PlaybackState::Paused) {
+        resetTogetherPlaybackSpeed();
+        if (std::llabs(targetPos - positionMs()) > 4500 &&
+            (hostJumped || (nowMono - m_lastFollowSeekMonoMs) >= 6000)) {
+            m_lastFollowSeekMonoMs = nowMono;
+            seekMs(targetPos);
+        }
     }
 }
 
@@ -1632,7 +1780,7 @@ void PlaybackController::commitResolvedTogetherTrack(uint64_t followGen,
     updateMediaCapabilities();
 
     m_togetherPlayFilter.reset(m_latestFollowPlaying);
-    startCurrentTrack(m_latestFollowTargetPosMs,
+    startCurrentTrack(liveFollowTargetPosMs(),
                       m_latestFollowPlaying,
                       followGen,
                       isDirectAttempt ? std::optional<TogetherTrack>(remoteTrack) : std::nullopt);

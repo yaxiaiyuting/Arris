@@ -2,6 +2,7 @@
 
 #include "IAudioEngine.hpp"
 
+#include <QElapsedTimer>
 #include <QString>
 
 #include <array>
@@ -152,6 +153,11 @@ private:
     int m_inFlightLoadReplaces = 0;
     bool m_expectingAppendedStart = false;
     uint64_t m_pauseInFlight = 0;
+
+    bool m_seekPending = false;
+    int64_t m_pendingSeekTargetMs = 0;
+    QElapsedTimer m_seekTimer;
+    uint64_t m_seeksInFlight = 0;
 };
 
 } // namespace arris

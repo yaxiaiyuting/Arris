@@ -27,6 +27,7 @@ constexpr const char* kDefaultUserAgent =
     "Chrome/131.0.0.0 Safari/537.36";
 
 constexpr uint64_t kReplyPause = 1;
+constexpr uint64_t kReplySeek = 2;
 constexpr uint64_t kLoadReplyBase = 100;
 
 enum PropertyUserData : uint64_t {
@@ -127,6 +128,7 @@ MpvAudioEngine::MpvAudioEngine(QObject* parent, bool nullAudioOutput)
     mpv_set_option_string(m_mpv, "network-timeout", "15");
     mpv_set_option_string(m_mpv, "demuxer-readahead-secs", "10");
     mpv_set_option_string(m_mpv, "stream-buffer-size", "1048576");
+    mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");
     mpv_set_option_string(m_mpv, "user-agent", kDefaultUserAgent);
 
     if (m_nullAudio) {
@@ -198,6 +200,8 @@ void MpvAudioEngine::shutdown() {
     m_currentHeaders.clear();
     m_buffering = false;
     m_paused = false;
+    m_seekPending = false;
+    m_seeksInFlight = 0;
     m_state = PlaybackState::Stopped;
 }
 
@@ -410,6 +414,8 @@ void MpvAudioEngine::loadUriReplace(const QString& uri, const HttpHeaders& norma
     m_activeEntryId = 0;
     m_expectingAppendedStart = false;
     m_fileLoaded = false;
+    m_seekPending = false;
+    m_seeksInFlight = 0;
     clearBuffering();
 
     applyProxyForUri(uri);
@@ -566,6 +572,8 @@ void MpvAudioEngine::stop() {
     m_currentUri.clear();
     m_currentHeaders.clear();
     m_paused = false;
+    m_seekPending = false;
+    m_seeksInFlight = 0;
 
     if (m_mpv) {
         clearHeaders();
@@ -591,9 +599,17 @@ void MpvAudioEngine::seekMs(int64_t positionMs) {
         return;
     }
     const int64_t clamped = std::max<int64_t>(0, positionMs);
+    m_seekPending = true;
+    m_pendingSeekTargetMs = clamped;
+    m_seekTimer.restart();
+    ++m_seeksInFlight;
+    if (m_positionMs != clamped) {
+        m_positionMs = clamped;
+        emit positionChanged(m_positionMs);
+    }
     const QByteArray secStr = QString::number(static_cast<double>(clamped) / 1000.0, 'f', 3).toUtf8();
     const char* cmd[] = {"seek", secStr.constData(), "absolute+exact", nullptr};
-    mpv_command_async(m_mpv, 0, cmd);
+    mpv_command_async(m_mpv, kReplySeek, cmd);
 }
 
 void MpvAudioEngine::setVolume(int percent) {
@@ -648,7 +664,14 @@ void MpvAudioEngine::processMpvEvents() {
                 break;
 
             case MPV_EVENT_COMMAND_REPLY:
-                if (ev->reply_userdata >= kLoadReplyBase) {
+                if (ev->reply_userdata == kReplySeek) {
+                    if (m_seeksInFlight > 0) {
+                        --m_seeksInFlight;
+                    }
+                    if (ev->error < 0 && m_seeksInFlight == 0) {
+                        m_seekPending = false;
+                    }
+                } else if (ev->reply_userdata >= kLoadReplyBase) {
                     if (m_inFlightLoadReplaces > 0) {
                         --m_inFlightLoadReplaces;
                     }
@@ -660,6 +683,12 @@ void MpvAudioEngine::processMpvEvents() {
                         emit errorOccurred(QStringLiteral("libmpv loadfile failed: %1")
                                                .arg(QString::fromUtf8(mpv_error_string(ev->error))));
                     }
+                }
+                break;
+
+            case MPV_EVENT_PLAYBACK_RESTART:
+                if (m_seeksInFlight == 0) {
+                    m_seekPending = false;
                 }
                 break;
 
@@ -681,6 +710,8 @@ void MpvAudioEngine::processMpvEvents() {
                 m_activeEntryId = entryId;
                 m_expectingAppendedStart = false;
                 m_fileLoaded = false;
+                m_seekPending = false;
+                m_seeksInFlight = 0;
                 if (!m_paused && m_state != PlaybackState::Loading) {
                     setState(PlaybackState::Loading);
                 }
@@ -812,6 +843,14 @@ void MpvAudioEngine::handlePropertyChange(const char* name, int format, const vo
             return;
         }
         const int64_t ms = secondsToMs(*static_cast<const double*>(data));
+        if (m_seekPending) {
+            const bool landed = std::llabs(ms - m_pendingSeekTargetMs) <= 1500;
+            const bool expired = m_seekTimer.isValid() && m_seekTimer.elapsed() >= 2500;
+            if (!landed && !expired) {
+                return;
+            }
+            m_seekPending = false;
+        }
         if (ms != m_positionMs) {
             m_positionMs = ms;
             emit positionChanged(m_positionMs);

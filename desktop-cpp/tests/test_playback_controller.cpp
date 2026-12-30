@@ -61,6 +61,7 @@ public:
 
     void seekMs(int64_t positionMs) override {
         posMs_ = positionMs;
+        ++seekCallCount;
         emit positionChanged(posMs_);
     }
 
@@ -91,6 +92,7 @@ public:
     QString nextUri;
     HttpHeaders nextHeaders;
     int playCallCount = 0;
+    int seekCallCount = 0;
     int setNextCallCount = 0;
     bool eqEnabled = false;
     std::array<int, 10> eqGains{};
@@ -518,6 +520,77 @@ private slots:
         const auto pickedMid = PlaybackController::selectBestTogetherCandidate(qqReq, cands);
         QVERIFY(pickedMid.has_value());
         QCOMPARE(pickedMid->id, int64_t{9002});
+    }
+
+    void togetherFollowerSmoothDriftAvoidsAudioDropouts() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        const SongItem trackA = makeLocalTrack(tmp.path(), QStringLiteral("smooth_a.flac"), 240'000);
+
+        SettingsStore hSet(tmp.path() + QStringLiteral("/sh_set.json"));
+        StatsTracker hStats(tmp.path() + QStringLiteral("/sh_stats.json"));
+        SavedSongsStore hSaved(tmp.path() + QStringLiteral("/sh_saved.json"));
+        LocalLibraryStore hLib(tmp.path() + QStringLiteral("/sh_lib.json"));
+        OfflineAudioCache hOff(tmp.path() + QStringLiteral("/sh_off"), 64);
+        ProviderManager hProv(nullptr, nullptr, nullptr, &hLib);
+        TogetherClient hClient;
+        MockAudioEngine hAudio;
+        hLib.mergeScanned({trackA});
+        PlaybackController hostCtrl(&hAudio, &hProv, &hOff, &hSet, &hStats, &hSaved, &hClient, nullptr, nullptr,
+                                    tmp.path() + QStringLiteral("/sh_state.json"));
+
+        SettingsStore mSet(tmp.path() + QStringLiteral("/sm_set.json"));
+        StatsTracker mStats(tmp.path() + QStringLiteral("/sm_stats.json"));
+        SavedSongsStore mSaved(tmp.path() + QStringLiteral("/sm_saved.json"));
+        LocalLibraryStore mLib(tmp.path() + QStringLiteral("/sm_lib.json"));
+        OfflineAudioCache mOff(tmp.path() + QStringLiteral("/sm_off"), 64);
+        ProviderManager mProv(nullptr, nullptr, nullptr, &mLib);
+        TogetherClient mClient;
+        MockAudioEngine mAudio;
+        mLib.mergeScanned({trackA});
+        PlaybackController memberCtrl(&mAudio, &mProv, &mOff, &mSet, &mStats, &mSaved, &mClient, nullptr, nullptr,
+                                      tmp.path() + QStringLiteral("/sm_state.json"));
+
+        const QString addr = hClient.createLanRoom(QStringLiteral("Host"), 0);
+        QVERIFY(!addr.isEmpty());
+        const QString loopback = QStringLiteral("127.0.0.1:") + addr.mid(addr.lastIndexOf(QLatin1Char(':')) + 1);
+
+        QVERIFY(mClient.joinLanRoom(loopback, QStringLiteral("Member")));
+        QTRY_VERIFY_WITH_TIMEOUT(mClient.isInRoom() && mClient.hasClockOffset(), 4000);
+
+        hostCtrl.playList({trackA}, 0);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            memberCtrl.currentSong().has_value() &&
+            memberCtrl.currentSong()->id == trackA.id &&
+            memberCtrl.playbackState() == PlaybackState::Playing,
+            4000);
+
+        // 1. Moderate drift (member falls behind host by ~1500ms) -> speed up smoothly, NO hard seek.
+        const int seeksBeforeDrift = mAudio.seekCallCount;
+        hAudio.simulatePosition(20'000);
+        mAudio.simulatePosition(18'500);
+        QTRY_VERIFY_WITH_TIMEOUT(mAudio.speed() > 1.01, 4000);
+        QCOMPARE(mAudio.seekCallCount, seeksBeforeDrift);
+
+        // 2. Caught up within deadzone (<= 200ms) -> speed restores to 1.0.
+        mAudio.simulatePosition(19'950);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(mAudio.speed() - 1.0) < 0.005, 4000);
+
+        // 3. Explicit host jump (+60s) -> immediate seek and speed resets to 1.0.
+        hostCtrl.seekMs(80'000);
+        QTRY_VERIFY_WITH_TIMEOUT(mAudio.seekCallCount > seeksBeforeDrift &&
+                                 std::abs(memberCtrl.positionMs() - 80'000) < 4000,
+                                 4000);
+        QVERIFY(std::abs(mAudio.speed() - 1.0) < 0.005);
+
+        // 4. Leaving room resets any active speed nudge to 1.0.
+        mAudio.simulatePosition(78'500);
+        QTRY_VERIFY_WITH_TIMEOUT(mAudio.speed() > 1.01, 4000);
+        mClient.leaveRoom();
+        QVERIFY(std::abs(mAudio.speed() - 1.0) < 0.005);
+
+        hClient.leaveRoom();
     }
 };
 
