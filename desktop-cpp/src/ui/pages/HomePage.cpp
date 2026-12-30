@@ -32,7 +32,7 @@ constexpr int kMaxInnerWidth = 1080;
 constexpr int kHeroWideThreshold = 680;
 constexpr int kHeroMinHeight = 156;
 constexpr int kDailyVinylSize = 98;
-constexpr int kPlaylistCoverSize = 152;
+constexpr int kPlaylistCoverSize = 124;
 constexpr int kChartCoverSize = 46;
 
 QString transparentScrollStyle(ThemeManager* theme) {
@@ -329,7 +329,7 @@ int HomePage::dailyColumnsForWidth(int width) const {
 }
 
 int HomePage::playlistColumnsForWidth(int width) const {
-    return std::clamp(width / 184, 2, 5);
+    return std::clamp((width + 12) / 148, 2, 6);
 }
 
 void HomePage::buildUi() {
@@ -580,8 +580,8 @@ void HomePage::buildUi() {
     auto* plHost = new QWidget(m_playlistsSection);
     m_playlistsGridLayout = new QGridLayout(plHost);
     m_playlistsGridLayout->setContentsMargins(0, 0, 0, 0);
-    m_playlistsGridLayout->setHorizontalSpacing(14);
-    m_playlistsGridLayout->setVerticalSpacing(14);
+    m_playlistsGridLayout->setHorizontalSpacing(12);
+    m_playlistsGridLayout->setVerticalSpacing(12);
     plSecLay->addWidget(plHost);
     m_sectionsLayout->addWidget(m_playlistsSection);
 
@@ -867,7 +867,7 @@ void HomePage::rebuildPlaylistsSection() {
         m_playlistsGridLayout->addWidget(card, static_cast<int>(i) / cols, static_cast<int>(i) % cols, Qt::AlignTop | Qt::AlignLeft);
         loadPlaylistCover(card, pl.coverUrlQ(), kPlaylistCoverSize);
     }
-    for (int c = 0; c < 5; ++c) {
+    for (int c = 0; c < 6; ++c) {
         m_playlistsGridLayout->setColumnStretch(c, c < cols ? 1 : 0);
     }
 }

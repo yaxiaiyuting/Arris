@@ -1365,11 +1365,14 @@ PlaylistCardWidget::PlaylistCardWidget(const Playlist& playlist, ThemeManager* t
     : QWidget(parent), m_playlist(playlist), m_theme(theme), m_mode(mode) {
     setCursor(Qt::PointingHandCursor);
 
+    const bool compact = (m_mode == Mode::Card) && (coverSize <= 132);
     if (m_mode == Mode::Card) {
-        setFixedWidth(coverSize + 12);
+        const int playSize = compact ? 30 : 34;
+        const int titleHeight = compact ? 38 : 44;
+        setFixedSize(coverSize + 12, coverSize + titleHeight + 42);
         auto* lay = new QVBoxLayout(this);
         lay->setContentsMargins(6, 6, 6, 8);
-        lay->setSpacing(6);
+        lay->setSpacing(4);
 
         auto* artWrap = new QWidget(this);
         artWrap->setFixedSize(coverSize, coverSize);
@@ -1377,17 +1380,20 @@ PlaylistCardWidget::PlaylistCardWidget(const Playlist& playlist, ThemeManager* t
         m_cover->setFallbackTitle(m_playlist.nameQ());
         m_cover->move(0, 0);
 
-        m_playBtn = new ArrisIconButton(ArrisIcon::Play, m_theme, 34, true, artWrap);
-        m_playBtn->move(coverSize - 42, coverSize - 42);
+        m_playBtn = new ArrisIconButton(ArrisIcon::Play, m_theme, playSize, true, artWrap);
+        m_playBtn->move(coverSize - playSize - 8, coverSize - playSize - 8);
         connect(m_playBtn, &QPushButton::clicked, this, [this]() { emit playClicked(m_playlist); });
         lay->addWidget(artWrap);
+        lay->addSpacing(2);
 
         m_title = new QLabel(m_playlist.nameQ(), this);
         m_title->setWordWrap(true);
-        m_title->setMaximumHeight(46);
+        m_title->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        m_title->setFixedHeight(titleHeight);
         lay->addWidget(m_title);
 
         m_subtitle = new QLabel(QStringLiteral("%1 首").arg(m_playlist.trackCount), this);
+        m_subtitle->setFixedHeight(18);
         lay->addWidget(m_subtitle);
     } else {
         const int listCover = (coverSize > 0 && coverSize <= 96) ? coverSize : 52;
@@ -1413,12 +1419,16 @@ PlaylistCardWidget::PlaylistCardWidget(const Playlist& playlist, ThemeManager* t
         lay->addWidget(m_playBtn);
     }
 
-    auto applyStyle = [this]() {
+    auto applyStyle = [this, compact]() {
         if (!m_theme) return;
         const auto& pal = m_theme->palette();
-        m_title->setStyleSheet(QStringLiteral("font-size: 14px; font-weight: 600; color: %1; background: transparent;")
+        const int titlePx = compact ? 13 : 14;
+        const int subPx = compact ? 11 : 12;
+        m_title->setStyleSheet(QStringLiteral("font-size: %1px; font-weight: 600; color: %2; background: transparent;")
+                                   .arg(titlePx)
                                    .arg(pal.onSurface.name()));
-        m_subtitle->setStyleSheet(QStringLiteral("font-size: 12px; color: %1; background: transparent;")
+        m_subtitle->setStyleSheet(QStringLiteral("font-size: %1px; color: %2; background: transparent;")
+                                      .arg(subPx)
                                       .arg(pal.onSurfaceVariant.name()));
     };
     applyStyle();

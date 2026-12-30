@@ -398,7 +398,7 @@ private slots:
             d.artists.push_back(ArtistItem{i, "Daily Artist " + std::to_string(i), std::nullopt});
             feed.dailySongs.push_back(std::move(d));
         }
-        for (int i = 1; i <= 12; ++i) {
+        for (int i = 1; i <= 14; ++i) {
             Playlist pl;
             pl.key = PlaylistKey{MusicSource::Netease, std::to_string(1000 + i), "rec"};
             pl.name = "Recommended Playlist " + std::to_string(i);
@@ -441,12 +441,21 @@ private slots:
             return n;
         };
         const int initialVisible = visibleCards();
-        QCOMPARE(initialVisible, 10);
+        QCOMPARE(initialVisible, 12);
 
         QVERIFY(!home.findChildren<SongRowWidget*>().isEmpty());
 
         PlaylistCardWidget* card = home.findChild<PlaylistCardWidget*>();
         QVERIFY(card != nullptr);
+        auto* cover = card->findChild<RoundedCoverWidget*>();
+        QVERIFY(cover != nullptr);
+        const QRect coverRect(cover->mapTo(card, QPoint(0, 0)), cover->size());
+        for (QLabel* lbl : card->findChildren<QLabel*>()) {
+            const QRect lblRect(lbl->mapTo(card, QPoint(0, 0)), lbl->size());
+            QVERIFY2(lblRect.top() >= coverRect.bottom(),
+                     qPrintable(QStringLiteral("label '%1' top=%2 overlaps cover bottom=%3")
+                                    .arg(lbl->text()).arg(lblRect.top()).arg(coverRect.bottom())));
+        }
         QWheelEvent ev(QPointF(20, 20), card->mapToGlobal(QPointF(20, 20)),
                        QPoint(0, 0), QPoint(0, -120),
                        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
@@ -468,7 +477,7 @@ private slots:
         toggleBtn->click();
         QCoreApplication::processEvents();
 
-        QCOMPARE(visibleCards(), 12);
+        QCOMPARE(visibleCards(), 14);
         QCOMPARE(toggleBtn->text(), QStringLiteral("收起"));
     }
 };
