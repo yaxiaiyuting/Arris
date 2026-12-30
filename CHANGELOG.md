@@ -3,6 +3,17 @@
 > 本 fork（**Arris**，上游为 [GuitaristRin/Ncrust](https://github.com/GuitaristRin/Ncrust)）的完整版本历史。
 > [README](README.md) 的「版本历史」只列一句话亮点，**逐版本详解在这里**。
 >
+## v4.2.2-gpl — 一起听丝滑同步与非 CF 多源更新器（2026-12-31）
+
+主线 · Android 10 及以上 · versionCode 252
+
+- **一起听跟随端播放丝滑修复**：优化在线位置外推与播放态判定，消除同步过程中频繁硬 seek 导致的断音卡顿，并配合桌面端修复房间曲目一致性。
+- **应用内更新器重构**：
+  - 移除失效/慢速 Cloudflare 节点（`ghfast.top`、`gh-proxy.com`），切换为非 Cloudflare 优先的多节点池（`github.chenc.dev`、`ghproxy.net`、`hub.glowp.xyz`、`ghproxy.monkeyray.net`、`gh-proxy.org`）；
+  - 探测增加独立 `probeBatch` 与 `450ms` 短宽限窗口，凑够可用源或超时立即取消慢连接；
+  - 若最快分段源低于 `150 KB/s` 且 Gitee 可用，直接回落 Gitee 国内 CDN；单流回退优先走 Gitee。
+- **同步桌面端 `desktop-cpp` v1.0.1**：包含 Wayland `LayerShellQt` 桌面歌词定位修复、分辨率无关比例记忆位置、对称三段式悬停工具栏，以及全新桌面端应用内更新检查（Windows 一键更新 + Linux 命令引导）。
+
 ## v4.2.1-gpl — 同步桌面端二级菜单与设置设计（2026-12-30）
 
 主线 · Android 10 及以上 · versionCode 251 · 准备发布

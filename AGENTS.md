@@ -62,7 +62,7 @@ Single source of truth: `app/build.gradle.kts` → `defaultConfig.versionName` /
   一旦 release 发布过，就只能另起新版本，绝不移动 tag。
   **教训：tag 必须打在「产出这批 APK 的那个提交」上，而那个提交一定在 `git log` 里位于
   `build: 升级至 …` 之后。打 tag 前先 `git show vX.Y.Z:app/build.gradle.kts | grep version` 自证一次。**
-- **Current: `versionName = "4.2.1-gpl"`, `versionCode = 251`.** 4.2.1 = 同步桌面端二级菜单与设置分组设计到手机端，并导入 Windows/Linux 桌面端 `desktop-cpp` v1.0.0。下一号走 `tools/next-version.sh`（带 fetch）；4.2.x 线 versionCode 250 → 251。
+- **Current: `versionName = "4.2.2-gpl"`, `versionCode = 252`.** 4.2.2 = 一起听跟随端播放丝滑同步修复、应用内更新器切换非 CF 多节点池与 Gitee 优先回落，并同步桌面端 `desktop-cpp` v1.0.1（桌面歌词 Wayland LayerShellQt 与比例定位、应用内更新器）。下一号走 `tools/next-version.sh`（带 fetch）；4.2.x 线 versionCode 251 → 252。
   上次双语测试定号：带 fetch 的 `/home/duanjb666/deepseek/tools/next-version.sh --json`，tag / APK / 工作树最大值 97，取 98；原始结果归档于 `docs/verification/v3.7.12/next-version.json`。
   （`v2.1.1-gpl` / `v2.1.2-gpl` 的 tag 存在但**均未发布**（只有 draft，已删），内容全部包含在 v2.1.3 里 ——
   它的 tag 已经推上去了，按本项目纪律**不移动已发布的 tag**，所以另起一版而不是改它。）
