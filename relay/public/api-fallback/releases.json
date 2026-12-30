@@ -1,6 +1,24 @@
 {
- "generatedAt": "2026-12-30T04:37:58.611Z",
+ "generatedAt": "2026-12-30T16:26:57.947Z",
  "releases": [
+  {
+   "tag_name": "v4.2.2-gpl",
+   "name": "Arris 4.2.2-gpl",
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-30T16:26:21Z",
+   "html_url": "https://github.com/yaxiaiyuting/Arris/releases/tag/v4.2.2-gpl",
+   "site_url": "https://arris.de5.net/#download",
+   "body": "## v4.2.2-gpl — 一起听丝滑同步与非 CF 多源更新器\n\n主线 · Android 10 及以上 · `versionCode 252`\n\n### 主要更新\n- **一起听跟随端播放丝滑修复**：优化在线位置外推与播放态判定，消除同步过程中频繁硬 seek 导致的断音卡顿，并配合桌面端修复房间曲目一致性。\n- **应用内更新器重构**：\n  - 移除失效/慢速 Cloudflare 节点（`ghfast.top`、`gh-proxy.com`），切换为非 Cloudflare 优先的多节点池（`github.chenc.dev`、`ghproxy.net`、`hub.glowp.xyz`、`ghproxy.monkeyray.net`、`gh-proxy.org`）；\n  - 探测增加独立 `probeBatch` 与 `450ms` 短宽限窗口，凑够可用源或超时立即取消慢连接；\n  - 若最快分段源低于 `150 KB/s` 且 Gitee 可用，直接回落 Gitee 国内 CDN；单流回退优先走 Gitee。\n- **同步桌面端 `desktop-cpp` v1.0.1**：包含 Wayland `LayerShellQt` 桌面歌词定位修复、分辨率无关比例记忆位置、对称三段式悬停工具栏，以及全新桌面端应用内更新检查（Windows 一键更新 + Linux 命令引导）。\n\n### 校验和\n| 文件 | 大小 | SHA-256 |\n| --- | --- | --- |\n| `Arris-v4.2.2-gpl.apk` | 10.62 MiB (`11131180` B) | `9ad1567878c978ef584fa13152b18f6982b13c1a5835f21ed835ce453b1c3b4a` |\n",
+   "assets": [
+    {
+     "id": 972747730,
+     "name": "Arris-v4.2.2-gpl.apk",
+     "size": 11131180,
+     "browser_download_url": "https://arris.de5.net/get/Arris-v4.2.2-gpl.apk"
+    }
+   ]
+  },
   {
    "tag_name": "v4.2.1-gpl",
    "name": "Arris v4.2.1-gpl（二级菜单与设置同步）",
@@ -27,7 +45,7 @@
    "published_at": "2026-12-30T04:26:12Z",
    "html_url": "https://github.com/yaxiaiyuting/Arris/releases/tag/desktop-v1.0.0",
    "site_url": "https://arris.de5.net/#download",
-   "body": "# Arris Desktop v1.0.0 (Windows & Linux)\n\n首个原生 **C++20 / Qt6 / libmpv** 桌面端正式版，源码位于仓库 [`desktop-cpp/`](https://github.com/yaxiaiyuting/Arris/tree/desktop-v1.0.0/desktop-cpp)。\n\n## 主要特性\n- **多音源与核心播放**：网易云音乐、QQ 音乐、B站三音源直连，支持高音质无损 / Hi-Res 阶梯降级、逐字歌词与桌面悬浮歌词、听歌识曲（Linux PipeWire/PulseAudio，Windows WASAPI）、本地音乐扫描与均衡器。\n- **一起听（RoomWire 中继 + 局域网直连）**：协议对齐 Android 端 `RoomWire.kt` / `relay/src/index.mjs`，修复房主切歌 / 成员入房广播同步与时钟偏移门禁；修复部分 Linux 发行版上 `FixedFont` 命中 `PowerlineSymbols` 导致房间码显示为方框 `□` 的问题。\n- **界面与交互**：设置中心 Hub + 7 个二级页面；恢复简洁音乐库布局（导入本地音乐 + 听歌识曲），新增歌单右键菜单（导入本地库、收藏全部、复制歌单名/链接、本地歌单重命名/删除）。\n- **跨平台打包**：\n  - Linux：Arch `PKGBUILD`（`arris-desktop-git`）、Debian `.deb` 与 RPM `.rpm` 打包脚本 `desktop-cpp/packaging/linux/build-deb-rpm.sh`；\n  - Windows：NSIS 安装器与免安装 ZIP（自带 Qt6 运行库与 FFmpeg），WASAPI 系统声音/麦克风采集与 Windows 媒体控制（SMTC）集成。\n\n## 安装包与校验\n| 平台 / 文件 | 大小 | SHA-256 |\n|---|---|---|\n| Windows 安装版 `Arris-Setup-x64.exe` | 98 MiB | `63d642d1933b203ea4aaf0458eb03b903046213dcfc4862249fc698e5a065bed` |\n| Windows 免安装 `Arris-Windows-x64.zip` | 103 MiB | `95eca50d6640c4e36d4a5c593d98ec80d23ddbcfed8b91788693c6a95fac4014` |\n| Linux Debian `arris-desktop_1.0.0-1_amd64.deb` | 1.2 MiB | `dd7e01c21bb0b23aa7a908580d50f0475b3c401ec1e34e84a1097646b43cf463` |\n| Linux RPM `arris-desktop-1.0.0-1.x86_64.rpm` | 1.3 MiB | `28ec10d65514029aa94ca885f12103d64ccc0053d95b15455653f4a1766f7a5e` |\n\n> **说明**：\n> - Windows 包为未签名 x64 构建（首次运行如遇 SmartScreen 提示请选择「更多信息 → 仍要运行」）；当前上传的 Windows 构建 PE 文件版本属性仍标记为 `0.1.0`（于版本号升至 `1.0.0` 前打包）。\n> - Linux `.deb` 与 `.rpm` 在 Arch Linux 上构建（链接系统 `libmpv.so.2`、`libtag.so.2`、`libQt6*.so.6` 等），若目标发行版动态库主版本不同，建议在对应环境运行 `cmake` 构建后执行 `desktop-cpp/packaging/linux/build-deb-rpm.sh` 重新打包。\n",
+   "body": "# Arris Desktop v1.0.0 (Windows & Linux)\n\n原生 **C++20 / Qt6 / libmpv** 桌面端专用发布页（当前构建基于 commit `9419bb6`），集中收录 Windows 10/11、Windows 7 兼容版与 Linux（Debian `.deb` / RPM `.rpm`）各版本安装包。源码位于仓库 [`desktop-cpp/`](https://github.com/yaxiaiyuting/Arris/tree/master/desktop-cpp)。\n\n## 更新内容（`9419bb6`）\n- **歌单导入顺序修复**：修复批量收藏歌单到「喜欢」时出现倒序及墓碑曲目恢复后位置错乱的问题，保持与原歌单一致的正序。\n- **一起听同步体验优化**：\n  - 房主端增加取链状态与 seek 回弹保护，避免切换歌曲或拖动进度时误发暂停/旧进度；\n  - 被同步端加入实时目标进度外推、300ms–4500ms 区间保音高平滑倍速追赶（±4% 以内，避免硬 seek 断音），仅在大偏差或房主明确跳变时执行冷却后的 seek；\n  - 离房、暂停、切歌时自动还原倍速；跨设备选曲优先精确匹配 `sourceId` / `mediaId` / 时长。\n- **桌面歌词 & 性能**：桌面歌词记住关闭前位置，修复 KDE Wayland 下重置位置后窗口消失；批量收藏全部歌曲 / 加入队列改为单次批处理，消除 UI 卡顿；主页每日推荐与推荐歌单改为紧凑固定网格；支持单实例运行。\n\n## 安装包与校验\n| 平台 / 版本 | 文件名 | 大小 | SHA-256 |\n|---|---|---|---|\n| Windows 10/11 x64 安装版 | `Arris-Setup-x64.exe` | 97.1 MiB | `cd94caaa7d6ccbc058d6f1d1d7457639183a9c67019901cc07178df1e48077a8` |\n| Windows 10/11 x64 免安装 | `Arris-Windows-x64.zip` | 99.7 MiB | `cf7cee0c2586f4c26f42871a9917b9db5bc29fa56cf26900f3e879611b0634b6` |\n| Windows 7 兼容版 x64 安装版 | `Arris-Legacy-Win7-Setup-x64.exe` | 30.7 MiB | `78bf6df66aac95f864ae5440016933c0cb9385324985eda6070f7a13aa3522a2` |\n| Windows 7 兼容版 x64 免安装 | `Arris-Legacy-Win7-x64.zip` | 31.2 MiB | `687af796fff0371ec072018972e1a32dea3258be03148c8d8129f9236ec3f03f` |\n| Linux Debian / Ubuntu | `arris-desktop_1.0.0-1_amd64.deb` | 1.2 MiB | `716fef4f316474dfa207392a5c9754538cc63a20c2b60b3a8ccb541a713063be` |\n| Linux Fedora / RPM | `arris-desktop-1.0.0-1.x86_64.rpm` | 1.3 MiB | `82ba8e11e0ccb2c2c92f19162449bf23c0e2ae5c64bfdab71df8b662340e3cd7` |\n\n> **说明**：\n> - Windows 包为未签名 x64 构建（首次运行如遇 SmartScreen 提示请选择「更多信息 → 仍要运行」）。\n> - Windows 7 兼容版用于不支持 Qt6 的旧版 Windows 系统（推荐 Windows 10/11 用户使用上方标准版）。\n> - Arch Linux 用户可直接克隆仓库使用 `desktop-cpp/packaging/arch/PKGBUILD` 构建安装（`makepkg -sfi`）。\n> - Linux `.deb` 与 `.rpm` 在 Arch Linux 上构建（链接系统 `libmpv.so.2`、`libtag.so.2`、`libQt6*.so.6` 等），若目标发行版动态库主版本不同，建议在对应环境运行 `cmake` 构建后执行 `desktop-cpp/packaging/linux/build-deb-rpm.sh` 重新打包。\n",
    "assets": []
   },
   {
@@ -74,7 +92,7 @@
    "published_at": "2026-11-27T15:59:04Z",
    "html_url": "https://github.com/yaxiaiyuting/Arris/releases/tag/v4.1.14-gpl",
    "site_url": "https://arris.de5.net/#download",
-   "body": "主线 · Android 10 及以上 · versionCode 248 · 正式版\n\n这一版只做一件事：**让后台播放「掉线后自己回来」这条链路真正可靠**。所有改动都来自 2026-11-27 的真机现场——那天后台播放被网络超时按停，而复活机制要么白重试、要么等太久。\n\n## 这一版做了什么\n\n- **网络恢复立刻重试**。现场：取链对 `interface3.music.163.com` 连续两次 8 秒超时 → 16 秒拿不到链 → 卡顿判据命中 → UI 侧重试预算用尽 → `pause_failed` 把播放按停；复活机制按 15s→30s→60s→120s→180s 退避重试，可网络往往 10 秒就恢复了，用户看到的是「网早好了、歌一直不放」。\n  现在服务订阅系统网络变化（`DefaultNetworkObserver`），路由一旦可用就把退避清零，**2 秒内**的下一次采样立刻重试。\n  实测：断网 → 切歌强制取链 → 触发 `pause_failed` → 恢复网络 → `playWhenReady=true` 后 `ok in 1186ms`，**约 1.5 秒恢复播放**。\n- **复活退避不再被「重推同一首」清零**。`updateTrackMetadata` 原来无条件清空复活计数，而 UI 侧重试会把**同一首歌**重推一次 —— 日志里就是 `attempt=2` 之后又变回 `attempt=1`，退避永远停在 15 秒一档，每次复活都白付 2×8 秒连接超时。现在只有**曲目身份真的变了**（id 或音源不同）才清零。\n- **播放启停日志一次说全**：`playWhenReady` 的 reason 现在打名字（`USER_REQUEST` / `AUDIO_FOCUS_LOSS` / `BECOMING_NOISY` / `REMOTE` / `END_OF_MEDIA_ITEM`），并附 `suppression` 与 `playbackState`；suppression 变化单独记一条。此前现场只留下 `reason=1` 这种裸数字，根本分不清「外部媒体键 / 焦点被抢 / 自己按停」——本轮排查里就有一条是把 adb 注入的媒体键误判成 App 卡死。\n\n## 安装包\n\n| 项目 | 值 |\n|---|---|\n| 文件 | `Arris-v4.1.14-gpl.apk` |\n| 大小 | 10,835,308 字节 |\n| SHA-256 | `07ea76d8c3cd41bb49af11181aeb16702ebfc8853a97671b53c3d72fbeade4d8` |\n| 包名 | `com.takahashirinta.ncrust` |\n| 签名 | APK Signature Scheme v2 · 证书 SHA-256 `e62eca39b7e5e36bc9a05f83688dcfecc11fc5589a4097f7dbbaaa7ddfbbec82` |\n| 系统要求 | Android 10（API 29）及以上，targetSdk 36 |\n\n官网直链：<https://arris.de5.net/get/Arris-v4.1.14-gpl.apk>\n\n## 验证范围\n\n全量 JVM **3795 例 / 0 失败 / 6 跳过**（373 suites）；`assembleRelease` 成功，v2 签名通过；发布包与手机上已装的测试包**同哈希**。\n\n真机（PLC110 / Android 17 / ColorOS 16）断网/恢复实验见上；另有一轮 21.6 分钟、82 条 tick 的后台连续播放记录（最大间隔 21.8 秒、`suppression` 全程 NONE），期间反复切换应用未再出现中断。\n\n**未做**：换歌时约 1.7 秒的空档（`无缝播放` 默认关闭 ⇒ 不预取下一首）本版没改；`interface3.music.163.com` 的 IPv6 地址在该网络长期不可达，本版未改地址族策略（`AddressHealth` 已会把该 host 压到 IPv4）。\n\n### English summary\n\nArris is a free, open-source (GPLv3) Android music client for NetEase Cloud Music, QQ Music and Bilibili.\n4.1.14 hardens the background-playback resurrection path. A field incident showed URL resolution timing out twice\nfor 8 s each, the UI-side retry budget running out and pausing playback with `pause_failed`, after which the\nservice-side resurrect retried on a 15 s→180 s backoff — but the network had usually recovered within seconds.\nThe service now observes the system network and clears the backoff as soon as a route is available, so the next\n2-second sample retries immediately (measured: playback resumed ~1.5 s after the network returned). The resurrect\nattempt counter is also no longer reset when the UI re-pushes the *same* track (which used to pin the backoff at\n15 s and pay two 8-second connect timeouts per attempt), and play/pause logging now prints the reason by name plus\nsuppression and player state. Full JVM suite: 3795 tests, 0 failures.\n",
+   "body": "",
    "assets": [
     {
      "id": 801107575,

@@ -31,6 +31,7 @@ export const HOSTED_APK = [
   "Arris-v4.1.8-gpl.apk",
   "Arris-v4.2.0-gpl.apk",
   "Arris-v4.2.1-gpl.apk",
+  "Arris-v4.2.2-gpl.apk",
   "latest.apk",
   "lts-latest.apk"
 ];
@@ -68,6 +69,7 @@ export const DL_SIZE = {
   "Arris-v4.1.8-gpl.apk": 10786156,
   "Arris-v4.2.0-gpl.apk": 11114800,
   "Arris-v4.2.1-gpl.apk": 11114800,
-  "latest.apk": 11114800,
+  "Arris-v4.2.2-gpl.apk": 11131180,
+  "latest.apk": 11131180,
   "lts-latest.apk": 12352233
 };
