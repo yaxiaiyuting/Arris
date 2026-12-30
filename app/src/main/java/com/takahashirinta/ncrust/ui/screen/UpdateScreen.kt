@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -47,10 +49,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.ui.ResponsiveContent
+import com.takahashirinta.ncrust.ui.components.ArrisButton
 import com.takahashirinta.ncrust.ui.components.TopScrimIconButton
+import com.takahashirinta.ncrust.ui.components.arrisAccentInk
+import com.takahashirinta.ncrust.ui.components.arrisSurface
 import com.takahashirinta.ncrust.ui.components.openUpdateInBrowser
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.i18n.formatCacheBytes
+import com.takahashirinta.ncrust.ui.theme.AppShapes
 import com.takahashirinta.ncrust.ui.theme.MarkdownText
 import com.takahashirinta.ncrust.update.DownloadState
 import com.takahashirinta.ncrust.update.FailureReason
@@ -212,7 +218,8 @@ fun UpdateScreen(
         TopScrimIconButton(
             icon = Icons.AutoMirrored.Filled.ArrowBack,
             contentDescription = strings.back,
-            onClick = onBack
+            onClick = onBack,
+            overArtwork = false
         )
     }
 }
@@ -226,47 +233,62 @@ fun UpdateScreen(
 private fun UpdateContent(info: UpdateInfo, modifier: Modifier) {
     val updateStrings = LocalStrings.current.update
     val colors = LocalMetroColors.current
-    Column(modifier = modifier) {
-        MetroText(
-            updateStrings.title,
-            color = colors.onSurfaceVariant,
-            style = TextStyle(fontSize = 13.sp)
-        )
-        Spacer(Modifier.height(4.dp))
-        MetroText(
-            "v${info.version}",
-            color = colors.primary,
-            style = TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        )
-        Spacer(Modifier.height(16.dp))
-        // 缺项（接口没给 size / published_at）就整行不显示，不留「0 B」「—」这种占位。
-        val released = releaseDateOf(info)
-        if (released.isNotEmpty()) {
-            UpdateMetaRow(updateStrings.releasedLabel, released)
-        }
-        if (info.assetSize > 0) {
-            UpdateMetaRow(updateStrings.sizeLabel, formatCacheBytes(info.assetSize))
-        }
-        Spacer(Modifier.height(16.dp))
-        MetroDivider(color = colors.divider)
-        Spacer(Modifier.height(20.dp))
-        MetroText(
-            updateStrings.notesLabel.uppercase(),
-            color = colors.primary,
-            style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-        )
-        Spacer(Modifier.height(8.dp))
-        val body = info.body?.trim().orEmpty()
-        if (body.isEmpty()) {
+    val accent = arrisAccentInk()
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .arrisSurface(shape = AppShapes.large, emphasized = true)
+                .padding(18.dp)
+        ) {
             MetroText(
-                updateStrings.noNotes,
+                updateStrings.title,
                 color = colors.onSurfaceVariant,
-                style = LocalMetroTypography.current.bodyMedium
+                style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             )
-        } else {
-            MarkdownText(body)
+            Spacer(Modifier.height(4.dp))
+            MetroText(
+                "v${info.version}",
+                color = accent,
+                style = TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            )
+            val released = releaseDateOf(info)
+            if (released.isNotEmpty() || info.assetSize > 0) {
+                Spacer(Modifier.height(12.dp))
+                MetroDivider(color = colors.onBackground.copy(alpha = 0.08f))
+                Spacer(Modifier.height(8.dp))
+                if (released.isNotEmpty()) {
+                    UpdateMetaRow(updateStrings.releasedLabel, released)
+                }
+                if (info.assetSize > 0) {
+                    UpdateMetaRow(updateStrings.sizeLabel, formatCacheBytes(info.assetSize))
+                }
+            }
         }
-        Spacer(Modifier.height(24.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .arrisSurface(shape = AppShapes.large)
+                .padding(18.dp)
+        ) {
+            MetroText(
+                updateStrings.notesLabel.uppercase(),
+                color = accent,
+                style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+            )
+            Spacer(Modifier.height(10.dp))
+            val body = info.body?.trim().orEmpty()
+            if (body.isEmpty()) {
+                MetroText(
+                    updateStrings.noNotes,
+                    color = colors.onSurfaceVariant,
+                    style = LocalMetroTypography.current.bodyMedium
+                )
+            } else {
+                MarkdownText(body)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -444,36 +466,30 @@ private fun failureText(reason: FailureReason): String {
 
 @Composable
 private fun ActionButton(text: String, secondary: Boolean, onClick: () -> Unit) {
-    val colors = LocalMetroColors.current
-    MetroButton(
+    ArrisButton(
         text = text,
-        onClick = onClick,
+        primary = !secondary,
         modifier = Modifier.fillMaxWidth(),
-        containerColor = if (secondary) colors.surfaceVariant else colors.primary,
-        contentColor = if (secondary) colors.onBackground else colors.onPrimary,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)
+        onClick = onClick,
     )
 }
 
-/**
- * 直角进度条：4dp 高、无圆角、底色用 surfaceVariant。
- *
- * 不复用 M3 的 LinearProgressIndicator（本仓库没有 material3），也不用圆角指示器
- * ——Kanesumi 的进度反馈就是一条直边。
- */
+/** 圆角进度条：6dp 高、随主题色强调。 */
 @Composable
 private fun UpdateProgressBar(fraction: Float, color: Color, track: Color) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(4.dp)
+            .height(6.dp)
+            .clip(com.takahashirinta.ncrust.ui.theme.AppShapes.full)
             .background(track)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .fillMaxWidth(fraction)
-                .background(color)
+                .clip(com.takahashirinta.ncrust.ui.theme.AppShapes.full)
+                .background(arrisAccentInk())
         )
     }
 }

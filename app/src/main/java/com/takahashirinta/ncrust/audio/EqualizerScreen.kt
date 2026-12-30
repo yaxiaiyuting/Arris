@@ -50,6 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.ui.components.ArrisFullScreenDialog
+import com.takahashirinta.ncrust.ui.components.MetroIconButtonSurface
+import com.takahashirinta.ncrust.ui.components.arrisAccentInk
+import com.takahashirinta.ncrust.ui.components.arrisSurface
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
 import com.takahashirinta.ncrust.ui.theme.AppShapes
 import io.github.takahashirinta.kanesumi.controls.MetroButton
@@ -106,7 +109,7 @@ internal fun EqualizerPresetMenu(onDismiss: () -> Unit, onEdit: () -> Unit) {
         }
         MetroButton(
             strings.equalizerFiles.edit, onClick = onEdit,
-            modifier = Modifier.fillMaxWidth().padding(8.dp).heightIn(min = 48.dp),
+            modifier = Modifier.fillMaxWidth().padding(12.dp).heightIn(min = 48.dp).clip(AppShapes.full),
             containerColor = colors.surfaceVariant,
             contentColor = colors.onSurfaceVariant,
         )
@@ -116,22 +119,28 @@ internal fun EqualizerPresetMenu(onDismiss: () -> Unit, onEdit: () -> Unit) {
 @Composable
 private fun EqualizerPresetRow(name: String, selected: Boolean, onClick: () -> Unit) {
     val colors = LocalMetroColors.current
+    val accent = arrisAccentInk()
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(AppShapes.medium)
+            .background(if (selected) colors.primary.copy(alpha = 0.12f) else Color.Transparent)
+            .heightIn(min = 48.dp)
             .singleShotClick(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MetroText(
             name,
             modifier = Modifier.weight(1f),
-            style = TextStyle(fontSize = 15.sp),
+            style = TextStyle(fontSize = 15.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            color = if (selected) colors.primary else colors.onBackground,
+            color = if (selected) accent else colors.onBackground,
         )
-        if (selected) MetroIcon(Icons.Default.Check, contentDescription = null, tint = colors.primary)
+        if (selected) MetroIcon(Icons.Default.Check, contentDescription = null, tint = accent)
     }
 }
 
@@ -212,17 +221,15 @@ private fun EqualizerEditor(onBack: () -> Unit) {
 
     Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().fillMaxHeight()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 12.dp),
+            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MetroIconButton(onClick = onBack) {
-                MetroIcon(Icons.AutoMirrored.Filled.ArrowBack, strings.back, tint = colors.onBackground)
-            }
+            MetroIconButtonSurface(Icons.AutoMirrored.Filled.ArrowBack, strings.back, onBack)
             MetroText(
                 strings.settings.equalizerEntryLabel,
                 color = colors.onBackground,
                 style = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                modifier = Modifier.weight(1f).padding(horizontal = 14.dp),
             )
             Box(
                 modifier = Modifier.heightIn(min = 48.dp)
@@ -235,18 +242,27 @@ private fun EqualizerEditor(onBack: () -> Unit) {
         }
         Column(
             Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            MetroText(
-                when {
-                    activeBands > 0 -> "已接到当前播放 · 设备 $activeBands 段"
-                    !enabled -> "开启后应用于当前播放"
-                    else -> "等待设备的音频会话"
-                },
-                color = colors.onSurfaceVariant, style = TextStyle(fontSize = 13.sp)
-            )
-            EqualizerCurve(gains = gains, active = enabled, accent = colors.primary, grid = colors.surfaceVariant)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .arrisSurface(shape = AppShapes.large, emphasized = true)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MetroText(
+                    when {
+                        activeBands > 0 -> "已接到当前播放 · 设备 $activeBands 段"
+                        !enabled -> "开启后应用于当前播放"
+                        else -> "等待设备的音频会话"
+                    },
+                    color = colors.onSurfaceVariant,
+                    style = TextStyle(fontSize = 13.sp)
+                )
+                EqualizerCurve(gains = gains, active = enabled, accent = colors.primary, grid = colors.surfaceVariant)
+            }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -316,37 +332,45 @@ private fun EqualizerEditor(onBack: () -> Unit) {
                 }
             }
 
-            MetroText("频段（dB）", color = colors.onSurfaceVariant, style = TextStyle(fontSize = 13.sp))
-            gains.forEachIndexed { index, gain ->
-                val frequencyHz = EqualizerPrefs.frequenciesHz[index]
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    MetroText(
-                        if (frequencyHz < 1000) "$frequencyHz" else "${frequencyHz / 1000}k",
-                        color = colors.onSurfaceVariant,
-                        style = TextStyle(fontSize = 12.sp),
-                        modifier = Modifier.width(48.dp)
-                    )
-                    EqualizerBandBar(
-                        gainMb = gain,
-                        label = "$frequencyHz Hz",
-                        color = if (enabled) colors.primary else colors.onSurfaceVariant,
-                        track = colors.surfaceVariant,
-                        modifier = Modifier.weight(1f),
-                        onGainChanged = { newGain ->
-                            if (newGain != gains[index]) {
-                                preset = null
-                                gains = gains.copyOf().also { it[index] = newGain }
-                                EqualizerPrefs.setGain(context, index, newGain)
-                                pushToAudio()
-                            }
-                        },
-                    )
-                    MetroText(
-                        "%+.1f".format(gain / 100f),
-                        color = colors.onBackground,
-                        style = TextStyle(fontSize = 12.sp),
-                        modifier = Modifier.width(58.dp).padding(start = 8.dp)
-                    )
+            MetroText("频段（dB）", color = colors.onSurfaceVariant, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .arrisSurface(shape = AppShapes.large)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                gains.forEachIndexed { index, gain ->
+                    val frequencyHz = EqualizerPrefs.frequenciesHz[index]
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        MetroText(
+                            if (frequencyHz < 1000) "$frequencyHz" else "${frequencyHz / 1000}k",
+                            color = colors.onSurfaceVariant,
+                            style = TextStyle(fontSize = 12.sp),
+                            modifier = Modifier.width(44.dp)
+                        )
+                        EqualizerBandBar(
+                            gainMb = gain,
+                            label = "$frequencyHz Hz",
+                            color = if (enabled) colors.primary else colors.onSurfaceVariant,
+                            track = colors.surfaceVariant,
+                            modifier = Modifier.weight(1f),
+                            onGainChanged = { newGain ->
+                                if (newGain != gains[index]) {
+                                    preset = null
+                                    gains = gains.copyOf().also { it[index] = newGain }
+                                    EqualizerPrefs.setGain(context, index, newGain)
+                                    pushToAudio()
+                                }
+                            },
+                        )
+                        MetroText(
+                            "%+.1f".format(gain / 100f),
+                            color = colors.onBackground,
+                            style = TextStyle(fontSize = 12.sp),
+                            modifier = Modifier.width(54.dp).padding(start = 8.dp)
+                        )
+                    }
                 }
             }
             MetroText(
@@ -361,7 +385,7 @@ private fun EqualizerEditor(onBack: () -> Unit) {
 @Composable
 private fun EqualizerCurve(gains: IntArray, active: Boolean, accent: Color, grid: Color) {
     Canvas(
-        Modifier.fillMaxWidth().height(120.dp).background(grid.copy(alpha = .35f)).padding(8.dp)
+        Modifier.fillMaxWidth().height(120.dp).clip(AppShapes.medium).background(grid.copy(alpha = .35f)).padding(8.dp)
     ) {
         val w = size.width
         val h = size.height

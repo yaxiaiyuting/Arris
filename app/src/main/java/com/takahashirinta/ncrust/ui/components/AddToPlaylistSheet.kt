@@ -1,5 +1,6 @@
 package com.takahashirinta.ncrust.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.verticalScroll
@@ -127,26 +128,35 @@ fun AddToPlaylistSheet(
 
             else -> LazyColumn(modifier = Modifier.fillMaxWidth()) {
                 item(key = "new") {
+                    val accent = arrisAccentInk()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onCreateNew() }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        MetroIcon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            sizeDp = 24.dp,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(colors.primary.copy(alpha = 0.09f), AppShapes.small),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            MetroIcon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                tint = accent,
+                                sizeDp = 20.dp,
+                            )
+                        }
                         Spacer(Modifier.width(12.dp))
                         MetroText(
                             strings.playlistNew,
-                            color = colors.primary,
-                            style = typography.bodyLarge,
+                            color = accent,
+                            style = typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                         )
                     }
+                    SettingsRowDivider(insetStart = 64.dp, insetEnd = 16.dp)
                 }
 
                 if (playlists.isEmpty()) {
@@ -210,7 +220,7 @@ fun AddToPlaylistSheet(
                             )
                         }
                         if (adding) {
-                            MetroProgressIndicator(color = colors.primary, sizeDp = 20.dp, strokeDp = 2.dp)
+                            MetroProgressIndicator(color = arrisAccentInk(), sizeDp = 20.dp, strokeDp = 2.dp)
                         } else if (playlist.privacy == PlaylistEditApi.PRIVACY_PRIVATE) {
                             MetroText(
                                 strings.playlistPrivacyPrivate,
@@ -219,6 +229,7 @@ fun AddToPlaylistSheet(
                             )
                         }
                     }
+                    SettingsRowDivider(insetStart = 76.dp, insetEnd = 16.dp)
                 }
             }
         }

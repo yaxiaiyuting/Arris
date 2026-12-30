@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -51,10 +52,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.takahashirinta.kanesumi.controls.MetroSelectorFlyout
@@ -64,20 +67,31 @@ import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
 import io.github.takahashirinta.kanesumi.core.theme.MetroIcon
 import io.github.takahashirinta.kanesumi.core.theme.MetroText
 
+/** 卡片内相邻设置行的细分隔线（与一级页 SettingsRow 一致）。 */
+@Composable
+internal fun SettingsRowDivider(insetStart: Dp = 16.dp, insetEnd: Dp = 16.dp) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = insetStart, end = insetEnd)
+            .height(0.7.dp)
+            .background(LocalMetroColors.current.onBackground.copy(alpha = 0.07f))
+    )
+}
+
 /** 分区标题用较小的强调字重，给设置条目留下视觉重心。 */
 @Composable
 internal fun SectionTitle(text: String) {
     MetroText(
         text,
-        color = LocalMetroColors.current.onBackground,
-        style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp),
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 8.dp)
+        color = LocalMetroColors.current.onSurfaceVariant,
+        style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp),
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp)
     )
 }
 
 /**
- * 开关设置行：标题与 Switch 同一行垂直居中，描述（可选）另起一行。
- * 描述不参与对齐，避免 Switch 被顶到与描述顶部对齐。
+ * 开关设置行：左侧标题 + 可选描述，右侧 Switch 垂直居中。
  *
  * 整行由 [toggleable] 处理点按与读屏，滑块仅绘制状态。点击滑块也只写入一次。
  * 禁用项保留位置、状态和说明，读屏可识别其禁用状态。
@@ -88,68 +102,66 @@ internal fun SettingSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     description: String? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    showDivider: Boolean = false,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onCheckedChange
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        MetroText(
-            title,
-            color = if (enabled) LocalMetroColors.current.onBackground
-            else LocalMetroColors.current.onSurfaceVariant,
-            style = LocalMetroTypography.current.bodyMedium.copy(fontWeight = FontWeight.Medium),
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(Modifier.width(16.dp))
-        val colors = LocalMetroColors.current
-        val accent = arrisAccentInk()
-        val active = checked && enabled
-        val track = if (active) colors.primary else colors.onSurfaceVariant.copy(.12f)
-        val thumb = when {
-            !enabled -> colors.onSurfaceVariant.copy(.45f)
-            checked -> colors.onPrimary
-            else -> colors.onSurfaceVariant
-        }
-        Box(Modifier.size(46.dp, 26.dp).background(track, AppShapes.full)
-            .border(1.dp, if (active) accent.copy(.4f) else colors.onSurfaceVariant.copy(.52f), AppShapes.full)
-            .padding(horizontal = 4.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart) {
-            Box(Modifier.size(18.dp).background(thumb, AppShapes.full))
-        }
-    }
-    if (description != null) {
-        MetroText(
-            description,
-            color = LocalMetroColors.current.onSurfaceVariant,
-            style = LocalMetroTypography.current.caption.copy(lineHeight = 19.sp),
+    val colors = LocalMetroColors.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
-        )
+                .heightIn(min = 56.dp)
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                MetroText(
+                    title,
+                    color = if (enabled) colors.onBackground else colors.onSurfaceVariant,
+                    style = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+                )
+                if (description != null) {
+                    MetroText(
+                        description,
+                        color = colors.onSurfaceVariant,
+                        style = LocalMetroTypography.current.caption.copy(lineHeight = 18.sp),
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.width(16.dp))
+            val accent = arrisAccentInk()
+            val active = checked && enabled
+            val track = if (active) colors.primary else colors.onSurfaceVariant.copy(.12f)
+            val thumb = when {
+                !enabled -> colors.onSurfaceVariant.copy(.45f)
+                checked -> colors.onPrimary
+                else -> colors.onSurfaceVariant
+            }
+            Box(Modifier.size(46.dp, 26.dp).background(track, AppShapes.full)
+                .border(1.dp, if (active) accent.copy(.4f) else colors.onSurfaceVariant.copy(.52f), AppShapes.full)
+                .padding(horizontal = 4.dp),
+                contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart) {
+                Box(Modifier.size(18.dp).background(thumb, AppShapes.full))
+            }
+        }
+        if (showDivider) SettingsRowDivider()
     }
 }
 
 /**
- * 单行下拉：左侧 label + 右侧「选中值 + ▼」，点击整行弹出垂直菜单。
+ * 单行下拉：左侧 label + 可选说明，右侧带柔和底色的圆角胶囊「选中值 + ▼」，点击整行弹出垂直菜单。
  *
  * 多语言鲁棒：
  *  - label 用 weight(1f)，任何语言都能换行，不会挤到右侧值。
- *  - 选中值用 maxLines=1 + Ellipsis + widthIn(max=160dp)，极端长文会截断但不会撑破布局。
+ *  - 选中值用 maxLines=1 + Ellipsis + widthIn(max=152dp)，极端长文会截断但不会撑破布局。
  *  - 下拉展开的菜单里每项独占一行，完整显示，用户始终能看到完整名字。
- *
- * v2.8.0 阶段 2 新增的可选参数 [enabled]（默认 `true`）：`false` 时整行不可点、
- * 标题降为 `onSurfaceVariant`，但**仍然挂载**（软依赖的语义是「改了没用」而不是「不存在」，
- * 见 `ui/settings/SettingsVisibility.kt` 的 `GatingReason.SWEEP_ANIMATION_INACTIVE`）。
  */
 @Composable
 internal fun MetroDropdownRow(
@@ -158,12 +170,13 @@ internal fun MetroDropdownRow(
     options: List<String>,
     hint: String? = null,
     enabled: Boolean = true,
+    showDivider: Boolean = false,
     onSelect: (Int) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    // Box 只包住下拉行本身：MetroSelectorFlyout 需要锚在这一行上，
-    // 提示文案放在 Box 之外，避免把弹出菜单的锚点推下去。
-    Column {
+    val colors = LocalMetroColors.current
+    // Box 只包住下拉行本身：MetroSelectorFlyout 需要锚在这一行上。
+    Column(modifier = Modifier.fillMaxWidth()) {
         Box {
             Row(
                 modifier = Modifier
@@ -173,29 +186,46 @@ internal fun MetroDropdownRow(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MetroText(
-                    label,
-                    color = if (enabled) LocalMetroColors.current.onBackground
-                    else LocalMetroColors.current.onSurfaceVariant,
-                    style = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    MetroText(
+                        label,
+                        color = if (enabled) colors.onBackground else colors.onSurfaceVariant,
+                        style = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+                    )
+                    if (hint != null) {
+                        MetroText(
+                            hint,
+                            color = colors.onSurfaceVariant,
+                            style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp),
+                            modifier = Modifier.padding(top = 3.dp),
+                        )
+                    }
+                }
                 Spacer(Modifier.width(12.dp))
-                MetroText(
-                    options.getOrElse(selectedIndex) { "" },
-                    color = if (enabled) LocalMetroColors.current.onBackground.copy(alpha = 0.82f)
-                    else LocalMetroColors.current.onSurfaceVariant,
-                    style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 160.dp)
-                )
-                MetroIcon(
-                    Icons.Default.ArrowDropDown,
-                    contentDescription = null,
-                    tint = LocalMetroColors.current.onSurfaceVariant,
-                    sizeDp = 20.dp,
-                )
+                Row(
+                    modifier = Modifier
+                        .clip(AppShapes.small)
+                        .background(colors.onBackground.copy(alpha = if (enabled) 0.06f else 0.03f))
+                        .border(0.7.dp, colors.onBackground.copy(alpha = if (enabled) 0.08f else 0.04f), AppShapes.small)
+                        .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MetroText(
+                        options.getOrElse(selectedIndex) { "" },
+                        color = if (enabled) colors.onBackground.copy(alpha = 0.88f)
+                        else colors.onSurfaceVariant,
+                        style = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 152.dp)
+                    )
+                    MetroIcon(
+                        Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        sizeDp = 18.dp,
+                    )
+                }
             }
             // UWP ComboBox 移植:选中项落回锚点原位,菜单从锚点双向展开。
             MetroSelectorFlyout(
@@ -206,51 +236,35 @@ internal fun MetroDropdownRow(
                 onSelect = onSelect,
             )
         }
-        if (hint != null) {
-            MetroText(
-                hint,
-                color = LocalMetroColors.current.onSurfaceVariant,
-                style = TextStyle(fontSize = 12.sp, lineHeight = 19.sp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
-            )
-        }
+        if (showDivider) SettingsRowDivider()
     }
 }
 
-/** 缓存占用的分项行（v2.0.0 · T3）：左侧名称、右侧数字，缩进一级、弱化显示。 */
+/** 缓存占用的分项行（v2.0.0 · T3）：左侧名称、右侧数字，缩进对齐、弱化显示。 */
 @Composable
 internal fun CacheUsageLine(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 32.dp, end = 16.dp, top = 2.dp, bottom = 2.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         MetroText(
             label,
             color = LocalMetroColors.current.onSurfaceVariant,
-            style = TextStyle(fontSize = 12.sp),
+            style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp),
             modifier = Modifier.weight(1f)
         )
         MetroText(
             value,
-            color = LocalMetroColors.current.onSurfaceVariant,
-            style = TextStyle(fontSize = 12.sp)
+            color = LocalMetroColors.current.onBackground.copy(alpha = 0.82f),
+            style = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
         )
     }
 }
 
 /**
  * 「左侧标题 + 右侧箭头」的可点行（关于 / 离线缓存管理 / 后台运行 三处共用）。
- *
- * v2.8.0 阶段 3 新增的**组件**（不是搬运）：抽取前这三处各自手写了同一个 8 行 `Row`
- * （`UserScreen.kt:708-735` / `:820-839` / `:845-864`），视觉逐字一致
- * （`padding(h=16, v=14)`、15sp、`ChevronRight` 20dp、`onSurfaceVariant`）。
- *
- * [accent] = true 时标题用主题色（「清除缓存」那一路的既有写法）；
- * [trailing] 非空时右侧渲染一段主题色文字**替代**箭头（「清除缓存」四项分账的既有写法）。
  */
 @Composable
 internal fun SettingActionRow(
@@ -259,43 +273,49 @@ internal fun SettingActionRow(
     accent: Boolean = false,
     trailing: String? = null,
     subtitle: String? = null,
+    showDivider: Boolean = false,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            MetroText(
-                label,
-                color = if (accent) LocalMetroColors.current.primary else LocalMetroColors.current.onBackground,
-                style = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
-            )
-            if (subtitle != null) {
+    val colors = LocalMetroColors.current
+    val accentInk = arrisAccentInk()
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
                 MetroText(
-                    subtitle,
-                    color = LocalMetroColors.current.onSurfaceVariant,
-                    style = LocalMetroTypography.current.bodySmall,
-                    modifier = Modifier.padding(top = 4.dp, end = 12.dp),
+                    label,
+                    color = if (accent) accentInk else colors.onBackground,
+                    style = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+                )
+                if (subtitle != null) {
+                    MetroText(
+                        subtitle,
+                        color = colors.onSurfaceVariant,
+                        style = LocalMetroTypography.current.bodySmall,
+                        modifier = Modifier.padding(top = 3.dp, end = 12.dp),
+                    )
+                }
+            }
+            if (trailing != null) {
+                MetroText(
+                    trailing,
+                    color = accentInk,
+                    style = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+                )
+            } else {
+                MetroIcon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                    sizeDp = 18.dp,
                 )
             }
         }
-        if (trailing != null) {
-            MetroText(
-                trailing,
-                color = LocalMetroColors.current.primary,
-                style = TextStyle(fontSize = 15.sp)
-            )
-        } else {
-            MetroIcon(
-                Icons.Default.ChevronRight,
-                contentDescription = null,
-                tint = LocalMetroColors.current.onSurfaceVariant,
-                sizeDp = 20.dp,
-            )
-        }
+        if (showDivider) SettingsRowDivider()
     }
 }

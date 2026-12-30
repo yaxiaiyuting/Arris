@@ -101,8 +101,8 @@ fun EditPlaylistDialog(
                         } else {
                             strings.playlistPrivacyPublic
                         },
-                        color = colors.primary,
-                        style = typography.bodyMedium,
+                        color = arrisAccentInk(),
+                        style = typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     )
                 }
                 MetroDropdownMenu(
@@ -143,17 +143,22 @@ fun EditPlaylistDialog(
             )
             MetroDivider()
         }
-        Row(Modifier.fillMaxWidth()) {
-            MetroButton(
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ArrisButton(
                 text = strings.cancel,
-                onClick = onDismiss,
-                modifier = Modifier.weight(1f),
+                primary = false,
                 enabled = !saving,
-                containerColor = Color.Transparent,
-                contentColor = colors.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                onClick = onDismiss,
             )
-            MetroButton(
+            ArrisButton(
                 text = strings.playlistSave,
+                primary = true,
+                enabled = name.isNotBlank() && !saving,
+                modifier = Modifier.weight(1f),
                 onClick = {
                     saving = true
                     errorText = null
@@ -171,8 +176,6 @@ fun EditPlaylistDialog(
                         }
                     }
                 },
-                modifier = Modifier.weight(1f),
-                enabled = name.isNotBlank() && !saving,
             )
         }
     }

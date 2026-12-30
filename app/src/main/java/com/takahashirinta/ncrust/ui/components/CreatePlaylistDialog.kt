@@ -119,8 +119,8 @@ fun CreatePlaylistDialog(
                     Spacer(Modifier.weight(1f))
                     MetroText(
                         if (privacy == 10) strings.playlistPrivacyPrivate else strings.playlistPrivacyPublic,
-                        color = colors.primary,
-                        style = typography.bodyMedium,
+                        color = arrisAccentInk(),
+                        style = typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     )
                 }
                 MetroDropdownMenu(
@@ -145,17 +145,22 @@ fun CreatePlaylistDialog(
         }
 
         MetroDivider()
-        Row(Modifier.fillMaxWidth()) {
-            MetroButton(
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ArrisButton(
                 text = strings.cancel,
-                onClick = onDismiss,
-                modifier = Modifier.weight(1f),
+                primary = false,
                 enabled = !creating,
-                containerColor = Color.Transparent,
-                contentColor = colors.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                onClick = onDismiss,
             )
-            MetroButton(
+            ArrisButton(
                 text = strings.playlistCreateConfirm,
+                primary = true,
+                enabled = canCreate,
+                modifier = Modifier.weight(1f),
                 onClick = {
                     creating = true
                     errorText = null
@@ -163,7 +168,6 @@ fun CreatePlaylistDialog(
                         val outcome = onCreate(name.trim(), privacy)
                         creating = false
                         when (outcome) {
-                            // 成功由调用方关闭对话框并弹提示（它才知道队列/歌单上下文）。
                             PlaylistCreateOutcome.SUCCESS,
                             PlaylistCreateOutcome.CREATED_SONGS_FAILED -> onDismiss()
                             PlaylistCreateOutcome.RATE_LIMITED ->
@@ -173,8 +177,6 @@ fun CreatePlaylistDialog(
                         }
                     }
                 },
-                modifier = Modifier.weight(1f),
-                enabled = canCreate,
             )
         }
     }

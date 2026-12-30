@@ -226,23 +226,35 @@ fun TopScrimIconButton(
     alignment: Alignment = Alignment.TopStart,
     overArtwork: Boolean = true
 ) {
+    if (overArtwork) {
+        MetroTopScrim(
+            icon = icon,
+            contentDescription = contentDescription,
+            onClick = onClick,
+            alignment = alignment,
+            scrimHeightDp = 120.dp,
+            scrimAlphaTop = 0.55f,
+            iconColor = Color.White
+        )
+        return
+    }
     val colors = LocalMetroColors.current
-    MetroTopScrim(
-        icon = icon,
-        contentDescription = contentDescription,
-        onClick = onClick,
-        alignment = alignment,
-        scrimHeightDp = if (overArtwork) 120.dp else 64.dp,
-        modifier = if (overArtwork) Modifier else Modifier.background(
-            Brush.verticalGradient(
-                0f to colors.background,
-                0.5f to colors.background,
-                1f to colors.background.copy(alpha = 0f)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    0f to colors.background,
+                    0.55f to colors.background,
+                    1f to colors.background.copy(alpha = 0f)
+                )
             )
-        ),
-        scrimAlphaTop = if (overArtwork) 0.55f else 0f,
-        iconColor = if (overArtwork) Color.White else colors.onBackground
-    )
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = alignment
+    ) {
+        MetroIconButtonSurface(icon, contentDescription, onClick)
+    }
 }
 
 private enum class DetailScaffoldState { Loading, Error, Content }

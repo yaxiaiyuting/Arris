@@ -37,11 +37,16 @@ internal fun LiveUpdateSettingsRow() {
     }
     if (status == LiveUpdateStatus.UNSUPPORTED) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-            MetroText(title, color = LocalMetroColors.current.onBackground, style = LocalMetroTypography.current.bodyLarge)
+            MetroText(
+                title,
+                color = LocalMetroColors.current.onBackground,
+                style = LocalMetroTypography.current.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+            )
             MetroText(
                 localized("不支持 · 需要 Android 16", "不支援 · 需要 Android 16", "Unsupported · Requires Android 16"),
                 color = LocalMetroColors.current.onSurfaceVariant,
                 style = LocalMetroTypography.current.bodySmall,
+                modifier = Modifier.padding(top = 3.dp),
             )
         }
         return

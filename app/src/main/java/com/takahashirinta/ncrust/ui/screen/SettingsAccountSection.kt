@@ -58,6 +58,8 @@ import com.takahashirinta.ncrust.ui.components.QrAuthorizeScreen
 import com.takahashirinta.ncrust.ui.components.QrLoginDialog
 import com.takahashirinta.ncrust.ui.components.SectionTitle
 import com.takahashirinta.ncrust.ui.components.appCoverFrame
+import com.takahashirinta.ncrust.ui.components.arrisAccentInk
+import com.takahashirinta.ncrust.ui.components.arrisSurface
 import com.takahashirinta.ncrust.ui.components.settingsGroupTitle
 import com.takahashirinta.ncrust.ui.components.vipStatusText
 import com.takahashirinta.ncrust.ui.components.membershipStatusText
@@ -178,39 +180,60 @@ internal fun SettingsAccountPage(
             SettingsRenderPlan.rowsOf(SettingsGroup.ACCOUNT.id) { _ -> null }.forEach { entry ->
                 when (SettingsRenderPlan.rowKindOf(entry)) {
                     SettingsRowKind.ACCOUNT_PROFILE -> item(key = entry.id) {
-                        ProfileBlock(
-                            isLoading = isLoadingProfile,
-                            profile = userProfile,
-                            notLoggedInText = strings.notLoggedIn,
-                            loginHintText = strings.loginHint,
-                            uidLabel = strings.uidLabel(userProfile?.userId?.toString() ?: ""),
-                            vipText = vipText,
-                            onClick = {
-                                when {
-                                    hasCookie -> showAccountDialog = true
-                                    // 平板/大屏：原生扫码（官方 App 扫），弹窗里再给「通用登录」退回 WebView
-                                    isWideLayout -> showQrLogin = true
-                                    else -> onShowWebLogin()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 12.dp)
+                                .arrisSurface(shape = AppShapes.large)
+                        ) {
+                            ProfileBlock(
+                                isLoading = isLoadingProfile,
+                                profile = userProfile,
+                                notLoggedInText = strings.notLoggedIn,
+                                loginHintText = strings.loginHint,
+                                uidLabel = strings.uidLabel(userProfile?.userId?.toString() ?: ""),
+                                vipText = vipText,
+                                onClick = {
+                                    when {
+                                        hasCookie -> showAccountDialog = true
+                                        isWideLayout -> showQrLogin = true
+                                        else -> onShowWebLogin()
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
 
                     SettingsRowKind.ACCOUNT_BILI -> item(key = entry.id) {
-                        com.takahashirinta.ncrust.ui.components.BiliAccountBlock(
-                            accountTitle = strings.sourceBiliAccount,
-                            brand = strings.source.sourceBilibili,
-                            notLoggedInText = strings.notLoggedIn,
-                            loginActionText = strings.biliLoginTitle,
-                            logoutText = strings.biliLogout,
-                            // 如实写「登录后能否无损未验证」——不许承诺本版没验证过的东西。
-                            qualityNote = strings.biliQualityNote,
-                            onLogin = onShowBiliLogin,
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 12.dp)
+                                .arrisSurface(shape = AppShapes.large)
+                        ) {
+                            com.takahashirinta.ncrust.ui.components.BiliAccountBlock(
+                                accountTitle = strings.sourceBiliAccount,
+                                brand = strings.source.sourceBilibili,
+                                notLoggedInText = strings.notLoggedIn,
+                                loginActionText = strings.biliLoginTitle,
+                                logoutText = strings.biliLogout,
+                                qualityNote = strings.biliQualityNote,
+                                onLogin = onShowBiliLogin,
+                            )
+                        }
                     }
 
                     SettingsRowKind.ACCOUNT_QQ -> item(key = entry.id) {
-                        QqAccountBlock(
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 12.dp)
+                                .arrisSurface(shape = AppShapes.large)
+                        ) {
+                            QqAccountBlock(
                             accountTitle = strings.sourceQqAccount,
                             brand = strings.sourceQqMusic,
                             notLoggedInText = strings.notLoggedIn,
@@ -276,6 +299,7 @@ internal fun SettingsAccountPage(
                                 }
                             } else null,
                         )
+                        }
                     }
 
                     else -> Unit // 账号组只有上面两种行（渲染计划里没有别的形态）
@@ -459,8 +483,7 @@ internal fun AccountDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                // P2：同上，账号弹窗也抬到 surfaceContainerHigh。
-                .background(LocalNcrustColors.current.surfaceContainerHigh)
+                .arrisSurface(shape = AppShapes.extraLarge, emphasized = true)
                 .padding(24.dp)
         ) {
             MetroText(
@@ -530,21 +553,23 @@ internal fun DialogButton(
     accent: Boolean,
     onClick: () -> Unit
 ) {
+    val colors = LocalMetroColors.current
     Box(
         modifier = Modifier
+            .clip(AppShapes.full)
             .then(
-                if (accent) Modifier.background(LocalMetroColors.current.primary)
-                else Modifier.border(1.dp, LocalMetroColors.current.onSurfaceVariant.copy(alpha = 0.4f))
+                if (accent) Modifier.background(colors.primary, AppShapes.full)
+                else Modifier
+                    .background(colors.onBackground.copy(alpha = 0.06f), AppShapes.full)
+                    .border(0.7.dp, colors.onBackground.copy(alpha = 0.12f), AppShapes.full)
             )
             .clickable(onClick = onClick)
-            // P2：10→14dp 垂直 padding，触控高度 ≈40dp → 48dp。
             .padding(horizontal = 20.dp, vertical = 14.dp)
     ) {
         MetroText(
             text,
-            color = if (accent) LocalMetroColors.current.onPrimary else LocalMetroColors.current.onSurfaceVariant,
-            // P2：显式 20sp 行框，触控高度可算（14+20+14 = 48dp）。
-            style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+            color = if (accent) colors.onPrimary else colors.onBackground,
+            style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -560,23 +585,23 @@ internal fun FullWidthDialogButton(
     textColor: Color = LocalMetroColors.current.onBackground,
     onClick: () -> Unit
 ) {
+    val colors = LocalMetroColors.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(AppShapes.medium)
             .then(
-                if (accent) Modifier.background(LocalMetroColors.current.primary)
-                else Modifier.border(1.dp, borderColor)
+                if (accent) Modifier.background(colors.primary, AppShapes.medium)
+                else Modifier.border(0.8.dp, borderColor, AppShapes.medium)
             )
             .clickable(onClick = onClick)
-            // P2：12→14dp 垂直 padding，单行触控高度 ≈44dp → 48dp。
             .padding(horizontal = 12.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         MetroText(
             text,
-            color = if (accent) LocalMetroColors.current.onPrimary else textColor,
-            // P2：显式 20sp 行框，触控高度可算（14+20+14 = 48dp，单行）。
-            style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+            color = if (accent) colors.onPrimary else textColor,
+            style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
@@ -677,65 +702,91 @@ internal fun QqAccountBlock(
                 )
             }
         }
+        val colors = LocalMetroColors.current
         if (loggedIn) {
-            MetroText(
-                text = logoutText,
-                style = LocalMetroTypography.current.bodyLarge,
-                color = LocalMetroColors.current.primary,
+            Box(
                 modifier = Modifier
+                    .clip(AppShapes.full)
+                    .background(colors.onBackground.copy(alpha = 0.06f), AppShapes.full)
+                    .border(0.7.dp, colors.onBackground.copy(alpha = 0.12f), AppShapes.full)
                     .clickable {
                         QqAuthStore.clear(context)
                         loggedIn = false
                         profile = QqProfile()
                     }
-                    .padding(8.dp),
-            )
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                MetroText(
+                    text = logoutText,
+                    style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.onBackground,
+                )
+            }
         } else {
-            MetroText(
-                text = loginActionText,
-                style = LocalMetroTypography.current.bodyLarge,
-                color = LocalMetroColors.current.primary,
+            Box(
                 modifier = Modifier
+                    .clip(AppShapes.full)
+                    .background(colors.primary, AppShapes.full)
                     .clickable(onClick = onLogin)
-                    .padding(8.dp),
-            )
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                MetroText(
+                    text = loginActionText,
+                    style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.onPrimary,
+                )
+            }
         }
     }
-    // v2.1.1：把「扫码登录依赖腾讯服务」这件事写在用户能看见的地方。
-    // 起因是真机上扫码轮询被恒定拒绝时，界面只说「网络不稳定」，用户既不知道
-    // 是服务端的问题，也不知道还有网页登录这条路。只在未登录时显示。
-    //
-    // v2.1.4：下面还挂了一个**仅 debug 包**的取链诊断入口（release 里 onDiagnose 为 null，
-    // 整行不挂载 —— 不是 alpha=0，见 AGENTS.md「Compose 触摸陷阱」第 1 条）。
     if (!loggedIn) {
-        // 手机号登录单独给一个入口：它解决的是「微信用户没有 QQ 号、也没法同机扫码」
-        // 这个场景，藏在二维码浮层里等于让最需要它的人找不到。
-        MetroText(
-            text = phoneLoginText,
-            style = LocalMetroTypography.current.bodyLarge,
-            color = LocalMetroColors.current.primary,
+        val colors = LocalMetroColors.current
+        val accentInk = arrisAccentInk()
+        Row(
             modifier = Modifier
-                .clickable(onClick = onPhoneLogin)
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
-        )
-        // v3.4.9：**可续期**的那条扫码路单独给一个入口。
-        //
-        // 它和上面的登录动作（QQ 互联扫码）在界面上必须能分辨：只有这一条拿得到
-        // 续期凭证，也就是只有这一条「到期不用重登」—— 而那正是用户报障要解决的问题。
-        // 并进一个按钮等于把选择依据藏起来。
-        MetroText(
-            text = scanLoginText,
-            style = LocalMetroTypography.current.bodyLarge,
-            color = LocalMetroColors.current.primary,
-            modifier = Modifier
-                .clickable(onClick = onScanLogin)
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
-        )
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(AppShapes.full)
+                    .background(colors.onBackground.copy(alpha = 0.06f), AppShapes.full)
+                    .clickable(onClick = onPhoneLogin)
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                MetroText(
+                    text = phoneLoginText,
+                    style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                    color = accentInk,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(AppShapes.full)
+                    .background(colors.onBackground.copy(alpha = 0.06f), AppShapes.full)
+                    .clickable(onClick = onScanLogin)
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                MetroText(
+                    text = scanLoginText,
+                    style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                    color = accentInk,
+                )
+            }
+        }
         MetroText(
             text = availabilityNote,
             style = LocalMetroTypography.current.bodySmall,
-            color = LocalMetroColors.current.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
         )
     }
     if (loggedIn && onDiagnose != null) {

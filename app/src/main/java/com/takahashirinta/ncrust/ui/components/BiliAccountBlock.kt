@@ -10,16 +10,21 @@
 
 package com.takahashirinta.ncrust.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import com.takahashirinta.ncrust.ui.i18n.LocalStrings
+import com.takahashirinta.ncrust.ui.theme.AppShapes
 import com.takahashirinta.ncrust.bili.BiliAuthApi
 import com.takahashirinta.ncrust.bili.BiliNavResult
 import androidx.compose.runtime.getValue
@@ -28,8 +33,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.takahashirinta.ncrust.bili.BiliAuthStore
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroColors
 import io.github.takahashirinta.kanesumi.core.theme.LocalMetroTypography
@@ -115,28 +124,44 @@ internal fun BiliAccountBlock(
                 )
             }
         }
+        val colors = LocalMetroColors.current
         if (loggedIn) {
-            MetroText(
-                text = logoutText,
-                style = LocalMetroTypography.current.bodyLarge,
-                color = LocalMetroColors.current.primary,
+            Box(
                 modifier = Modifier
+                    .clip(AppShapes.full)
+                    .background(colors.onBackground.copy(alpha = 0.06f), AppShapes.full)
+                    .border(0.7.dp, colors.onBackground.copy(alpha = 0.12f), AppShapes.full)
                     .clickable {
                         BiliAuthStore.clear(context)
                         loggedIn = false
                         uname = null
                     }
-                    .padding(8.dp),
-            )
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                MetroText(
+                    text = logoutText,
+                    style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.onBackground,
+                )
+            }
         } else {
-            MetroText(
-                text = loginActionText,
-                style = LocalMetroTypography.current.bodyLarge,
-                color = LocalMetroColors.current.primary,
+            Box(
                 modifier = Modifier
+                    .clip(AppShapes.full)
+                    .background(colors.primary, AppShapes.full)
                     .clickable(onClick = onLogin)
-                    .padding(8.dp),
-            )
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                MetroText(
+                    text = loginActionText,
+                    style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                    color = colors.onPrimary,
+                )
+            }
         }
     }
     if (!loggedIn) {
@@ -146,7 +171,7 @@ internal fun BiliAccountBlock(
             color = LocalMetroColors.current.onSurfaceVariant,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
         )
     }
 }

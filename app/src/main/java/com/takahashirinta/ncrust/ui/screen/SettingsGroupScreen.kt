@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -66,6 +67,7 @@ import com.takahashirinta.ncrust.ui.components.MetroDropdownRow
 import com.takahashirinta.ncrust.ui.components.SectionTitle
 import com.takahashirinta.ncrust.ui.components.SettingActionRow
 import com.takahashirinta.ncrust.ui.components.SettingSwitchRow
+import com.takahashirinta.ncrust.ui.components.SettingsRowDivider
 import com.takahashirinta.ncrust.ui.components.settingsGroupSubtitle
 import com.takahashirinta.ncrust.ui.components.settingsGroupTitle
 import com.takahashirinta.ncrust.ui.components.ArrisSegmentedTabs
@@ -602,38 +604,29 @@ private fun SettingsPreferenceGroupPage(
     val offlineCacheOptions = remember {
         SettingsRegistry.OFFLINE_CACHE_MB_CHOICES.map { "$it MB" }
     }
+    val sections = remember(rows) { partitionSettingsSections(rows) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        DetailScaffold(
-            title = settingsGroupTitle(strings, group),
-            onBack = onBack,
-            navigationOverArtwork = false,
-            header = { SettingsGroupHeader(group) },
-            contentModifier = Modifier.wrapContentWidth().widthIn(max = 720.dp),
-        ) {
-            rows.forEach { entry ->
+    val renderEntry: @Composable (SettingsEntry, Boolean) -> Unit = { entry, showDivider ->
                 val availability = SettingsVisibility.availabilityOf(entry, read)
                 when (SettingsRenderPlan.rowKindOf(entry)) {
-                    // 账号三块在 SettingsAccountPage（本页永不渲染它们，分组已在上面分流）。
-                    // v3.2.0：加上 B 站那一块（ACCOUNT_BILI）—— 漏掉它编译就会因 `when` 不穷举而红，
-                    // 这正是当初把它做成枚举而不是 `else` 的理由。
                     SettingsRowKind.ACCOUNT_PROFILE, SettingsRowKind.ACCOUNT_QQ,
                     SettingsRowKind.ACCOUNT_BILI,
                     SettingsRowKind.INTERNAL, SettingsRowKind.HOSTED_ELSEWHERE -> Unit
 
-                    SettingsRowKind.WIDGET_ADD -> item(key = entry.id) {
+                    SettingsRowKind.WIDGET_ADD -> {
                         WidgetAddCard(strings.widget.widgetResize) { requestLyricsWidget(context) }
                     }
-                    SettingsRowKind.WIDGET_MODE -> item(key = entry.id) {
+                    SettingsRowKind.WIDGET_MODE -> {
                         WidgetLyricModePicker(widgetMode) { mode ->
                             widgetMode = mode
                             prefs.edit().putString(WidgetSettings.MODE, mode).apply()
                         }
                     }
-                    SettingsRowKind.CELEBRATION -> item(key = entry.id) {
+                    SettingsRowKind.CELEBRATION -> {
                         com.takahashirinta.ncrust.celebration.CelebrationSettingsRow(entry.id)
+                        if (showDivider) SettingsRowDivider()
                     }
-                    SettingsRowKind.SWITCH -> item(key = entry.id) {
+                    SettingsRowKind.SWITCH -> {
                         SettingSwitchRow(
                             title = rowTitle(strings, entry, updateStrings),
                             description = rowSubtitle(strings, entry, updateStrings).let { base ->
@@ -642,17 +635,13 @@ private fun SettingsPreferenceGroupPage(
                                 } else base
                             },
                             checked = switchValueOf(entry.id),
-                            // 「置灰 + 原因」而不是隐藏（隐藏会让用户以为这一项被删了）。
-                            // C 档四个细分开关的「原因」写在各自的 description 里
-                            // （i18n 的 visualizer*Description 已逐条写明生效条件）。
                             enabled = availability.enabled,
+                            showDivider = showDivider,
                             onCheckedChange = { writeSwitch(entry.id, it) },
                         )
                     }
 
-                    SettingsRowKind.QUALITY_DROPDOWN -> item(key = entry.id) {
-                        // API < 27 没有系统 FLAC 解码器：选中 lossless / hires / jyeffect 会在取链
-                        // 阶段被跳过、实际拿到 mp3。这里显式提示，避免"选了无损却没无损"（Bug1-C）。
+                    SettingsRowKind.QUALITY_DROPDOWN -> {
                         val flacUnsupported = !SongUrlFetcher.deviceSupportsFlac
                         val selected = if (entry.id == "wifi_quality") wifiQuality else mobileQuality
                         MetroDropdownRow(
@@ -662,6 +651,7 @@ private fun SettingsPreferenceGroupPage(
                             hint = if (flacUnsupported && isFlacTierIndex(selected)) {
                                 strings.qualityFlacUnsupportedHint
                             } else null,
+                            showDivider = showDivider,
                             onSelect = {
                                 if (entry.id == "wifi_quality") {
                                     wifiQuality = it
@@ -670,16 +660,13 @@ private fun SettingsPreferenceGroupPage(
                                     mobileQuality = it
                                     prefs.edit().putInt("mobile_quality", it).apply()
                                 }
-                                // Bug1-A：设置立即生效——正在播放时按新档位重新取链，而不是等下一首。
                                 playerViewModel.onQualityPreferenceChanged()
                             }
                         )
                     }
 
-                    SettingsRowKind.TIER_DROPDOWN -> item(key = entry.id) {
+                    SettingsRowKind.TIER_DROPDOWN -> {
                         MetroDropdownRow(
-                            // v2.9.0：标题 / 说明都改成「动效强度」——它现在同时驱动波形与界面动效。
-                            // 三个候选名沿用 v2.8.0 的「简洁 / 精致 / 炫技」（语义没变，只是覆盖面变大）。
                             label = strings.waveform.motionIntensityLabel,
                             selectedIndex = motionTier,
                             options = listOf(
@@ -687,75 +674,74 @@ private fun SettingsPreferenceGroupPage(
                                 strings.waveform.visualizerTierRefined,
                                 strings.waveform.visualizerTierShowcase,
                             ),
-                            // 说明里写清「低端设备默认简洁档」：用户看到的「简洁」可能是设备判据
-                            // 解析出来的默认值，不是他自己选的。
                             hint = strings.waveform.motionIntensityDescription,
+                            showDivider = showDivider,
                             onSelect = {
                                 motionTier = it
-                                // 走 MotionPrefs：它同时**重置自动降级水位**
-                                // （用户显式改档位永远优先于自动降级，见 MotionDegrade 的 KDoc）。
                                 MotionPrefs.setTier(context, it)
                             }
                         )
                     }
 
-                    SettingsRowKind.LANGUAGE_DROPDOWN -> item(key = entry.id) {
-                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                            MetroLanguageDropdown(
-                                selectedCode = selectedLanguageCode,
-                                presets = languagePresets,
-                                onSelect = { code ->
-                                    if (code != selectedLanguageCode) {
-                                        selectedLanguageCode = code
-                                        onLanguageChange(code)
+                    SettingsRowKind.LANGUAGE_DROPDOWN -> {
+                        Column(Modifier.fillMaxWidth()) {
+                            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                                MetroLanguageDropdown(
+                                    selectedCode = selectedLanguageCode,
+                                    presets = languagePresets,
+                                    onSelect = { code ->
+                                        if (code != selectedLanguageCode) {
+                                            selectedLanguageCode = code
+                                            onLanguageChange(code)
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            }
+                            if (showDivider) SettingsRowDivider()
                         }
                     }
 
-                    SettingsRowKind.DROPDOWN -> item(key = entry.id) {
+                    SettingsRowKind.DROPDOWN -> {
                         when (entry.id) {
                             "media_lyric_primary" -> MetroDropdownRow(
                                 label = strings.mediaLyrics.primary,
                                 selectedIndex = if (mediaTranslationFirst) 1 else 0,
                                 options = listOf(strings.mediaLyrics.original, strings.mediaLyrics.translation),
                                 hint = strings.mediaLyrics.primaryHint,
+                                showDivider = showDivider,
                                 onSelect = {
                                     mediaTranslationFirst = it == 1
                                     playerViewModel.setMediaLyricTranslationFirst(mediaTranslationFirst)
                                 },
                             )
-                            // v3.6.9：波形滚动倍速（0.5× / 0.75× / 1× / 1.5× / 2×）
                             "visualizer_speed_step" -> MetroDropdownRow(
                                 label = strings.waveform.visualizerSpeedLabel,
                                 selectedIndex = visualizerSpeedStep,
                                 options = VisualizerPrefs.SPEED_LABELS,
                                 hint = strings.waveform.visualizerSpeedDescription,
+                                showDivider = showDivider,
                                 onSelect = { index ->
                                     visualizerSpeedStep = index
                                     VisualizerPrefs.writeSpeedStep(prefs, index)
                                     WaveformStore.setSpeed(VisualizerPrefs.speedFactorForStep(index))
                                 }
                             )
-                            // PlayerViewModel.setLyricsWordAnimation()（写 LyricsDisplayPrefs）
                             "lyrics_word_animation" -> MetroDropdownRow(
                                 label = strings.lyricsWordAnimationLabel,
                                 selectedIndex = lyricsWordAnimation,
                                 options = strings.lyricsWordAnimationOptions,
+                                showDivider = showDivider,
                                 onSelect = {
                                     lyricsWordAnimation = it
                                     playerViewModel.setLyricsWordAnimation(it)
                                 }
                             )
-                            // PlayerViewModel.setLyricsSweepQuality()；软依赖「逐字动画 = 渐变扫过」
                             "lyrics_sweep_quality" -> MetroDropdownRow(
                                 label = strings.lyricsSweepQualityLabel,
                                 selectedIndex = lyricsSweepQuality,
                                 options = strings.lyricsSweepQualityOptions,
                                 enabled = availability.enabled,
-                                // 软依赖不满足 ⇒ 置灰 + 把前置条件写出来。
-                                // 文案由既有词条拼出（本任务禁止改 ui/i18n 目录，不能新增词条）。
+                                showDivider = showDivider,
                                 hint = if (!availability.enabled) {
                                     strings.lyricsWordAnimationLabel + " = " +
                                         strings.lyricsWordAnimationOptions.getOrElse(
@@ -767,11 +753,11 @@ private fun SettingsPreferenceGroupPage(
                                     playerViewModel.setLyricsSweepQuality(it)
                                 }
                             )
-                            // PlayerViewModel.setLyricsFontScale()
                             "lyrics_font_scale" -> MetroDropdownRow(
                                 label = strings.lyricsFontScaleLabel,
                                 selectedIndex = LyricsDisplayPrefs.fontScaleStepIndex(lyricsFontScale),
                                 options = LyricsDisplayPrefs.FONT_SCALE_LABELS,
+                                showDivider = showDivider,
                                 onSelect = { index ->
                                     val scale = LyricsDisplayPrefs.FONT_SCALE_STEPS.getOrNull(index)
                                     if (scale != null) {
@@ -780,12 +766,6 @@ private fun SettingsPreferenceGroupPage(
                                     }
                                 }
                             )
-                            // v3.4.8 · 问题 3：B 站音质上限。
-                            // 写入口 `BiliPrefs.setQualityCap`（唯一）。它**不需要**
-                            // `playerViewModel.onQualityPreferenceChanged()`：
-                            // 那是「立即按新档位重新取当前这首」的入口，而这里的上限
-                            // 只影响 B 站，且下一次取链（切歌 / 重试）就会生效 ——
-                            // 为它强插一次全源重取会让正在放的 ncm 歌也重启一遍。
                             "bilibili_quality_cap" -> MetroDropdownRow(
                                 label = strings.bili.biliQualityCapLabel,
                                 selectedIndex = BiliQualityCap.values()
@@ -797,6 +777,7 @@ private fun SettingsPreferenceGroupPage(
                                     strings.bili.biliQualityCapHigher,
                                 ),
                                 enabled = availability.enabled,
+                                showDivider = showDivider,
                                 hint = strings.bili.biliQualityCapDescription,
                                 onSelect = { index ->
                                     BiliQualityCap.values().getOrNull(index)?.let { cap ->
@@ -805,9 +786,6 @@ private fun SettingsPreferenceGroupPage(
                                     }
                                 }
                             )
-                            // v3.4.8 · 问题 2：B 站字幕语言。
-                            // 「不抓取字幕」是这一组的最后一档 —— 它同时就是用户要的
-                            // 「抓取自选项」，所以不需要第二个开关（见 `BiliSubtitleLang.OFF`）。
                             "bilibili_subtitle_lang" -> MetroDropdownRow(
                                 label = strings.bili.biliSubtitleLangLabel,
                                 selectedIndex = BiliSubtitleLang.values()
@@ -822,6 +800,7 @@ private fun SettingsPreferenceGroupPage(
                                     strings.bili.biliSubtitleLangOff,
                                 ),
                                 enabled = availability.enabled,
+                                showDivider = showDivider,
                                 hint = strings.bili.biliSubtitleLangDescription,
                                 onSelect = { index ->
                                     BiliSubtitleLang.values().getOrNull(index)?.let { lang ->
@@ -830,9 +809,6 @@ private fun SettingsPreferenceGroupPage(
                                     }
                                 }
                             )
-                            // 移植 981e9b3：非会员遇到 VIP 歌曲。
-                            // 读路径在 `PlayerViewModel.trialPlaybackEnabled()`，每次播放现读；
-                            // 这里只落盘，不需要通知 VM（否则等于造第二套状态同步）。
                             "vip_trial_playback" -> MetroDropdownRow(
                                 label = strings.trialSettingTitle,
                                 selectedIndex = if (vipTrialPlayback) 0 else 1,
@@ -840,19 +816,19 @@ private fun SettingsPreferenceGroupPage(
                                     strings.trialSettingPlay,
                                     strings.trialSettingSkip,
                                 ),
+                                showDivider = showDivider,
                                 onSelect = { index ->
                                     vipTrialPlayback = index == 0
                                     prefs.edit().putBoolean("vip_trial_playback", vipTrialPlayback).apply()
                                 }
                             )
-                            // OfflineAudioCache.setMaxMb()（唯一写入口；上限在**下次启动**生效，
-                            // 淘汰器构造时固化 —— 提示文案见 browse.cacheLimitHint）
                             "offline_cache_mb" -> MetroDropdownRow(
                                 label = strings.offlineCacheLimitLabel,
                                 selectedIndex = SettingsRegistry.OFFLINE_CACHE_MB_CHOICES
                                     .indexOf(offlineCacheMb).coerceAtLeast(0),
                                 options = offlineCacheOptions,
                                 hint = strings.browse.cacheLimitHint,
+                                showDivider = showDivider,
                                 onSelect = { index ->
                                     SettingsRegistry.OFFLINE_CACHE_MB_CHOICES.getOrNull(index)?.let { mb ->
                                         offlineCacheMb = mb
@@ -863,122 +839,116 @@ private fun SettingsPreferenceGroupPage(
                         }
                     }
 
-                    SettingsRowKind.THEME_MODE_SEGMENT -> item(key = entry.id) {
-                        SectionTitle(rowTitle(strings, entry, updateStrings))
-                        ThemeModeSelector(
-                            selected = themeMode,
-                            labels = Triple(
-                                strings.themeModeSystem,
-                                strings.themeModeDark,
-                                strings.themeModeLight
-                            ),
-                            onSelect = onThemeModeChange
-                        )
-                    }
-
-                    SettingsRowKind.THEME_COLOR_SWATCHES -> item(key = entry.id) {
-                        SectionTitle(rowTitle(strings, entry, updateStrings))
-                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                            ThemeColorSelector(
-                                selectedIndex = themeIndex,
-                                presets = themeColorPresets,
-                                onSelect = onThemeChange
+                    SettingsRowKind.THEME_MODE_SEGMENT -> {
+                        Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
+                            SectionTitle(rowTitle(strings, entry, updateStrings))
+                            ThemeModeSelector(
+                                selected = themeMode,
+                                labels = Triple(
+                                    strings.themeModeSystem,
+                                    strings.themeModeDark,
+                                    strings.themeModeLight
+                                ),
+                                onSelect = onThemeModeChange
                             )
                         }
+                        if (showDivider) SettingsRowDivider()
                     }
 
-                    SettingsRowKind.ACCENT_SOURCE_SEGMENT -> item(key = entry.id) {
-                        SectionTitle(rowTitle(strings, entry, updateStrings))
-                        AccentSourceSelector(
-                            selected = accentSource,
-                            systemEnabled = systemAccentSupported,
-                            labels = Triple(
-                                strings.accentSourcePreset,
-                                strings.accentSourceCover,
-                                strings.accentSourceSystem
-                            ),
-                            systemHint = strings.accentSourceSystemHint,
-                            onSelect = onAccentSourceChange
-                        )
-                        // B2-D：部分 ROM 换壁纸后不发配置变更，给一个手动重读入口。
-                        if (accentSource == AccentSource.SYSTEM && systemAccentSupported) {
-                            Spacer(Modifier.height(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 16.dp)
-                                    .border(1.dp, LocalMetroColors.current.divider)
-                                    .clickable { onRefreshSystemAccent() }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                MetroText(
-                                    strings.accentSystemRefresh,
-                                    color = LocalMetroColors.current.primary,
-                                    style = TextStyle(fontSize = 12.sp)
+                    SettingsRowKind.THEME_COLOR_SWATCHES -> {
+                        Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
+                            SectionTitle(rowTitle(strings, entry, updateStrings))
+                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                ThemeColorSelector(
+                                    selectedIndex = themeIndex,
+                                    presets = themeColorPresets,
+                                    onSelect = onThemeChange
+                                )
+                            }
+                        }
+                        if (showDivider) SettingsRowDivider()
+                    }
+
+                    SettingsRowKind.ACCENT_SOURCE_SEGMENT -> {
+                        Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
+                            SectionTitle(rowTitle(strings, entry, updateStrings))
+                            AccentSourceSelector(
+                                selected = accentSource,
+                                systemEnabled = systemAccentSupported,
+                                labels = Triple(
+                                    strings.accentSourcePreset,
+                                    strings.accentSourceCover,
+                                    strings.accentSourceSystem
+                                ),
+                                systemHint = strings.accentSourceSystemHint,
+                                onSelect = onAccentSourceChange
+                            )
+                            if (accentSource == AccentSource.SYSTEM && systemAccentSupported) {
+                                Spacer(Modifier.height(10.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .padding(horizontal = 16.dp)
+                                        .clip(AppShapes.full)
+                                        .arrisSurface(shape = AppShapes.full)
+                                        .clickable { onRefreshSystemAccent() }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    MetroText(
+                                        strings.accentSystemRefresh,
+                                        color = arrisAccentInk(),
+                                        style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    )
+                                }
+                            }
+                        }
+                        if (showDivider) SettingsRowDivider()
+                    }
+
+                    SettingsRowKind.BACKGROUND_PICKER -> {
+                        Column(Modifier.fillMaxWidth()) {
+                            SectionTitle(strings.bgSectionTitle)
+                            SettingActionRow(
+                                label = if (hasCustomBg) strings.bgChange else strings.bgPick,
+                                showDivider = hasCustomBg || showDivider,
+                                onClick = { imagePicker.launch(arrayOf("image/*")) }
+                            )
+                            if (hasCustomBg) {
+                                SettingActionRow(
+                                    label = strings.bgRemove,
+                                    accent = true,
+                                    showDivider = showDivider,
+                                    onClick = { BackgroundImageManager.clear(context) }
                                 )
                             }
                         }
                     }
 
-                    SettingsRowKind.BACKGROUND_PICKER -> item(key = entry.id) {
-                        SectionTitle(strings.bgSectionTitle)
-                        SettingActionRow(
-                            label = if (hasCustomBg) strings.bgChange else strings.bgPick,
-                            onClick = { imagePicker.launch(arrayOf("image/*")) }
-                        )
-                        if (hasCustomBg) {
-                            SettingActionRow(
-                                label = strings.bgRemove,
-                                accent = true,
-                                onClick = { BackgroundImageManager.clear(context) }
-                            )
-                        }
-                    }
-
-                    SettingsRowKind.CHECK_UPDATE -> item(key = entry.id) {
-                        // 4.0.1：检查更新的显式入口（通用组）。检查中显示「检查中…」并禁用，
-                        // 避免连点发多次请求（UpdateService.checkNow 本身有并发保护）。
+                    SettingsRowKind.CHECK_UPDATE -> {
                         SettingActionRow(
                             label = rowTitle(strings, entry, updateStrings),
                             trailing = if (updateState.checking) updateStrings.checking else "",
+                            showDivider = showDivider,
                             onClick = { if (!updateState.checking) manualUpdateCheck() },
                         )
                     }
 
-                    SettingsRowKind.EQUALIZER_OPEN -> item(key = entry.id) {
-                        // 4.0.0：均衡器入口（自己的页面，不是系统页）
+                    SettingsRowKind.EQUALIZER_OPEN -> {
                         SettingActionRow(
                             label = strings.settings.equalizerEntryLabel,
                             trailing = strings.settings.equalizerEntryHint,
+                            showDivider = showDivider,
                             onClick = { showEqualizer = true },
                         )
                     }
 
-                    SettingsRowKind.LIVE_UPDATES -> item(key = entry.id) {
-                        LiveUpdateSettingsRow()
+                    SettingsRowKind.LIVE_UPDATES -> {
+                        Column(Modifier.fillMaxWidth()) {
+                            LiveUpdateSettingsRow()
+                            if (showDivider) SettingsRowDivider()
+                        }
                     }
 
-                    SettingsRowKind.ACTION_JUMP -> item(key = entry.id) {
-                        // ── v3.3.0 · 用户反馈第 5 条「后台播放明明有一个可以打开的图标但是点不动」──
-                        //
-                        // 真根因**不是**回调失效。实测（emulator API 33 / v3.2.4-gpl，正在放歌）：
-                        //   未白名单时点这一行 → `START …IGNORE_BATTERY…` + `Displayed …RequestIgnoreBatteryOptimizations`
-                        //   点「允许」后 `dumpsys deviceidle whitelist` → `user,com.takahashirinta.ncrust,10183`
-                        //   **已经在白名单内**时点同一行 → 同样 `START` 但 **无 Displayed**、
-                        //   `ResumedActivity` 仍是 MainActivity、截图零变化
-                        //
-                        // 也就是「功能是好的，反馈是缺的」：应用一旦进过白名单（首启弹窗引导过
-                        // 就是常态），系统页启动即 finish，屏幕**零变化**；而这一行既没有开关
-                        // 也不显示状态，失败还被 `runCatching` 静默吞掉 —— 用户只能判定「点不动」。
-                        //
-                        // 修法三步：① 读 `isUnrestricted()` 做两态回显；② 已在白名单时改跳
-                        // 电池优化**列表页**（必有界面，不再是一次空跳）；③ 两条路都失败时给可见提示。
-                        // K08：这一行必须能「从系统页回来就重读白名单状态」。
-                        //
-                        // 旧实现只在点击那一刻 `backgroundBatteryRefresh++` —— 而那一刻权限
-                        // 还是跳转前的值；本页又没有 ON_RESUME 观察者，于是用户去系统页点了
-                        // 「允许」回到应用，这一行仍写着「未允许」，直到页面销毁重进。
-                        // 监听放在行内（而不是整页）：它只在行真的可见时挂载/卸载，
-                        // 滚出视口的行本来就会重新 `remember` 一次，语义一致。
+                    SettingsRowKind.ACTION_JUMP -> {
                         val lifecycleOwner = LocalLifecycleOwner.current
                         DisposableEffect(lifecycleOwner) {
                             val observer = LifecycleEventObserver { _, event ->
@@ -993,8 +963,8 @@ private fun SettingsPreferenceGroupPage(
                         SettingActionRow(
                             label = rowTitle(strings, entry, updateStrings),
                             trailing = if (allowed) strings.batteryStatusAllowed else strings.batteryStatusDenied,
+                            showDivider = showDivider,
                             onClick = {
-                                // 跳转与刷新都放进一个返回 Boolean 的块：`true` = 系统界面确实起来了。
                                 val launched = runCatching {
                                     context.startActivity(
                                         if (allowed) BackgroundActivity.settingsListIntent()
@@ -1002,15 +972,12 @@ private fun SettingsPreferenceGroupPage(
                                     )
                                     true
                                 }.getOrElse {
-                                    // 直达弹窗被 ROM 拒绝 ⇒ 退到应用详情页（与首启弹窗同一降级链）。
                                     runCatching {
                                         context.startActivity(BackgroundActivity.appDetailsIntent(context))
                                         true
                                     }.getOrElse { false }
                                 }
                                 if (launched) {
-                                    // 已在白名单时不会有任何视觉变化，所以必须明确说一句 ——
-                                    // 这正是本条反馈的症结。
                                     if (allowed) {
                                         Toast.makeText(
                                             context,
@@ -1018,7 +985,6 @@ private fun SettingsPreferenceGroupPage(
                                             Toast.LENGTH_SHORT,
                                         ).show()
                                     }
-                                    // 回来时重读白名单状态（用户可能刚点了「允许」）。
                                     backgroundBatteryRefresh++
                                 } else {
                                     Toast.makeText(
@@ -1035,44 +1001,98 @@ private fun SettingsPreferenceGroupPage(
                         )
                     }
 
-                    SettingsRowKind.CLEAR_CACHE -> item(key = entry.id) {
-                        SectionTitle(strings.storageSectionTitle)
-                        SettingActionRow(
-                            label = strings.cacheSizeLabel(cacheUsage.totalBytes),
-                            accent = true,
-                            trailing = strings.clearCache,
-                            onClick = { showClearCacheConfirm = true }
-                        )
-                        // v2.0.0 · T3：占用拆成三项。数字与「清除缓存」能清掉的范围一一对应
-                        // （音频 = filesDir/offline/audio；图片 = cacheDir/image_cache；其他 = cacheDir
-                        // 其余子项），任何一项都不与另一项重叠 —— 旧口径的图片缓存双计就是在这里被拆掉的。
-                        CacheUsageLine(strings.cacheUsageAudio, formatCacheBytes(cacheUsage.audioBytes))
-                        CacheUsageLine(strings.cacheUsageImage, formatCacheBytes(cacheUsage.imageBytes))
-                        CacheUsageLine(strings.cacheUsageOther, formatCacheBytes(cacheUsage.otherCacheBytes))
+                    SettingsRowKind.CLEAR_CACHE -> {
+                        val colors = LocalMetroColors.current
+                        val accentInk = arrisAccentInk()
+                        val limitBytes = (offlineCacheMb.toLong().coerceAtLeast(1L)) * 1024L * 1024L
+                        val usageFraction = (cacheUsage.audioBytes.toFloat() / limitBytes.toFloat()).coerceIn(0f, 1f)
+                        Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                            SectionTitle(strings.storageSectionTitle)
+                            SettingActionRow(
+                                label = strings.cacheSizeLabel(cacheUsage.totalBytes),
+                                accent = true,
+                                trailing = strings.clearCache,
+                                onClick = { showClearCacheConfirm = true }
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .padding(bottom = 10.dp)
+                                    .height(6.dp)
+                                    .clip(AppShapes.full)
+                                    .background(colors.onBackground.copy(alpha = 0.08f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(usageFraction)
+                                        .clip(AppShapes.full)
+                                        .background(accentInk)
+                                )
+                            }
+                            CacheUsageLine(strings.cacheUsageAudio, formatCacheBytes(cacheUsage.audioBytes))
+                            CacheUsageLine(strings.cacheUsageImage, formatCacheBytes(cacheUsage.imageBytes))
+                            CacheUsageLine(strings.cacheUsageOther, formatCacheBytes(cacheUsage.otherCacheBytes))
+                        }
+                        if (showDivider) SettingsRowDivider()
                     }
 
-                    SettingsRowKind.OFFLINE_MANAGER -> item(key = entry.id) {
+                    SettingsRowKind.OFFLINE_MANAGER -> {
                         SettingActionRow(
                             label = strings.offlineCacheManageLabel,
+                            showDivider = showDivider,
                             onClick = { showOfflineCacheManager = true }
                         )
                     }
 
-                    // v4.2.0：后台播放保护引导页入口。副标题说明这一行**能解决什么**
-                    // （厂商 ROM 的自启动/清理开关不在 AOSP 白名单里，所以上一行盖不住它）。
-                    SettingsRowKind.BACKGROUND_GUIDE -> item(key = entry.id) {
+                    SettingsRowKind.BACKGROUND_GUIDE -> {
                         SettingActionRow(
                             label = rowTitle(strings, entry, updateStrings),
                             subtitle = rowSubtitle(strings, entry, updateStrings),
+                            showDivider = showDivider,
                             onClick = { showBackgroundGuide = true },
                         )
                     }
 
-                    SettingsRowKind.ABOUT_OPEN -> item(key = entry.id) {
+                    SettingsRowKind.ABOUT_OPEN -> {
                         SettingActionRow(
                             label = rowTitle(strings, entry, updateStrings),
+                            showDivider = showDivider,
                             onClick = onOpenAbout
                         )
+                    }
+                }
+            }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        DetailScaffold(
+            title = settingsGroupTitle(strings, group),
+            onBack = onBack,
+            navigationOverArtwork = false,
+            header = { SettingsGroupHeader(group) },
+            contentModifier = Modifier.wrapContentWidth().widthIn(max = 720.dp),
+        ) {
+            sections.forEachIndexed { secIdx, section ->
+                if (section.standalone) {
+                    section.entries.forEach { entry ->
+                        item(key = entry.id) {
+                            renderEntry(entry, false)
+                        }
+                    }
+                } else {
+                    item(key = "section.${group.id}.$secIdx.${section.entries.first().id}") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 12.dp)
+                                .arrisSurface(shape = AppShapes.large)
+                        ) {
+                            section.entries.forEachIndexed { idx, entry ->
+                                renderEntry(entry, idx != section.entries.lastIndex)
+                            }
+                        }
                     }
                 }
             }
@@ -1179,7 +1199,50 @@ internal fun WidgetLyricModePicker(current: String, onSelect: (String) -> Unit) 
     }
 }
 
-/** 顶部 64dp 留给返回按钮和渐隐，外层已处理系统栏。 */
+/** 纯函数：将某个二级分组的设置项按卡片区块分组，保持 registry 声明顺序不变。 */
+internal data class SettingsCardSection(
+    val standalone: Boolean,
+    val entries: List<SettingsEntry>,
+)
+
+internal fun partitionSettingsSections(rows: List<SettingsEntry>): List<SettingsCardSection> {
+    val result = mutableListOf<SettingsCardSection>()
+    val current = mutableListOf<SettingsEntry>()
+    fun flush() {
+        if (current.isNotEmpty()) {
+            result.add(SettingsCardSection(standalone = false, entries = current.toList()))
+            current.clear()
+        }
+    }
+    for (entry in rows) {
+        val kind = SettingsRenderPlan.rowKindOf(entry)
+        when (kind) {
+            SettingsRowKind.ACCOUNT_PROFILE,
+            SettingsRowKind.ACCOUNT_QQ,
+            SettingsRowKind.ACCOUNT_BILI,
+            SettingsRowKind.INTERNAL,
+            SettingsRowKind.HOSTED_ELSEWHERE -> continue
+
+            SettingsRowKind.WIDGET_ADD,
+            SettingsRowKind.WIDGET_MODE -> {
+                flush()
+                result.add(SettingsCardSection(standalone = true, entries = listOf(entry)))
+            }
+
+            SettingsRowKind.BACKGROUND_PICKER,
+            SettingsRowKind.CLEAR_CACHE -> {
+                flush()
+                current.add(entry)
+            }
+
+            else -> current.add(entry)
+        }
+    }
+    flush()
+    return result
+}
+
+/** 顶部 74dp 留给圆形返回按钮和渐隐，外层已处理系统栏。 */
 @Composable
 internal fun SettingsGroupHeader(group: SettingsGroup) {
     val strings = LocalStrings.current
@@ -1187,7 +1250,7 @@ internal fun SettingsGroupHeader(group: SettingsGroup) {
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, top = 64.dp, bottom = 18.dp)
+            .padding(start = 16.dp, end = 16.dp, top = 74.dp, bottom = 18.dp)
     ) {
         MetroText(
             settingsGroupTitle(strings, group),

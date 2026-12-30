@@ -1,10 +1,12 @@
 package com.takahashirinta.ncrust.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -44,32 +46,33 @@ fun SongMenuSheet(
         // 信息区作为 dragHandle：MetroBottomSheet 只在 handle 区挂纵向拖拽手势，
         // 语义与旧实现（整块信息区可下滑收起）一致。
         dragHandle = {
+            val colors = LocalMetroColors.current
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(112.dp),
+                    .height(112.dp)
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // v2.5.0 · B：封面改为圆角 + 1dp 描边（此前是直角——旧正典「图片不裁圆角」）。
-                // 形状按渲染边长选：112dp < 160dp ⇒ AppShapes.small。仍然贴屏左边缘。
                 AsyncImage(
                     model = CoverUrls.small(song.album?.picUrl),
                     contentDescription = null,
                     modifier = Modifier
-                        .size(112.dp)
-                        .appCoverFrame(shape = AppShapes.small),
+                        .size(72.dp)
+                        .clip(AppShapes.medium)
+                        .appCoverFrame(shape = AppShapes.medium),
                     contentScale = ContentScale.Crop
                 )
                 Column(
                     modifier = Modifier
                         .fillMaxHeight()
                         .weight(1f)
-                        .padding(horizontal = 16.dp),
+                        .padding(start = 14.dp),
                     verticalArrangement = Arrangement.Center
                 ) {
                     MetroText(
                         song.name,
-                        color = LocalMetroColors.current.onBackground,
+                        color = colors.onBackground,
                         style = LocalMetroTypography.current.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -77,7 +80,7 @@ fun SongMenuSheet(
                     Spacer(Modifier.height(4.dp))
                     MetroText(
                         song.artists?.joinToString("/") { it.name } ?: "",
-                        color = LocalMetroColors.current.primary,
+                        color = arrisAccentInk(),
                         style = LocalMetroTypography.current.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -87,7 +90,7 @@ fun SongMenuSheet(
                         Spacer(Modifier.height(2.dp))
                         MetroText(
                             albumName,
-                            color = LocalMetroColors.current.onSurfaceVariant,
+                            color = colors.onSurfaceVariant,
                             style = LocalMetroTypography.current.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -131,7 +134,8 @@ fun SongMenuSheet(
                 .verticalScroll(rememberScrollState())
         ) {
             // 可扩展操作列表
-            actions.forEach { action ->
+            actions.forEachIndexed { idx, action ->
+                val colors = LocalMetroColors.current
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -139,21 +143,31 @@ fun SongMenuSheet(
                             action.onClick()
                             onDismiss()
                         }
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    MetroIcon(
-                        imageVector = action.icon,
-                        contentDescription = null,
-                        tint = LocalMetroColors.current.onBackground,
-                        sizeDp = 24.dp
-                    )
-                    Spacer(Modifier.width(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .background(colors.primary.copy(alpha = 0.08f), AppShapes.small),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MetroIcon(
+                            imageVector = action.icon,
+                            contentDescription = null,
+                            tint = arrisAccentInk(),
+                            sizeDp = 19.dp
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
                     MetroText(
                         action.label,
-                        color = LocalMetroColors.current.onBackground,
-                        style = LocalMetroTypography.current.bodyLarge
+                        color = colors.onBackground,
+                        style = LocalMetroTypography.current.bodyLarge.copy(fontWeight = FontWeight.Medium)
                     )
+                }
+                if (idx != actions.lastIndex) {
+                    SettingsRowDivider(insetStart = 64.dp, insetEnd = 16.dp)
                 }
             }
         }
