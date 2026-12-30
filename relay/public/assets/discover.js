@@ -10,7 +10,7 @@ const close=()=>dialog.close();document.getElementById('close-screenshot').addEv
 dialog.addEventListener('click',e=>{if(e.target===dialog){const b=dialog.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)close()}});
 dialog.addEventListener('close',()=>{if(trigger)trigger.focus()});
 const select=document.getElementById('android-version'),advice=document.getElementById('version-advice'),link=document.getElementById('recommended-download');
-select.addEventListener('change',()=>{const v=select.value;if(v==='older'){advice.textContent='当前版本最低支持 Android 7，暂不提供适配此系统的安装包。';link.hidden=true;return}link.hidden=false;const legacy=v==='legacy';advice.textContent=legacy?'推荐 3.7.x LTS，保留旧设备兼容并持续修复问题。':'推荐主线，获得新功能与持续修复。';link.textContent=legacy?'下载 LTS APK ↗':'下载主线 APK ↗';link.href=legacy?'/get/lts-latest.apk':'/get/latest.apk'});
+select.addEventListener('change',()=>{const v=select.value;if(v==='older'){advice.textContent='当前版本最低支持 Android 7，暂不提供适配此系统的安装包。';link.hidden=true;return}link.hidden=false;if(v==='windows'){advice.textContent='桌面端提供安装版 EXE 与免安装 ZIP，国内自动走 gh-proxy 加速。';link.textContent='下载 Windows 安装版 ↗';link.href='/get/Arris-Setup-x64.exe';return}if(v==='linux'){advice.textContent='请按下方 Linux 卡片中的发行版命令安装，或使用仓库脚本自行打包。';link.textContent='查看 Linux 安装说明 ↓';link.href='#linux-install';return}const legacy=v==='legacy';advice.textContent=legacy?'推荐 3.7.x LTS，保留旧设备兼容并持续修复问题。':'推荐主线，获得新功能与持续修复。';link.textContent=legacy?'下载 LTS APK ↗':'下载主线 APK ↗';link.href=legacy?'/get/lts-latest.apk':'/get/latest.apk'});
 })();
 
 /* 4.0.0 · 章节入场：只观察 [data-reveal]，一次触发后即解绑；

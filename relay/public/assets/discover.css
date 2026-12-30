@@ -366,6 +366,18 @@ body{
 .mirror-probe:disabled { opacity:.6; cursor:progress; }
 .mirror-status { color:#7c8c6e; font-size:10px; }
 
+/* 桌面端下载与 Linux 安装命令块 */
+.version { display:flex; flex-direction:column; min-width:0; }
+.version .button { margin-top:auto; }
+.version .mirror-row { margin-top:14px; }
+#linux-install .install-hint { margin-top:auto; }
+.install-cmds { display:grid; gap:9px; margin:14px 0 12px; min-width:0; }
+.install-cmd { display:grid; gap:4px; min-width:0; }
+.install-cmd > span { font-size:10px; font-weight:600; letter-spacing:.4px; color:var(--muted); }
+.install-cmd code { display:block; max-width:100%; font:11px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; background:var(--raised); border:1px solid var(--border); border-radius:7px; padding:7px 10px; color:var(--green); overflow-x:auto; white-space:nowrap; user-select:all; }
+.version .install-hint { font-size:11px; line-height:1.65; margin:0 0 2px; color:var(--muted); }
+.version .install-hint code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; color:var(--green); }
+
 /* 跟唱页版式示意（4.0.10）：用 DOM 复刻结构，不用截图/渲染图。
    字号按面板真实比例折算（当前句 32sp → 这里的 clamp），左侧竖条是当前句的高亮位。 */
 .karaoke-figure { margin: 0; }
