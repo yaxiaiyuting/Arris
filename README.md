@@ -2,7 +2,7 @@
 
 # Arris
 
-**Arris 是一款开源（GPLv3）的 Android 音乐播放器**：网易云音乐、QQ 音乐、B站三块曲库装进同一个界面，支持双语逐字歌词、离线缓存、听歌识曲与一起听。主线追新（Android 10+），LTS 3.7.x 支持 Android 7+。官网与下载：<https://arris.de5.net>
+**Arris 是一款开源（GPLv3）的多端音乐播放器**：提供 **Android**（主线追新 Android 10+，LTS 3.7.x 支持 Android 7+）与 **Windows / Linux 桌面端**（C++20 / Qt6，[desktop-cpp/](desktop-cpp/)）。网易云音乐、QQ 音乐、B站三块曲库装进同一个界面，支持双语逐字歌词、离线缓存、听歌识曲与一起听。官网与下载：<https://arris.de5.net>
 
 ## ncm + qm + B站，三块曲库装进同一块玻璃
 
@@ -12,7 +12,8 @@
 
 **Arris 是 [GuitaristRin/Ncrust](https://github.com/GuitaristRin/Ncrust) 的 GPLv3 fork（v3.4.8 起改名），由 [yaxiaiyuting](https://github.com/yaxiaiyuting) 维护。上游原始代码以 MIT 许可发布，本 fork 的修改与新增部分以 GPLv3 分发。**
 
-[![Version](https://img.shields.io/badge/version-4.2.0--gpl-brightgreen?style=flat-square)](https://github.com/yaxiaiyuting/Arris/releases)
+[![Version](https://img.shields.io/badge/Android-4.2.1--gpl-brightgreen?style=flat-square)](https://github.com/yaxiaiyuting/Arris/releases)
+[![Desktop](https://img.shields.io/badge/Desktop%20(Win%2FLinux)-1.0.0-teal?style=flat-square)](desktop-cpp/README.md)
 [![APK](https://img.shields.io/badge/APK-10.60%20MiB-blue?style=flat-square)](https://github.com/yaxiaiyuting/Arris/releases)
 [![API](https://img.shields.io/badge/API-29%2B-green?style=flat-square&logo=android)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-purple?style=flat-square&logo=kotlin)](https://kotlinlang.org)
@@ -38,6 +39,8 @@
 
 | 版本 | 日期 | 要点 |
 |---|---|---|
+| **4.2.1** | 2026-12-30 | 同步桌面端二级菜单与分组设置设计到手机端（统一 `arrisSurface()` 卡片、存储进度条、药丸形刷新按钮、歌单/单曲底部弹层与对话框重排）；主仓库正式收录 **Windows / Linux 桌面端 `desktop-cpp` v1.0.0** |
+| **Desktop 1.0.0** | 2026-12-30 | 首个 C++20 / Qt6 桌面端正式版（Windows & Linux）：三音源直连、独立「一起听」（中继 + 局域网直连）、设置中心 Hub + 7 个二级页、歌单右键菜单、桌面歌词与听歌识曲、Arch/Debian/RPM 与 Windows NSIS 打包；修复房间码等宽字体缺字 |
 | **4.2.0** | 2026-12-29 | 界面重绘（唱片 + 声波统一五个主页面、深色音乐库/播放页/底栏、封面色柔光）、全新桌面小组件（唱片卡 / 歌词横条 / 快捷方式 / 四档歌词模式）、播放链路与账号网络加固、八语言进度读屏 |
 | **4.1.15** | 2026-12-11 | 熄屏 + 耳机间歇掉播：一次 10s 读超时不再清空整首（瞬时错误按 1/2/4/8/16/30s 重试，403 立刻重取链）、卡顿自愈不与 loader 抢、出声不再清零复活退避、熄屏强制关 offload 以持续持锁；主线并入源码重构线（车机离线队列 / 换网取链 / 续播断点） |
 | **4.1.14** | 2026-11-27 | 后台复活链路加固：网络恢复后 2 秒内自动重试（实测 1.5s 恢复播放）、退避不再被「重推同一首」清零、播放启停日志带上 reason/suppression |

@@ -3,6 +3,29 @@
 > 本 fork（**Arris**，上游为 [GuitaristRin/Ncrust](https://github.com/GuitaristRin/Ncrust)）的完整版本历史。
 > [README](README.md) 的「版本历史」只列一句话亮点，**逐版本详解在这里**。
 >
+## v4.2.1-gpl — 同步桌面端二级菜单与设置设计（2026-12-30）
+
+主线 · Android 10 及以上 · versionCode 251 · 准备发布
+
+- **设置与二级菜单同步桌面端设计**：将桌面端的分组卡片与二级菜单规范回移至手机端（不改动已重构的五个主页面）：
+  - `SettingsGroupScreen` 新增 `partitionSettingsSections`，按分组渲染 `arrisSurface()` 卡片、6dp 圆角存储进度条与药丸形系统强调色刷新按钮；
+  - 统一 `DetailScaffold`、`SettingsRows`、`LiveUpdateSettingsRow`、`SettingsAccountSection`、`BiliAccountBlock`、`EqualizerScreen`、`UpdateScreen` 的二级页面层次与留白；
+  - 重排 `SongMenuSheet`、`AddToPlaylistSheet`、`EditPlaylistDialog`、`CreatePlaylistDialog` 的操作弹层与弹窗视觉。
+- **主仓库收录桌面端**：新增 [`desktop-cpp/`](desktop-cpp/) 目录，收录 Windows 与 Linux 桌面端 v1.0.0 完整源码与打包脚本。
+- **测试**：新增 `SettingsSectionGroupingTest.kt`，`testDebugUnitTest`、`compileDebugAndroidTestKotlin` 与 `:app:assembleDebug` 离线构建均通过。
+
+## desktop-v1.0.0 — Windows / Linux 原生桌面端首个正式版（2026-12-30）
+
+桌面端 · Windows 10/11 & Linux (Arch / Debian / RPM) · C++20 / Qt6 / libmpv
+
+- **多音源与核心播放**：网易云音乐、QQ 音乐、B站三音源直连，支持高音质无损 / Hi-Res 阶梯降级、逐字歌词与桌面悬浮歌词、听歌识曲（Linux PipeWire/PulseAudio，Windows WASAPI）、本地音乐扫描与均衡器。
+- **一起听（RoomWire 中继 + 局域网直连）**：协议对齐 Android 端 `RoomWire.kt` / `relay/src/index.mjs`，修复房主切歌/成员入房广播同步与时钟偏移门禁；修复部分 Linux 发行版上 `FixedFont` 命中 `PowerlineSymbols` 导致房间码显示为方框 `□` 的问题。
+- **桌面端 UI 与交互**：设置中心 Hub + 7 个二级页面（含关于页链接对比度与圆形 Tux 徽章）；恢复原版简洁音乐库布局（导入本地音乐 + 听歌识曲），新增歌单右键菜单（导入本地库、收藏全部、复制歌单名/链接、本地歌单重命名/删除）。
+- **跨平台打包**：
+  - Linux：Arch `PKGBUILD`（`arris-desktop-git`）、Debian `.deb` 与 RPM `.rpm` 打包支持；
+  - Windows：NSIS 安装器模板（`packaging/windows/installer.nsi`）与 `arris.rc` 自动同步 CMake 版本号、WASAPI 采集与 Windows 媒体控制（SMTC）集成。
+- **验证**：桌面端 `ctest` **9/9 测试通过**；Arch 包 `arris-desktop-git 0.1.0.r10.gec99ec8-1`（含字体修复）及 `v1.0.0` 构建已验证。
+
 ## v4.2.0-gpl — 界面重绘与桌面小组件：唱片、声波统一整套体验（2026-12-29）
 
 主线 · Android 10 及以上 · versionCode 250 · 正式版
