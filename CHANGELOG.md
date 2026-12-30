@@ -14,6 +14,28 @@
   - 若最快分段源低于 `150 KB/s` 且 Gitee 可用，直接回落 Gitee 国内 CDN；单流回退优先走 Gitee。
 - **同步桌面端 `desktop-cpp` v1.0.1**：包含 Wayland `LayerShellQt` 桌面歌词定位修复、分辨率无关比例记忆位置、对称三段式悬停工具栏，以及全新桌面端应用内更新检查（Windows 一键更新 + Linux 命令引导）。
 
+## desktop-v1.0.1 — 桌面端应用内更新器与 Wayland 桌面歌词定位重构（2026-12-31）
+
+桌面端 · Windows 10/11、Windows 7 兼容版 & Linux (Arch / Debian / RPM) · C++20 / Qt6 / libmpv
+
+- **应用内更新检查与 Windows 一键更新**：
+  - 新增 `DesktopUpdater`、`UpdateDialog` 与设置「关于」页「版本与更新」卡片（支持启动后静默检查与手动检查开关）；
+  - Windows 安装版（含 Win7 兼容安装版）支持弹窗一键下载、文件大小与 SHA-256 校验后自动退出并拉起 NSIS 覆盖安装（加固 `installer.nsi` 中 `CheckClosed` 进程等待重试）；便携版下载 ZIP 后自动打开所在目录；
+  - Linux 自动识别发行版（Arch / Debian / Fedora / Other），在更新弹窗中提供对应更新命令、一键复制与官网下载页跳转；
+  - 优先查询 `https://arris.de5.net/api/desktop/latest`（失败自动回退 GitHub Releases API），采用非 Cloudflare 优先多镜像池与 12s 停滞看门狗自动切换。
+- **桌面歌词定位与交互重构**：
+  - 引入 Wayland `LayerShellQt` 锚点定位，改用分辨率无关的归一化比例记忆位置 `(0.50, 0.92)`，修复跨分辨率与 KDE Wayland 下重置后歌词居中或消失的问题；
+  - 重排悬停控制条为对称三段式（上一首 / 播放 / 下一首居中，字号与译文 / 锁定 / 关闭分列两侧）。
+- **校验和**：
+  | 平台 / 版本 | 文件名 | 大小 | SHA-256 |
+  |---|---|---|---|
+  | Windows 10/11 x64 安装版 | `Arris-Setup-x64.exe` | 65.9 MiB | `c7efdb3ed15f3c0f337ecad9d40420313d6a15fcb0294ad8ff0d12c77f353060` |
+  | Windows 10/11 x64 免安装 | `Arris-Windows-x64.zip` | 99.7 MiB | `72e78b861425a07928e43a3140da7bdc64310b88598c5878d102f073a895a35d` |
+  | Windows 7 兼容版 x64 安装版 | `Arris-Legacy-Win7-Setup-x64.exe` | 23.0 MiB | `fc60777205aed1ecdfb01c50b9e803dbb7dcbae5b49b0d70d7dcaddb1cb12daf` |
+  | Windows 7 兼容版 x64 免安装 | `Arris-Legacy-Win7-x64.zip` | 31.2 MiB | `b68d4a79c31e837527897bdcbdcbec386a6afd2f53878aacd5dbca50f7105ea4` |
+  | Linux Debian / Ubuntu | `arris-desktop_1.0.1-1_amd64.deb` | 1.5 MiB | `73d7c5c056d910bc5abf891c9b5d2734c03aa992b6d1f13c3b25748c4a9a8516` |
+  | Linux Fedora / RPM | `arris-desktop-1.0.1-1.x86_64.rpm` | 1.6 MiB | `e94d5aebdf5a94a924212a8cd8f2f3b07e6ac309f632f8d2a7b6e7e8fb9cf51c` |
+
 ## v4.2.1-gpl — 同步桌面端二级菜单与设置设计（2026-12-30）
 
 主线 · Android 10 及以上 · versionCode 251 · 准备发布
