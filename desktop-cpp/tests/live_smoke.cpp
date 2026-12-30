@@ -27,7 +27,7 @@ using namespace arris;
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("Arris"));
-    app.setApplicationName(QStringLiteral("arris-desktop"));
+    app.setApplicationName(QStringLiteral(ARRIS_APP_ID));
     const auto args = app.arguments();
     bool useCreds = false;
     bool diagIp = false;

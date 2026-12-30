@@ -1,7 +1,7 @@
 #include <QtGlobal>
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) && !defined(ARRIS_LEGACY_WIN7)
 #include "audio/WindowsMediaControls.hpp"
-#else
+#elif !defined(Q_OS_WIN)
 #include "audio/Mpris2Service.hpp"
 #endif
 #include "audio/MpvAudioEngine.hpp"
@@ -47,7 +47,7 @@ int main(int argc, char* argv[]) {
     }
 #endif
     QApplication::setOrganizationName(QStringLiteral("Arris"));
-    QApplication::setApplicationName(QStringLiteral("arris-desktop"));
+    QApplication::setApplicationName(QStringLiteral(ARRIS_APP_ID));
     QApplication::setApplicationDisplayName(QStringLiteral("Arris"));
     QApplication::setApplicationVersion(QStringLiteral(ARRIS_VERSION));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/tux-launcher.svg")));
@@ -134,13 +134,17 @@ int main(int argc, char* argv[]) {
     arris::ProviderManager providers(&netease, &qq, &bili, &localLibrary, &lyricsCache);
 
     arris::MpvAudioEngine audio(nullptr, screenshotMode);
-#ifdef Q_OS_WIN
-    arris::WindowsMediaControls mediaControls;
+#ifdef ARRIS_LEGACY_WIN7
+    arris::MediaControls* mediaControls = nullptr;
+#elif defined(Q_OS_WIN)
+    arris::WindowsMediaControls desktopControls;
+    auto* mediaControls = &desktopControls;
 #else
-    arris::Mpris2Service mediaControls(nullptr, !screenshotMode);
+    arris::Mpris2Service desktopControls(nullptr, !screenshotMode);
+    auto* mediaControls = &desktopControls;
 #endif
     arris::PlaybackController playback(&audio, &providers, &offline, &settings, &stats, &savedSongs,
-                                       &together, &mediaControls, nullptr,
+                                       &together, mediaControls, nullptr,
                                        dataDir + QStringLiteral("/playback_state.json"));
     arris::ThemeManager theme;
     theme.applyToApplication();
@@ -162,7 +166,7 @@ int main(int argc, char* argv[]) {
     ctx.providers = &providers;
     ctx.mpvAudio = &audio;
     ctx.playback = &playback;
-    ctx.mediaControls = &mediaControls;
+    ctx.mediaControls = mediaControls;
     ctx.theme = &theme;
     ctx.credentialsPath = arris::CredentialStore::filePath(cfgDir);
     ctx.localCoversDir = cacheDir + QStringLiteral("/covers");
@@ -187,20 +191,25 @@ int main(int argc, char* argv[]) {
     }
 
 #ifdef Q_OS_WIN
-    if (!mediaControls.attachToWindow(window.winId())) {
+#ifdef ARRIS_LEGACY_WIN7
+    constexpr bool useLocalKeys = true;
+#else
+    const bool useLocalKeys = !desktopControls.attachToWindow(window.winId());
+#endif
+    if (useLocalKeys) {
         // Without an OS media session, route media keys while Arris has focus.
         // Installing both paths at once could deliver the same command twice.
-        auto bind = [&](Qt::Key key, void (arris::MediaControls::*request)()) {
-            auto* shortcut = new QShortcut(QKeySequence(key), &window, &mediaControls, request,
+        auto bind = [&](Qt::Key key, auto request) {
+            auto* shortcut = new QShortcut(QKeySequence(key), &window, &playback, request,
                                            Qt::ApplicationShortcut);
             shortcut->setAutoRepeat(false);
         };
-        bind(Qt::Key_MediaPlay, &arris::MediaControls::playRequested);
-        bind(Qt::Key_MediaPause, &arris::MediaControls::pauseRequested);
-        bind(Qt::Key_MediaTogglePlayPause, &arris::MediaControls::playPauseRequested);
-        bind(Qt::Key_MediaStop, &arris::MediaControls::stopRequested);
-        bind(Qt::Key_MediaNext, &arris::MediaControls::nextRequested);
-        bind(Qt::Key_MediaPrevious, &arris::MediaControls::previousRequested);
+        bind(Qt::Key_MediaPlay, &arris::PlaybackController::play);
+        bind(Qt::Key_MediaPause, &arris::PlaybackController::pause);
+        bind(Qt::Key_MediaTogglePlayPause, &arris::PlaybackController::togglePlayPause);
+        bind(Qt::Key_MediaStop, &arris::PlaybackController::stop);
+        bind(Qt::Key_MediaNext, [&playback] { playback.next(false); });
+        bind(Qt::Key_MediaPrevious, &arris::PlaybackController::previous);
     }
 #endif
     playback.restorePlaybackState();

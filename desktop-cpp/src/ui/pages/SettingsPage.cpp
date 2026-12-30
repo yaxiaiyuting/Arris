@@ -1234,8 +1234,12 @@ QWidget* SettingsPage::buildAboutPage() {
     nameLbl->setAlignment(Qt::AlignCenter);
     nameLbl->setStyleSheet(QStringLiteral("font-size: 30px; font-weight: 700; background: transparent;"));
     m_aboutTitleLabel = nameLbl;
-    const QString version = QStringLiteral("v") + QCoreApplication::applicationVersion();
+    QString version = QStringLiteral("v") + QCoreApplication::applicationVersion();
+#ifdef ARRIS_LEGACY_WIN7
+    version += QStringLiteral(" · Legacy · Windows 7 SP1 x64");
+#endif
     auto* verLbl = new QLabel(version, host);
+    verLbl->setObjectName(QStringLiteral("aboutVersion"));
     verLbl->setAlignment(Qt::AlignCenter);
     verLbl->setStyleSheet(QStringLiteral("font-size: 12px; letter-spacing: 0.8px; background: transparent;"));
     auto* subLbl = new QLabel(QStringLiteral("开源桌面音乐客户端"), host);

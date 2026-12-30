@@ -1,6 +1,8 @@
 # Arris Desktop · Windows x64
 
 目标平台为 Windows 10 22H2 和 Windows 11 的 x64 桌面。Windows 与 Linux 共用 C++20、Qt 6 Widgets、libmpv、TagLib 和业务代码。当前提供未签名的本地测试包。
+Windows 7 SP1 x64 请使用独立的 [Legacy 版](legacy/README.md)。
+
 
 ## 运行
 

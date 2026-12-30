@@ -205,6 +205,11 @@ private slots:
 
 #ifdef Q_OS_WIN
     void settingsWindowsPaths() {
+#ifdef ARRIS_LEGACY_WIN7
+        QCOMPARE(QStringLiteral(ARRIS_APP_ID), QStringLiteral("arris-desktop-legacy"));
+#else
+        QCOMPARE(QStringLiteral(ARRIS_APP_ID), QStringLiteral("arris-desktop"));
+#endif
         const auto root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         QVERIFY(QDir::isAbsolutePath(root));
         QCOMPARE(SettingsStore::configDir(), root + QStringLiteral("/config"));

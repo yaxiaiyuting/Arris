@@ -4,26 +4,26 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 32
 !include "MUI2.nsh"
 
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ArrisDesktop"
-Name "Arris Desktop"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\@ARRIS_UNINSTALL_KEY@"
+Name "@ARRIS_PRODUCT@"
 OutFile "Arris-Setup-x64.exe"
-InstallDir "$LOCALAPPDATA\Programs\Arris Desktop"
+InstallDir "$LOCALAPPDATA\Programs\@ARRIS_PRODUCT@"
 VIProductVersion "@PROJECT_VERSION@.0"
-VIAddVersionKey "ProductName" "Arris Desktop"
+VIAddVersionKey "ProductName" "@ARRIS_PRODUCT@"
 VIAddVersionKey "ProductVersion" "@PROJECT_VERSION@"
 VIAddVersionKey "FileVersion" "@PROJECT_VERSION@"
-VIAddVersionKey "FileDescription" "Arris Desktop Setup"
+VIAddVersionKey "FileDescription" "@ARRIS_PRODUCT@ Setup"
 VIAddVersionKey "LegalCopyright" "Arris Desktop contributors"
 !define MUI_ICON "arris.ico"
 !define MUI_UNICON "arris.ico"
-!define MUI_WELCOMEPAGE_TEXT "将为当前用户安装 Arris Desktop，并在开始菜单创建快捷方式。$\r$\n$\r$\n安装位置为 $INSTDIR。更新前请先从托盘退出 Arris。"
+!define MUI_WELCOMEPAGE_TEXT "将为当前用户安装 @ARRIS_PRODUCT@，并在开始菜单创建快捷方式。$\r$\n$\r$\n安装位置为 $INSTDIR。更新前请先从托盘退出 Arris。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\arris-desktop.exe"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
-!define MUI_FINISHPAGE_TEXT "Arris Desktop 已卸载。歌单、登录信息和缓存仍保存在 $LOCALAPPDATA\Arris\arris-desktop。"
+!define MUI_FINISHPAGE_TEXT "@ARRIS_PRODUCT@ 已卸载。歌单、登录信息和缓存仍保存在 $LOCALAPPDATA\Arris\@ARRIS_APP_ID@。"
 !insertmacro MUI_UNPAGE_FINISH
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
@@ -42,7 +42,7 @@ VIAddVersionKey "LegalCopyright" "Arris Desktop contributors"
 Function .onInit
     SetShellVarContext current
     SetRegView 64
-    StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Arris Desktop"
+    StrCpy $INSTDIR "$LOCALAPPDATA\Programs\@ARRIS_PRODUCT@"
     ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
     ${If} ${FileExists} "$INSTDIR\*.*"
     ${AndIf} $0 != "$INSTDIR"
@@ -54,10 +54,10 @@ FunctionEnd
 
 Section
     SetOutPath "$INSTDIR"
-    File /r "Arris-Windows-x64\*"
+    File /r "@ARRIS_WINDOWS_PACKAGE@\*"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
-    CreateShortcut "$SMPROGRAMS\Arris Desktop.lnk" "$INSTDIR\arris-desktop.exe"
-    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Arris Desktop"
+    CreateShortcut "$SMPROGRAMS\@ARRIS_PRODUCT@.lnk" "$INSTDIR\arris-desktop.exe"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "@ARRIS_PRODUCT@"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "@PROJECT_VERSION@"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\arris-desktop.exe"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
@@ -71,7 +71,7 @@ Function un.onInit
     SetRegView 64
     ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
     ${If} $0 != "$INSTDIR"
-    ${OrIf} $INSTDIR != "$LOCALAPPDATA\Programs\Arris Desktop"
+    ${OrIf} $INSTDIR != "$LOCALAPPDATA\Programs\@ARRIS_PRODUCT@"
         MessageBox MB_ICONSTOP|MB_OK "找不到对应的安装记录，已停止卸载。" /SD IDOK
         Abort
     ${EndIf}
@@ -79,7 +79,7 @@ Function un.onInit
 FunctionEnd
 
 Section Uninstall
-    Delete "$SMPROGRAMS\Arris Desktop.lnk"
+    Delete "$SMPROGRAMS\@ARRIS_PRODUCT@.lnk"
     !include "uninstall-files.nsh"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"

@@ -1,8 +1,8 @@
 #include <QtTest>
 
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) && !defined(ARRIS_LEGACY_WIN7)
 #include "audio/WindowsMediaControls.hpp"
-#else
+#elif !defined(Q_OS_WIN)
 #include "audio/Mpris2Service.hpp"
 #include <QDBusObjectPath>
 #endif
@@ -82,6 +82,7 @@ QString writeSineWav(const QString& path, double durationSec = 0.5, int sampleRa
     return path;
 }
 
+#ifndef ARRIS_LEGACY_WIN7
 SongItem makeSampleSong() {
     SongItem s;
     s.id = 123456;
@@ -99,6 +100,7 @@ SongItem makeSampleSong() {
     s.durationMs = 226000;
     return s;
 }
+#endif
 
 } // namespace
 
@@ -279,7 +281,7 @@ private slots:
         QCOMPARE(errorSpy.count(), 0);
     }
 
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) && !defined(ARRIS_LEGACY_WIN7)
     void testWindowsMediaControlsWithoutWindow() {
         WindowsMediaControls controls;
         QVERIFY(!controls.attachToWindow(0));
@@ -291,7 +293,7 @@ private slots:
         controls.updateCapabilities(true, true, true, true, true);
         controls.clearTrack();
     }
-#else
+#elif !defined(Q_OS_WIN)
     void testMpris2HelpersAndStateUpdates() {
         QCOMPARE(Mpris2Service::playbackStatusString(PlaybackState::Playing), QStringLiteral("Playing"));
         QCOMPARE(Mpris2Service::playbackStatusString(PlaybackState::Loading), QStringLiteral("Playing"));

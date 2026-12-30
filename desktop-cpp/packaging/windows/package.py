@@ -1,4 +1,4 @@
-"""Build a Windows x64 ZIP and optional per-user installer from MSYS2 CLANG64."""
+"""Build a Windows x64 ZIP and optional per-user installer from the selected SDK."""
 
 import argparse
 from pathlib import Path
@@ -48,12 +48,13 @@ def imports(path):
                 yield entry.dll.decode("ascii").lower()
 
 
-def runtime_files(prefix, exe):
+def runtime_files(prefix, exe, *, legacy=False):
     binaries = prefix / "bin"
+    qt = prefix if legacy else prefix / "share/qt6"
     available = {p.name.lower(): p for p in binaries.glob("*.dll")}
     files = {Path("ffmpeg.exe"): binaries / "ffmpeg.exe"}
     for plugin in PLUGINS:
-        files[Path("plugins") / plugin] = prefix / "share/qt6/plugins" / plugin
+        files[Path("plugins") / plugin] = qt / "plugins" / plugin
     ssl = list(binaries.glob("libssl-*-x64.dll"))
     if len(ssl) != 1:
         raise ValueError(f"Expected one matching OpenSSL DLL in {binaries}, found {ssl}")
@@ -71,7 +72,7 @@ def runtime_files(prefix, exe):
             if dest not in files:
                 files[dest] = dependency
                 pending.append(dependency)
-    files[Path("translations/qtbase_zh_CN.qm")] = prefix / "share/qt6/translations/qtbase_zh_CN.qm"
+    files[Path("translations/qtbase_zh_CN.qm")] = qt / "translations/qtbase_zh_CN.qm"
     return files
 
 
@@ -131,26 +132,43 @@ def main():
     parser.add_argument("--prefix", type=Path, default=Path(sys.executable).parent.parent)
     parser.add_argument("--build", type=Path, default=Path("build/windows"))
     parser.add_argument("--installer", action="store_true", help="Also build an NSIS installer")
+    parser.add_argument("--win7-system", type=Path, action="append", default=[],
+                        help="Check Legacy imports against an extracted Win7 SP1 x64 System32")
     args = parser.parse_args()
     build = args.build.resolve(strict=True)
     prefix = args.prefix.resolve(strict=True)
-    name = "Arris-Windows-x64"
+    name = (build / "windows-package.txt").read_text(encoding="ascii").strip()
+    if name not in {"Arris-Windows-x64", "Arris-Legacy-Win7-x64"}:
+        parser.error(f"Unexpected Windows package name: {name!r}")
+    legacy = name == "Arris-Legacy-Win7-x64"
+    if args.win7_system and not legacy:
+        parser.error("--win7-system requires a build with ARRIS_LEGACY_WIN7=ON")
     with tempfile.TemporaryDirectory(dir=build) as tmp:
         stage = Path(tmp) / name
         subprocess.run(["cmake", "--install", str(build), "--config", "Release",
                         "--prefix", str(stage)], check=True)
         exe = stage / "arris-desktop.exe"
-        files = runtime_files(prefix, exe)
+        files = runtime_files(prefix, exe, legacy=legacy)
         for relative, source in files.items():
             (stage / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, stage / relative)
         (stage / "qt.conf").write_text(
             "[Paths]\nPrefix=.\nPlugins=plugins\nTranslations=translations\n", encoding="ascii")
-        notice_sources = list(files.values())
-        if args.installer:
-            notice_sources.append(prefix / "bin/makensis.exe")
-        copy_notices(prefix, notice_sources, stage / "licenses")
-        shutil.copyfile(Path(__file__).with_name("Readme.txt"), stage / "Readme.txt")
+        packaging = Path(__file__).resolve().parent
+        if legacy:
+            from legacy.verify import verify
+            notices = prefix / "share/licenses/arris-legacy"
+            if not (notices / "Components.txt").is_file():
+                raise FileNotFoundError(f"Missing Legacy component notices in {notices}")
+            shutil.copytree(notices, stage / "licenses", dirs_exist_ok=True)
+            verify(stage, args.win7_system)
+            packaging /= "legacy"
+        else:
+            notice_sources = list(files.values())
+            if args.installer:
+                notice_sources.append(prefix / "bin/makensis.exe")
+            copy_notices(prefix, notice_sources, stage / "licenses")
+        shutil.copyfile(packaging / "Readme.txt", stage / "Readme.txt")
         archive = Path(tmp) / f"{name}.zip"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as package:
             for path in sorted(stage.rglob("*")):
@@ -162,6 +180,9 @@ def main():
                 raise ValueError(f"CRC failed for {bad}")
         if args.installer:
             installer = make_installer(stage, build)
+            if legacy:
+                verify(installer, args.win7_system)
+                installer = installer.rename(installer.with_name("Arris-Legacy-Win7-Setup-x64.exe"))
             installer.replace(build / installer.name)
             print(f"Created {build / installer.name}")
         archive.replace(build / archive.name)

@@ -26,6 +26,7 @@ add_library(arris_core STATIC
     AudioFingerprint.cpp
 )
 
+target_compile_definitions(arris_core PUBLIC ARRIS_APP_ID="${ARRIS_APP_ID}")
 target_include_directories(arris_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/..
 )

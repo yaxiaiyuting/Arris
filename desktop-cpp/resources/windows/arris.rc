@@ -12,11 +12,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "Arris Desktop"
+            VALUE "FileDescription", "@ARRIS_PRODUCT@"
             VALUE "FileVersion", "@PROJECT_VERSION@"
             VALUE "InternalName", "arris-desktop"
             VALUE "OriginalFilename", "arris-desktop.exe"
-            VALUE "ProductName", "Arris"
+            VALUE "ProductName", "@ARRIS_PRODUCT@"
             VALUE "ProductVersion", "@PROJECT_VERSION@"
         END
     END
