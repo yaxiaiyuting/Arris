@@ -2,7 +2,7 @@ pkgbase = arris-desktop-git
 	pkgdesc = Native C++20 / Qt6 multi-source music player for Linux (Arris)
 	pkgver = 1.0.0
 	pkgrel = 1
-	url = https://github.com/arris-desktop/arris-desktop
+	url = https://github.com/yaxiaiyuting/Arris
 	arch = x86_64
 	license = GPL-3.0-or-later
 	checkdepends = ffmpeg
@@ -23,7 +23,7 @@ pkgbase = arris-desktop-git
 	optdepends = ffmpeg: audio file decoding for Song Recognition
 	provides = arris-desktop
 	conflicts = arris-desktop
-	source = arris-desktop::git+file:///home/duanjb666/deepseek/arris/desktop-cpp
+	source = Arris::git+https://github.com/yaxiaiyuting/Arris.git
 	sha256sums = SKIP
 
 pkgname = arris-desktop-git

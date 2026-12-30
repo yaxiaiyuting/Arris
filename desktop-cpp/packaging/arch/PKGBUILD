@@ -4,7 +4,7 @@ pkgver=1.0.0.r11.g0000000
 pkgrel=1
 pkgdesc="Native C++20 / Qt6 multi-source music player for Linux (Arris)"
 arch=('x86_64')
-url="https://github.com/arris-desktop/arris-desktop"
+url="https://github.com/yaxiaiyuting/Arris"
 license=('GPL-3.0-or-later')
 depends=(
     'qt6-base'
@@ -25,16 +25,16 @@ makedepends=('cmake' 'ninja' 'git' 'pkgconf')
 checkdepends=('ffmpeg')
 provides=('arris-desktop')
 conflicts=('arris-desktop')
-source=("arris-desktop::git+file:///home/duanjb666/deepseek/arris/desktop-cpp")
+source=("Arris::git+https://github.com/yaxiaiyuting/Arris.git")
 sha256sums=('SKIP')
 
 pkgver() {
-    cd "$srcdir/arris-desktop"
+    cd "$srcdir/Arris"
     printf "1.0.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 build() {
-    cmake -B build -S "$srcdir/arris-desktop" -G Ninja \
+    cmake -B build -S "$srcdir/Arris/desktop-cpp" -G Ninja \
         -DCMAKE_BUILD_TYPE=None \
         -DCMAKE_INSTALL_PREFIX=/usr \
         -Wno-dev
