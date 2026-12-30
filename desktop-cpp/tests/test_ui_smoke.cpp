@@ -251,6 +251,15 @@ private slots:
                 sp.openGroup(g);
                 QCOMPARE(sp.currentGroup(), g);
                 QVERIFY(sp.isInSubPage());
+                if (g == SettingsGroup::About) {
+                    const auto* version = sp.findChild<QLabel*>(QStringLiteral("aboutVersion"));
+                    QVERIFY(version);
+                    QString expected = QStringLiteral("v") + QCoreApplication::applicationVersion();
+#ifdef ARRIS_LEGACY_WIN7
+                    expected += QStringLiteral(" · Legacy · Windows 7 SP1 x64");
+#endif
+                    QCOMPARE(version->text(), expected);
+                }
                 const QPixmap subPix = sp.grab();
                 QVERIFY(!subPix.isNull() && subPix.width() == 960 && subPix.height() == 720);
                 sp.goBack();
@@ -489,6 +498,8 @@ private slots:
         int emittedX = -999;
         int emittedY = -999;
         int emittedW = -1;
+        double emittedRx = -1.0;
+        double emittedRy = -1.0;
         int emitCount = 0;
         QObject::connect(&w, &DesktopLyricsWindow::geometryPersisted, this,
                          [&](int x, int y, int width) {
@@ -497,12 +508,23 @@ private slots:
                              emittedW = width;
                              ++emitCount;
                          });
+        QObject::connect(&w, &DesktopLyricsWindow::placementPersisted, this,
+                         [&](double rx, double ry, int, int, int, const QString&) {
+                             emittedRx = rx;
+                             emittedRy = ry;
+                         });
 
-        // (-1, -1) sentinel must center rather than pinning to (0, 0)
+        // (-1, -1) sentinel must place near bottom-center via normalized default ratios (0.50, 0.92)
         w.restoreGeometryOrCenter(-1, -1, 740);
         const QPoint centeredPos = w.pos();
         QVERIFY(centeredPos != QPoint(0, 0) || QGuiApplication::primaryScreen() == nullptr);
         QCOMPARE(w.width(), 740);
+        QVERIFY(std::abs(w.ratioX() - 0.50) < 0.01);
+        QVERIFY(std::abs(w.ratioY() - 0.92) < 0.01);
+        if (QScreen* scr = QGuiApplication::primaryScreen()) {
+            const QRect avail = scr->availableGeometry();
+            QVERIFY(w.y() > avail.center().y());
+        }
 
         // Move and resize to a custom position that fits inside the 800x600 offscreen screen
         w.show();
@@ -513,15 +535,18 @@ private slots:
         QCOMPARE(emittedX, 100);
         QCOMPARE(emittedY, 140);
         QCOMPARE(emittedW, 620);
+        QVERIFY(emittedRx >= 0.0 && emittedRx <= 1.0);
+        QVERIFY(emittedRy >= 0.0 && emittedRy <= 1.0);
 
+        // Restoring strictly from normalized ratios reproduces the exact position without pixel coords
         w.hide();
-        w.restoreGeometryOrCenter(emittedX, emittedY, emittedW);
+        w.restorePlacementOrDefault(emittedRx, emittedRy, -1, -1, emittedW);
         w.show();
         QCoreApplication::processEvents();
         QCOMPARE(w.pos(), QPoint(100, 140));
         QCOMPARE(w.width(), 620);
 
-        // Reset while visible must keep window visible and emit valid centered coordinates
+        // Reset while visible must keep window visible and restore bottom-center default ratios
         const int beforeReset = emitCount;
         w.resetPosition();
         QCoreApplication::processEvents();
@@ -529,6 +554,43 @@ private slots:
         QCOMPARE(w.width(), 740);
         QVERIFY(emitCount > beforeReset);
         QVERIFY(emittedX != -1 && emittedY != -1);
+        QVERIFY(std::abs(emittedRx - 0.50) < 0.01);
+        QVERIFY(std::abs(emittedRy - 0.92) < 0.01);
+        if (QScreen* scr = QGuiApplication::primaryScreen()) {
+            const QRect avail = scr->availableGeometry();
+            QVERIFY(w.y() > avail.center().y());
+        }
+
+        // Verify symmetric 3-zone hover toolbar: [A− A+ 译] ... [Prev Play Next] ... [Lock Close]
+        QEnterEvent enter(QPointF(w.width() * 0.5, w.height() * 0.5),
+                          QPointF(w.width() * 0.5, w.height() * 0.5),
+                          QPointF(w.x() + w.width() * 0.5, w.y() + w.height() * 0.5));
+        QCoreApplication::sendEvent(&w, &enter);
+        QCoreApplication::processEvents();
+
+        auto* toolbar = w.findChild<QWidget*>(QStringLiteral("lyricsToolbar"));
+        auto* fontDown = w.findChild<QWidget*>(QStringLiteral("lyricsFontDownBtn"));
+        auto* fontUp = w.findChild<QWidget*>(QStringLiteral("lyricsFontUpBtn"));
+        auto* transBtn = w.findChild<QWidget*>(QStringLiteral("lyricsTransBtn"));
+        auto* prevBtn = w.findChild<QWidget*>(QStringLiteral("lyricsPrevBtn"));
+        auto* playBtn = w.findChild<QWidget*>(QStringLiteral("lyricsPlayPauseBtn"));
+        auto* nextBtn = w.findChild<QWidget*>(QStringLiteral("lyricsNextBtn"));
+        auto* lockBtn = w.findChild<QWidget*>(QStringLiteral("lyricsLockBtn"));
+        auto* closeBtn = w.findChild<QWidget*>(QStringLiteral("lyricsCloseBtn"));
+        QVERIFY(toolbar && toolbar->isVisible());
+        QVERIFY(fontDown && fontUp && transBtn && prevBtn && playBtn && nextBtn && lockBtn && closeBtn);
+
+        auto xInWin = [&w](QWidget* child) { return child->mapTo(&w, QPoint(0, 0)).x(); };
+        const int playCenter = xInWin(playBtn) + playBtn->width() / 2;
+        QVERIFY(xInWin(fontDown) < xInWin(fontUp));
+        QVERIFY(xInWin(fontUp) < xInWin(transBtn));
+        QVERIFY(xInWin(transBtn) + transBtn->width() < xInWin(prevBtn));
+        QVERIFY(xInWin(prevBtn) < xInWin(playBtn));
+        QVERIFY(xInWin(playBtn) < xInWin(nextBtn));
+        QVERIFY(xInWin(nextBtn) + nextBtn->width() < xInWin(lockBtn));
+        QVERIFY(xInWin(lockBtn) < xInWin(closeBtn));
+        QVERIFY2(std::abs(playCenter - w.width() / 2) <= 6,
+                 qPrintable(QStringLiteral("playCenter=%1 width/2=%2").arg(playCenter).arg(w.width() / 2)));
     }
 };
 

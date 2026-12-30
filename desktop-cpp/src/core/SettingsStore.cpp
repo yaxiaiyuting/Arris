@@ -18,7 +18,7 @@ namespace {
 #ifdef Q_OS_WIN
 QString windowsAppDir() {
     const QString root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    return root.isEmpty() ? QDir::homePath() + QStringLiteral("/AppData/Local/Arris/arris-desktop")
+    return root.isEmpty() ? QDir::homePath() + QStringLiteral("/AppData/Local/Arris/" ARRIS_APP_ID)
                           : root;
 }
 #else
@@ -68,6 +68,16 @@ void AppSettings::clamp() {
     lyricWordAnimMode = std::clamp(lyricWordAnimMode, 0, 2);
     desktopLyricsFontSize = std::clamp(desktopLyricsFontSize, 16, 54);
     desktopLyricsWidth = std::clamp(desktopLyricsWidth, 360, 1400);
+    if (!std::isfinite(desktopLyricsRatioX) || desktopLyricsRatioX < 0.0) {
+        desktopLyricsRatioX = -1.0;
+    } else {
+        desktopLyricsRatioX = std::clamp(desktopLyricsRatioX, 0.0, 1.0);
+    }
+    if (!std::isfinite(desktopLyricsRatioY) || desktopLyricsRatioY < 0.0) {
+        desktopLyricsRatioY = -1.0;
+    } else {
+        desktopLyricsRatioY = std::clamp(desktopLyricsRatioY, 0.0, 1.0);
+    }
     if (eqPresetName.isEmpty()) {
         eqPresetName = QStringLiteral("平直");
     }
@@ -109,6 +119,11 @@ QJsonObject AppSettings::toJson() const {
     obj[QStringLiteral("desktopLyricsShowTranslation")] = desktopLyricsShowTranslation;
     obj[QStringLiteral("desktopLyricsX")] = desktopLyricsX;
     obj[QStringLiteral("desktopLyricsY")] = desktopLyricsY;
+    obj[QStringLiteral("desktopLyricsRatioX")] = desktopLyricsRatioX;
+    obj[QStringLiteral("desktopLyricsRatioY")] = desktopLyricsRatioY;
+    if (!desktopLyricsScreen.isEmpty()) {
+        obj[QStringLiteral("desktopLyricsScreen")] = desktopLyricsScreen;
+    }
     obj[QStringLiteral("desktopLyricsWidth")] = desktopLyricsWidth;
 
     obj[QStringLiteral("eqEnabled")] = eqEnabled;
@@ -159,6 +174,13 @@ AppSettings AppSettings::fromJson(const QJsonObject& obj) {
         obj.value(QStringLiteral("desktopLyricsShowTranslation")).toBool(s.desktopLyricsShowTranslation);
     s.desktopLyricsX = obj.value(QStringLiteral("desktopLyricsX")).toInt(s.desktopLyricsX);
     s.desktopLyricsY = obj.value(QStringLiteral("desktopLyricsY")).toInt(s.desktopLyricsY);
+    if (obj.contains(QStringLiteral("desktopLyricsRatioX"))) {
+        s.desktopLyricsRatioX = obj.value(QStringLiteral("desktopLyricsRatioX")).toDouble(-1.0);
+    }
+    if (obj.contains(QStringLiteral("desktopLyricsRatioY"))) {
+        s.desktopLyricsRatioY = obj.value(QStringLiteral("desktopLyricsRatioY")).toDouble(-1.0);
+    }
+    s.desktopLyricsScreen = obj.value(QStringLiteral("desktopLyricsScreen")).toString();
     s.desktopLyricsWidth = obj.value(QStringLiteral("desktopLyricsWidth")).toInt(s.desktopLyricsWidth);
 
     s.eqEnabled = obj.value(QStringLiteral("eqEnabled")).toBool(s.eqEnabled);

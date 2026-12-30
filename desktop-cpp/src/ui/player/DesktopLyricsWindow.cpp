@@ -16,6 +16,10 @@
 #include <QScreen>
 #include <QWindow>
 
+#ifdef ARRIS_HAS_LAYER_SHELL_QT
+#include <LayerShellQt/Window>
+#endif
+
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -27,6 +31,8 @@ namespace {
 constexpr int kMinWidthPx = 420;
 constexpr int kMaxWidthPx = 1280;
 constexpr int kDefaultWidthPx = 740;
+constexpr double kDefaultRatioX = 0.50;
+constexpr double kDefaultRatioY = 0.92;
 constexpr int kMinFontPx = 18;
 constexpr int kMaxFontPx = 48;
 constexpr int kFontStepPx = 2;
@@ -294,7 +300,14 @@ DesktopLyricsWindow::DesktopLyricsWindow(ThemeManager* theme, QWidget* parent)
     m_persistTimer->setSingleShot(true);
     m_persistTimer->setInterval(300);
     connect(m_persistTimer, &QTimer::timeout, this, [this]() {
-        emit geometryPersisted(x(), y(), width());
+        persistGeometryNow();
+    });
+
+    m_dragCommitTimer = new QTimer(this);
+    m_dragCommitTimer->setSingleShot(true);
+    m_dragCommitTimer->setInterval(24);
+    connect(m_dragCommitTimer, &QTimer::timeout, this, [this]() {
+        m_layerDragCommitPending = false;
     });
 
     buildToolbar();
@@ -302,6 +315,14 @@ DesktopLyricsWindow::DesktopLyricsWindow(ThemeManager* theme, QWidget* parent)
     updateWindowHeight();
     updateToolbarStyles();
     updateToolbarVisibility();
+
+    if (qApp) {
+        connect(qApp, &QGuiApplication::primaryScreenChanged, this, [this](QScreen*) {
+            if (m_hasExplicitGeometry) {
+                applyPlacementFromRatios();
+            }
+        });
+    }
 
     if (m_theme) {
         connect(m_theme, &ThemeManager::themeChanged, this, [this]() {
@@ -311,7 +332,97 @@ DesktopLyricsWindow::DesktopLyricsWindow(ThemeManager* theme, QWidget* parent)
     }
 }
 
-DesktopLyricsWindow::~DesktopLyricsWindow() = default;
+DesktopLyricsWindow::~DesktopLyricsWindow() {
+    if (m_screenGeomConn) {
+        QObject::disconnect(m_screenGeomConn);
+    }
+}
+
+bool DesktopLyricsWindow::isWaylandLayerShell() const noexcept {
+#ifdef ARRIS_HAS_LAYER_SHELL_QT
+    return QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
+#else
+    return false;
+#endif
+}
+
+QScreen* DesktopLyricsWindow::resolveTargetScreen(const QString& screenName, const QPoint& fallbackPoint) const {
+    if (!screenName.isEmpty()) {
+        for (QScreen* scr : QGuiApplication::screens()) {
+            if (scr && scr->name() == screenName) {
+                return scr;
+            }
+        }
+    }
+    if (!fallbackPoint.isNull()) {
+        if (QScreen* at = QGuiApplication::screenAt(fallbackPoint)) {
+            return at;
+        }
+    }
+    return QGuiApplication::primaryScreen();
+}
+
+void DesktopLyricsWindow::connectScreenSignals(QScreen* scr) {
+    if (m_connectedScreen == scr) return;
+    if (m_screenGeomConn) {
+        QObject::disconnect(m_screenGeomConn);
+        m_screenGeomConn = {};
+    }
+    m_connectedScreen = scr;
+    if (scr) {
+        m_screenGeomConn = connect(scr, &QScreen::availableGeometryChanged, this, [this](const QRect&) {
+            if (m_hasExplicitGeometry && !m_dragging && !m_resizingLeft && !m_resizingRight) {
+                applyPlacementFromRatios();
+            }
+        });
+    }
+}
+
+void DesktopLyricsWindow::configureWaylandLayerShell(QScreen* scr) {
+#ifdef ARRIS_HAS_LAYER_SHELL_QT
+    if (!isWaylandLayerShell()) return;
+    if (!windowHandle()) {
+        winId();
+    }
+    QWindow* wh = windowHandle();
+    if (!wh) return;
+    auto* layer = LayerShellQt::Window::get(wh);
+    if (!layer) return;
+
+    if (scr) {
+        layer->setScreen(scr);
+    }
+    layer->setLayer(LayerShellQt::Window::LayerTop);
+    layer->setScope(QStringLiteral("arris-lyrics"));
+    layer->setExclusiveZone(0);
+    layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+    layer->setActivateOnShow(false);
+    layer->setCloseOnDismissed(false);
+    layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop) |
+                      LayerShellQt::Window::AnchorLeft);
+    layer->setMargins(QMargins(m_layerMarginLeft, m_layerMarginTop, 0, 0));
+    layer->setDesiredSize(size());
+#else
+    Q_UNUSED(scr);
+#endif
+}
+
+void DesktopLyricsWindow::updateWaylandMargins(QScreen* scr) {
+#ifdef ARRIS_HAS_LAYER_SHELL_QT
+    if (!isWaylandLayerShell()) return;
+    QWindow* wh = windowHandle();
+    if (!wh) return;
+    auto* layer = LayerShellQt::Window::get(wh);
+    if (!layer) return;
+    if (scr) {
+        layer->setScreen(scr);
+    }
+    layer->setMargins(QMargins(m_layerMarginLeft, m_layerMarginTop, 0, 0));
+    layer->setDesiredSize(size());
+#else
+    Q_UNUSED(scr);
+#endif
+}
 
 void DesktopLyricsWindow::applyWindowFlags(bool locked) {
     const bool wasVisible = isVisible();
@@ -329,8 +440,14 @@ void DesktopLyricsWindow::applyWindowFlags(bool locked) {
     setWindowFlags(flags);
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
+    setAttribute(Qt::WA_TransparentForMouseEvents, locked);
+    if (isWaylandLayerShell()) {
+        configureWaylandLayerShell(resolveTargetScreen(m_screenName));
+    }
     if (wasVisible) {
-        move(savedPos);
+        if (!isWaylandLayerShell()) {
+            move(savedPos);
+        }
         show();
     }
     m_suppressPersist = false;
@@ -338,25 +455,45 @@ void DesktopLyricsWindow::applyWindowFlags(bool locked) {
 
 void DesktopLyricsWindow::buildToolbar() {
     m_toolbar = new QWidget(this);
+    m_toolbar->setObjectName(QStringLiteral("lyricsToolbar"));
     m_toolbar->setAttribute(Qt::WA_TranslucentBackground);
     auto* lay = new QHBoxLayout(m_toolbar);
-    lay->setContentsMargins(10, 4, 10, 2);
-    lay->setSpacing(4);
+    lay->setContentsMargins(0, 2, 0, 2);
+    lay->setSpacing(0);
+
+    // Left wing (typography & lyrics options)
+    auto* leftLay = new QHBoxLayout();
+    leftLay->setContentsMargins(0, 0, 0, 0);
+    leftLay->setSpacing(4);
+
+    // Center wing (3 core playback controls, mathematically dead-center)
+    auto* centerLay = new QHBoxLayout();
+    centerLay->setContentsMargins(0, 0, 0, 0);
+    centerLay->setSpacing(6);
+
+    // Right wing (window lock & close controls)
+    auto* rightLay = new QHBoxLayout();
+    rightLay->setContentsMargins(0, 0, 0, 0);
+    rightLay->setSpacing(4);
 
     m_prevBtn = new OverlayIconButton(ArrisIcon::Previous, m_theme, 26, m_toolbar);
+    m_prevBtn->setObjectName(QStringLiteral("lyricsPrevBtn"));
     m_prevBtn->setToolTip(QStringLiteral("上一首"));
     connect(m_prevBtn, &QPushButton::clicked, this, &DesktopLyricsWindow::previousRequested);
 
-    m_playPauseBtn = new OverlayIconButton(ArrisIcon::Play, m_theme, 28, m_toolbar);
+    m_playPauseBtn = new OverlayIconButton(ArrisIcon::Play, m_theme, 30, m_toolbar);
+    m_playPauseBtn->setObjectName(QStringLiteral("lyricsPlayPauseBtn"));
     m_playPauseBtn->setToolTip(QStringLiteral("播放 / 暂停"));
     connect(m_playPauseBtn, &QPushButton::clicked, this, &DesktopLyricsWindow::togglePlayPauseRequested);
 
     m_nextBtn = new OverlayIconButton(ArrisIcon::Next, m_theme, 26, m_toolbar);
+    m_nextBtn->setObjectName(QStringLiteral("lyricsNextBtn"));
     m_nextBtn->setToolTip(QStringLiteral("下一首"));
     connect(m_nextBtn, &QPushButton::clicked, this, &DesktopLyricsWindow::nextRequested);
 
-    auto makeTextBtn = [this](const QString& text, const QString& tip, int w) {
+    auto makeTextBtn = [this](const QString& text, const QString& tip, int w, const char* objName) {
         auto* btn = new QPushButton(text, m_toolbar);
+        btn->setObjectName(QString::fromLatin1(objName));
         btn->setCursor(Qt::PointingHandCursor);
         btn->setFocusPolicy(Qt::NoFocus);
         btn->setFixedSize(w, 24);
@@ -364,9 +501,9 @@ void DesktopLyricsWindow::buildToolbar() {
         return btn;
     };
 
-    m_fontDownBtn = makeTextBtn(QStringLiteral("A−"), QStringLiteral("缩小字号"), 28);
-    m_fontUpBtn = makeTextBtn(QStringLiteral("A+"), QStringLiteral("放大字号"), 28);
-    m_transBtn = makeTextBtn(QStringLiteral("译"), QStringLiteral("显示/隐藏翻译"), 26);
+    m_fontDownBtn = makeTextBtn(QStringLiteral("A−"), QStringLiteral("缩小字号"), 28, "lyricsFontDownBtn");
+    m_fontUpBtn = makeTextBtn(QStringLiteral("A+"), QStringLiteral("放大字号"), 28, "lyricsFontUpBtn");
+    m_transBtn = makeTextBtn(QStringLiteral("译"), QStringLiteral("显示/隐藏翻译"), 26, "lyricsTransBtn");
 
     connect(m_fontDownBtn, &QPushButton::clicked, this, [this]() {
         const int next = std::clamp(m_fontSizePx - kFontStepPx, kMinFontPx, kMaxFontPx);
@@ -388,6 +525,7 @@ void DesktopLyricsWindow::buildToolbar() {
     });
 
     m_lockBtn = new OverlayIconButton(ArrisIcon::Lock, m_theme, 26, m_toolbar);
+    m_lockBtn->setObjectName(QStringLiteral("lyricsLockBtn"));
     m_lockBtn->setToolTip(QStringLiteral("锁定桌面歌词（鼠标穿透）"));
     connect(m_lockBtn, &QPushButton::clicked, this, [this]() {
         setLocked(!m_locked);
@@ -395,6 +533,7 @@ void DesktopLyricsWindow::buildToolbar() {
     });
 
     m_closeBtn = new OverlayIconButton(ArrisIcon::Close, m_theme, 26, m_toolbar);
+    m_closeBtn->setObjectName(QStringLiteral("lyricsCloseBtn"));
     m_closeBtn->setToolTip(QStringLiteral("关闭桌面歌词"));
     connect(m_closeBtn, &QPushButton::clicked, this, [this]() {
         persistGeometryNow();
@@ -402,18 +541,23 @@ void DesktopLyricsWindow::buildToolbar() {
         emit closedByUser();
     });
 
-    lay->addWidget(m_prevBtn);
-    lay->addWidget(m_playPauseBtn);
-    lay->addWidget(m_nextBtn);
-    lay->addSpacing(8);
-    lay->addWidget(m_fontDownBtn);
-    lay->addWidget(m_fontUpBtn);
-    lay->addWidget(m_transBtn);
-    lay->addSpacing(8);
-    lay->addWidget(m_lockBtn);
-    lay->addWidget(m_closeBtn);
+    leftLay->addWidget(m_fontDownBtn);
+    leftLay->addWidget(m_fontUpBtn);
+    leftLay->addWidget(m_transBtn);
+    leftLay->addStretch(1);
 
-    m_toolbar->adjustSize();
+    centerLay->addWidget(m_prevBtn);
+    centerLay->addWidget(m_playPauseBtn);
+    centerLay->addWidget(m_nextBtn);
+
+    rightLay->addStretch(1);
+    rightLay->addWidget(m_lockBtn);
+    rightLay->addWidget(m_closeBtn);
+
+    lay->addLayout(leftLay, 1);
+    lay->addLayout(centerLay, 0);
+    lay->addLayout(rightLay, 1);
+
     m_toolbar->setFixedHeight(kToolbarHeightPx);
 }
 
@@ -449,13 +593,14 @@ void DesktopLyricsWindow::updateToolbarVisibility() {
     const bool showBar = m_hovered && !m_locked;
     m_toolbar->setVisible(showBar);
     if (showBar) {
-        m_toolbar->adjustSize();
-        m_toolbar->move((width() - m_toolbar->width()) / 2, 6);
+        const int barW = std::max(280, width() - 32);
+        m_toolbar->setGeometry((width() - barW) / 2, 4, barW, kToolbarHeightPx);
         m_toolbar->raise();
     }
 }
 
 void DesktopLyricsWindow::updateWindowHeight() {
+    ensurePolished();
     QFont mainFont = font();
     mainFont.setPixelSize(m_fontSizePx);
     mainFont.setWeight(QFont::Bold);
@@ -471,6 +616,15 @@ void DesktopLyricsWindow::updateWindowHeight() {
         m_suppressPersist = true;
         setFixedHeight(desiredH);
         m_suppressPersist = false;
+        if (isWaylandLayerShell() && m_hasExplicitGeometry) {
+            if (QScreen* scr = resolveTargetScreen(m_screenName)) {
+                const QRect avail = scr->availableGeometry();
+                const int maxDy = std::max(0, avail.height() - height());
+                m_layerMarginTop = std::clamp(
+                    static_cast<int>(std::lround(std::clamp(m_ratioY, 0.0, 1.0) * maxDy)), 0, maxDy);
+                updateWaylandMargins(scr);
+            }
+        }
     }
 }
 
@@ -565,65 +719,153 @@ void DesktopLyricsWindow::setShowTranslation(bool show) {
 }
 
 void DesktopLyricsWindow::restoreGeometryOrCenter(int xPos, int yPos, int w) {
-    const int clampedW = (w > 0) ? std::clamp(w, kMinWidthPx, kMaxWidthPx) : kDefaultWidthPx;
-    m_suppressPersist = true;
-    resize(clampedW, height());
-    updateWindowHeight();
+    restorePlacementOrDefault(-1.0, -1.0, xPos, yPos, w, {});
+}
 
-    bool placed = false;
-    const bool hasSavedPos = (xPos != INT_MIN && yPos != INT_MIN &&
-                              !(xPos == -1 && yPos == -1) &&
-                              xPos > -10000 && yPos > -10000);
-    if (hasSavedPos) {
-        const QPoint targetCenter(xPos + clampedW / 2, yPos + height() / 2);
-        const QScreen* scr = QGuiApplication::screenAt(targetCenter);
-        if (!scr) scr = QGuiApplication::primaryScreen();
+void DesktopLyricsWindow::restorePlacementOrDefault(double ratioX,
+                                                    double ratioY,
+                                                    int fallbackX,
+                                                    int fallbackY,
+                                                    int w,
+                                                    const QString& screenName) {
+    m_desiredWidth = (w > 0) ? std::clamp(w, kMinWidthPx, kMaxWidthPx) : kDefaultWidthPx;
+    m_screenName = screenName.trimmed();
+
+    const bool hasRatios = std::isfinite(ratioX) && std::isfinite(ratioY) &&
+                           ratioX >= 0.0 && ratioY >= 0.0;
+    const bool hasFallbackPos = (fallbackX != INT_MIN && fallbackY != INT_MIN &&
+                                 !(fallbackX == -1 && fallbackY == -1) &&
+                                 fallbackX > -10000 && fallbackY > -10000);
+
+    if (hasRatios) {
+        m_ratioX = std::clamp(ratioX, 0.0, 1.0);
+        m_ratioY = std::clamp(ratioY, 0.0, 1.0);
+    } else if (hasFallbackPos) {
+        const QPoint targetCenter(fallbackX + m_desiredWidth / 2, fallbackY + height() / 2);
+        QScreen* scr = resolveTargetScreen(m_screenName, targetCenter);
         if (scr) {
+            if (m_screenName.isEmpty()) m_screenName = scr->name();
             const QRect avail = scr->availableGeometry();
-            const int cx = std::clamp(xPos, avail.left(), std::max(avail.left(), avail.right() - clampedW));
-            const int cy = std::clamp(yPos, avail.top(), std::max(avail.top(), avail.bottom() - height()));
-            move(cx, cy);
-            placed = true;
+            const int maxAllowedW = std::max(kMinWidthPx, std::min(kMaxWidthPx, avail.width() - 32));
+            const int clampedW = std::clamp(m_desiredWidth, kMinWidthPx, maxAllowedW);
+            const int maxDx = std::max(0, avail.width() - clampedW);
+            const int maxDy = std::max(0, avail.height() - height());
+            m_ratioX = (maxDx > 0)
+                ? std::clamp(static_cast<double>(fallbackX - avail.left()) / static_cast<double>(maxDx), 0.0, 1.0)
+                : kDefaultRatioX;
+            m_ratioY = (maxDy > 0)
+                ? std::clamp(static_cast<double>(fallbackY - avail.top()) / static_cast<double>(maxDy), 0.0, 1.0)
+                : kDefaultRatioY;
+        } else {
+            m_ratioX = kDefaultRatioX;
+            m_ratioY = kDefaultRatioY;
         }
+    } else {
+        m_ratioX = kDefaultRatioX;
+        m_ratioY = kDefaultRatioY;
     }
 
-    if (!placed) {
-        if (const QScreen* scr = QGuiApplication::primaryScreen()) {
-            const QRect avail = scr->availableGeometry();
-            const int cx = avail.left() + (avail.width() - clampedW) / 2;
-            const int cy = std::max(avail.top() + 20, avail.bottom() - height() - 54);
-            move(cx, cy);
+    applyPlacementFromRatios();
+}
+
+void DesktopLyricsWindow::applyPlacementFromRatios() {
+    m_suppressPersist = true;
+    QScreen* scr = resolveTargetScreen(m_screenName);
+    connectScreenSignals(scr);
+
+    if (scr) {
+        const QRect avail = scr->availableGeometry();
+        const int maxAllowedW = std::max(kMinWidthPx, std::min(kMaxWidthPx, avail.width() - 32));
+        const int targetW = std::clamp(m_desiredWidth, kMinWidthPx, maxAllowedW);
+        if (width() != targetW) {
+            resize(targetW, height());
         }
+        updateWindowHeight();
+
+        const int maxDx = std::max(0, avail.width() - width());
+        const int maxDy = std::max(0, avail.height() - height());
+        const int relX = static_cast<int>(std::lround(std::clamp(m_ratioX, 0.0, 1.0) * maxDx));
+        const int relY = static_cast<int>(std::lround(std::clamp(m_ratioY, 0.0, 1.0) * maxDy));
+        m_layerMarginLeft = relX;
+        m_layerMarginTop = relY;
+
+        move(avail.left() + relX, avail.top() + relY);
+        if (isWaylandLayerShell()) {
+            configureWaylandLayerShell(scr);
+        }
+    } else {
+        if (width() != m_desiredWidth) {
+            resize(m_desiredWidth, height());
+        }
+        updateWindowHeight();
     }
+
     m_hasExplicitGeometry = true;
     m_suppressPersist = false;
+}
+
+void DesktopLyricsWindow::syncRatiosFromCurrentPosition() {
+    QScreen* scr = resolveTargetScreen(m_screenName, isWaylandLayerShell() ? QPoint{} : geometry().center());
+    if (!scr) return;
+    if (m_screenName.isEmpty() || !isWaylandLayerShell()) {
+        m_screenName = scr->name();
+    }
+    const QRect avail = scr->availableGeometry();
+    const int maxDx = std::max(0, avail.width() - width());
+    const int maxDy = std::max(0, avail.height() - height());
+    const int relX = isWaylandLayerShell() ? m_layerMarginLeft : (x() - avail.left());
+    const int relY = isWaylandLayerShell() ? m_layerMarginTop : (y() - avail.top());
+    if (maxDx > 0) {
+        m_ratioX = std::clamp(static_cast<double>(relX) / static_cast<double>(maxDx), 0.0, 1.0);
+    }
+    if (maxDy > 0) {
+        m_ratioY = std::clamp(static_cast<double>(relY) / static_cast<double>(maxDy), 0.0, 1.0);
+    }
+    m_desiredWidth = width();
 }
 
 void DesktopLyricsWindow::persistGeometryNow() {
     if (m_persistTimer) m_persistTimer->stop();
     if (m_suppressPersist) return;
     const bool isWayland = QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
-    if (isWayland && !m_hasExplicitGeometry && pos() == QPoint(0, 0)) {
+    if (isWayland && !m_hasExplicitGeometry && !isWaylandLayerShell() && pos() == QPoint(0, 0)) {
         return;
     }
-    emit geometryPersisted(x(), y(), width());
+
+    syncRatiosFromCurrentPosition();
+
+    int px = x();
+    int py = y();
+    if (isWaylandLayerShell()) {
+        if (QScreen* scr = resolveTargetScreen(m_screenName)) {
+            const QRect avail = scr->availableGeometry();
+            px = avail.left() + m_layerMarginLeft;
+            py = avail.top() + m_layerMarginTop;
+        }
+    }
+    emit geometryPersisted(px, py, width());
+    emit placementPersisted(m_ratioX, m_ratioY, px, py, width(), m_screenName);
 }
 
 void DesktopLyricsWindow::resetPosition() {
     const bool wasVisible = isVisible();
     if (m_persistTimer) m_persistTimer->stop();
-    if (wasVisible) {
+    if (wasVisible && !isWaylandLayerShell()) {
         m_suppressPersist = true;
         hide();
         m_suppressPersist = false;
     }
-    restoreGeometryOrCenter(INT_MIN, INT_MIN, kDefaultWidthPx);
+    m_ratioX = kDefaultRatioX;
+    m_ratioY = kDefaultRatioY;
+    m_desiredWidth = kDefaultWidthPx;
+    m_screenName.clear();
+    applyPlacementFromRatios();
     if (wasVisible) {
         show();
         raise();
         update();
     }
-    emit geometryPersisted(x(), y(), width());
+    persistGeometryNow();
 }
 
 int64_t DesktopLyricsWindow::currentDisplayPosMs() const noexcept {
@@ -700,15 +942,28 @@ void DesktopLyricsWindow::mousePressEvent(QMouseEvent* event) {
     const int px = static_cast<int>(event->position().x());
     if (px <= kResizeMarginPx) {
         m_resizingLeft = true;
+        m_dragStartLocal = event->position().toPoint();
         m_resizeStartGlobal = event->globalPosition().toPoint();
         m_resizeStartGeom = geometry();
+        m_layerDragCommitPending = false;
         event->accept();
         return;
     }
     if (px >= width() - kResizeMarginPx) {
         m_resizingRight = true;
+        m_dragStartLocal = event->position().toPoint();
         m_resizeStartGlobal = event->globalPosition().toPoint();
         m_resizeStartGeom = geometry();
+        m_layerDragCommitPending = false;
+        event->accept();
+        return;
+    }
+
+    if (isWaylandLayerShell()) {
+        m_dragging = true;
+        m_dragStartLocal = event->position().toPoint();
+        m_layerDragCommitPending = false;
+        setCursor(Qt::ClosedHandCursor);
         event->accept();
         return;
     }
@@ -733,6 +988,52 @@ void DesktopLyricsWindow::mouseMoveEvent(QMouseEvent* event) {
     }
 
     if (m_resizingLeft || m_resizingRight) {
+        if (isWaylandLayerShell()) {
+            if (m_layerDragCommitPending) {
+                event->accept();
+                return;
+            }
+            const int curLocalX = static_cast<int>(event->position().x());
+            QScreen* scr = resolveTargetScreen(m_screenName);
+            const QRect avail = scr ? scr->availableGeometry() : QRect(0, 0, 1920, 1080);
+            const int maxAllowedW = std::max(kMinWidthPx, std::min(kMaxWidthPx, avail.width() - 32));
+            if (m_resizingRight) {
+                const int newW = std::clamp(curLocalX + (width() - m_dragStartLocal.x()), kMinWidthPx, maxAllowedW);
+                if (newW != width()) {
+                    m_suppressPersist = true;
+                    resize(newW, height());
+                    m_suppressPersist = false;
+                    m_desiredWidth = newW;
+                    const int maxDx = std::max(0, avail.width() - width());
+                    m_layerMarginLeft = std::clamp(m_layerMarginLeft, 0, maxDx);
+                    if (maxDx > 0) m_ratioX = static_cast<double>(m_layerMarginLeft) / static_cast<double>(maxDx);
+                    updateWaylandMargins(scr);
+                    m_layerDragCommitPending = true;
+                    if (m_dragCommitTimer) m_dragCommitTimer->start();
+                    update();
+                }
+            } else {
+                const int deltaX = curLocalX - m_dragStartLocal.x();
+                const int newW = std::clamp(width() - deltaX, kMinWidthPx, maxAllowedW);
+                const int actualDx = width() - newW;
+                if (actualDx != 0) {
+                    m_suppressPersist = true;
+                    resize(newW, height());
+                    m_suppressPersist = false;
+                    m_desiredWidth = newW;
+                    const int maxDx = std::max(0, avail.width() - width());
+                    m_layerMarginLeft = std::clamp(m_layerMarginLeft + actualDx, 0, maxDx);
+                    if (maxDx > 0) m_ratioX = static_cast<double>(m_layerMarginLeft) / static_cast<double>(maxDx);
+                    updateWaylandMargins(scr);
+                    m_layerDragCommitPending = true;
+                    if (m_dragCommitTimer) m_dragCommitTimer->start();
+                    update();
+                }
+            }
+            event->accept();
+            return;
+        }
+
         const int dx = event->globalPosition().toPoint().x() - m_resizeStartGlobal.x();
         if (m_resizingRight) {
             const int newW = std::clamp(m_resizeStartGeom.width() + dx, kMinWidthPx, kMaxWidthPx);
@@ -747,6 +1048,36 @@ void DesktopLyricsWindow::mouseMoveEvent(QMouseEvent* event) {
     }
 
     if (m_dragging) {
+        if (isWaylandLayerShell()) {
+            if (m_layerDragCommitPending) {
+                event->accept();
+                return;
+            }
+            const QPoint delta = event->position().toPoint() - m_dragStartLocal;
+            if (!delta.isNull()) {
+                QScreen* scr = resolveTargetScreen(m_screenName);
+                if (scr) {
+                    const QRect avail = scr->availableGeometry();
+                    const int maxDx = std::max(0, avail.width() - width());
+                    const int maxDy = std::max(0, avail.height() - height());
+                    const int nextL = std::clamp(m_layerMarginLeft + delta.x(), 0, maxDx);
+                    const int nextT = std::clamp(m_layerMarginTop + delta.y(), 0, maxDy);
+                    if (nextL != m_layerMarginLeft || nextT != m_layerMarginTop) {
+                        m_layerMarginLeft = nextL;
+                        m_layerMarginTop = nextT;
+                        if (maxDx > 0) m_ratioX = static_cast<double>(m_layerMarginLeft) / static_cast<double>(maxDx);
+                        if (maxDy > 0) m_ratioY = static_cast<double>(m_layerMarginTop) / static_cast<double>(maxDy);
+                        updateWaylandMargins(scr);
+                        m_layerDragCommitPending = true;
+                        if (m_dragCommitTimer) m_dragCommitTimer->start();
+                        update();
+                    }
+                }
+            }
+            event->accept();
+            return;
+        }
+
         move(event->globalPosition().toPoint() - m_dragOffset);
         event->accept();
         return;
@@ -766,6 +1097,8 @@ void DesktopLyricsWindow::mouseReleaseEvent(QMouseEvent* event) {
         m_dragging = false;
         m_resizingLeft = false;
         m_resizingRight = false;
+        m_layerDragCommitPending = false;
+        if (m_dragCommitTimer) m_dragCommitTimer->stop();
         setCursor(Qt::OpenHandCursor);
         m_hasExplicitGeometry = true;
         persistGeometryNow();
@@ -777,7 +1110,7 @@ void DesktopLyricsWindow::mouseReleaseEvent(QMouseEvent* event) {
 
 void DesktopLyricsWindow::moveEvent(QMoveEvent* event) {
     QWidget::moveEvent(event);
-    if (!m_suppressPersist) {
+    if (!m_suppressPersist && !isWaylandLayerShell()) {
         m_hasExplicitGeometry = true;
     }
     schedulePersistGeometry();
@@ -786,11 +1119,26 @@ void DesktopLyricsWindow::moveEvent(QMoveEvent* event) {
 void DesktopLyricsWindow::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     updateToolbarVisibility();
+    if (!m_suppressPersist && isWaylandLayerShell() && m_hasExplicitGeometry && !m_resizingLeft && !m_resizingRight) {
+        if (QScreen* scr = resolveTargetScreen(m_screenName)) {
+            const QRect avail = scr->availableGeometry();
+            const int maxDx = std::max(0, avail.width() - width());
+            m_layerMarginLeft = std::clamp(m_layerMarginLeft, 0, maxDx);
+            updateWaylandMargins(scr);
+        }
+    }
     schedulePersistGeometry();
 }
 
 void DesktopLyricsWindow::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
+    if (isWaylandLayerShell()) {
+        if (!m_hasExplicitGeometry) {
+            applyPlacementFromRatios();
+        } else {
+            configureWaylandLayerShell(resolveTargetScreen(m_screenName));
+        }
+    }
     updateAnimTimerState();
 }
 
@@ -805,6 +1153,10 @@ void DesktopLyricsWindow::hideEvent(QHideEvent* event) {
 }
 
 void DesktopLyricsWindow::paintEvent(QPaintEvent*) {
+    if (m_layerDragCommitPending) {
+        m_layerDragCommitPending = false;
+        if (m_dragCommitTimer) m_dragCommitTimer->stop();
+    }
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);

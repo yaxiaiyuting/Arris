@@ -16,6 +16,7 @@ depends=(
     'zlib'
     'qrencode'
     'hicolor-icon-theme'
+    'layer-shell-qt'
 )
 optdepends=(
     'pipewire-pulse: system audio & microphone capture for Song Recognition (parec/pactl)'

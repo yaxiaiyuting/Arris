@@ -62,3 +62,8 @@ target_link_libraries(arris_ui PUBLIC
     Qt6::Concurrent
     Arris::qrencode
 )
+
+if(TARGET LayerShellQt::Interface)
+    target_link_libraries(arris_ui PUBLIC LayerShellQt::Interface)
+    target_compile_definitions(arris_ui PUBLIC ARRIS_HAS_LAYER_SHELL_QT=1)
+endif()

@@ -310,7 +310,12 @@ void MainWindow::buildUi() {
     m_desktopLyrics = new DesktopLyricsWindow(m_ctx.theme, nullptr);
     if (m_ctx.settings) {
         const auto& s = m_ctx.settings->settings();
-        m_desktopLyrics->restoreGeometryOrCenter(s.desktopLyricsX, s.desktopLyricsY, s.desktopLyricsWidth);
+        m_desktopLyrics->restorePlacementOrDefault(s.desktopLyricsRatioX,
+                                                   s.desktopLyricsRatioY,
+                                                   s.desktopLyricsX,
+                                                   s.desktopLyricsY,
+                                                   s.desktopLyricsWidth,
+                                                   s.desktopLyricsScreen);
     }
 
     // Floating toast label
@@ -686,15 +691,19 @@ void MainWindow::wireSignals() {
                 m_ctx.settings->setSettings(s);
             }
         });
-        connect(m_desktopLyrics, &DesktopLyricsWindow::geometryPersisted, this, [this](int x, int y, int w) {
-            if (m_ctx.settings && !m_capturingScreenshots) {
-                auto s = m_ctx.settings->settings();
-                s.desktopLyricsX = x;
-                s.desktopLyricsY = y;
-                s.desktopLyricsWidth = w;
-                m_ctx.settings->setSettings(s, false);
-            }
-        });
+        connect(m_desktopLyrics, &DesktopLyricsWindow::placementPersisted, this,
+                [this](double rx, double ry, int x, int y, int w, const QString& screen) {
+                    if (m_ctx.settings && !m_capturingScreenshots) {
+                        auto s = m_ctx.settings->settings();
+                        s.desktopLyricsRatioX = rx;
+                        s.desktopLyricsRatioY = ry;
+                        s.desktopLyricsX = x;
+                        s.desktopLyricsY = y;
+                        s.desktopLyricsWidth = w;
+                        s.desktopLyricsScreen = screen;
+                        m_ctx.settings->setSettings(s, false);
+                    }
+                });
     }
 
     // NowPlayingView
@@ -1073,7 +1082,12 @@ void MainWindow::syncDesktopLyricsFromSettings() {
         m_desktopLyrics->setLocked(s.desktopLyricsLocked);
         if (s.desktopLyricsEnabled && !m_quitting) {
             if (!m_desktopLyrics->isVisible()) {
-                m_desktopLyrics->restoreGeometryOrCenter(s.desktopLyricsX, s.desktopLyricsY, s.desktopLyricsWidth);
+                m_desktopLyrics->restorePlacementOrDefault(s.desktopLyricsRatioX,
+                                                           s.desktopLyricsRatioY,
+                                                           s.desktopLyricsX,
+                                                           s.desktopLyricsY,
+                                                           s.desktopLyricsWidth,
+                                                           s.desktopLyricsScreen);
                 m_desktopLyrics->show();
                 m_desktopLyrics->raise();
             }

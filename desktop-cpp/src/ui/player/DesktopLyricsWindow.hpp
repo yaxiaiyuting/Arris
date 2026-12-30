@@ -6,6 +6,7 @@
 #include "ui/ThemeManager.hpp"
 
 #include <QElapsedTimer>
+#include <QMetaObject>
 #include <QPoint>
 #include <QString>
 #include <QTimer>
@@ -16,6 +17,7 @@
 #include <vector>
 
 class QPushButton;
+class QScreen;
 
 namespace arris {
 
@@ -35,6 +37,15 @@ public:
     void setFontSizePx(int px);
     void setShowTranslation(bool show);
     void restoreGeometryOrCenter(int x, int y, int width);
+    void restorePlacementOrDefault(double ratioX,
+                                   double ratioY,
+                                   int fallbackX,
+                                   int fallbackY,
+                                   int width,
+                                   const QString& screenName = {});
+    double ratioX() const noexcept { return m_ratioX; }
+    double ratioY() const noexcept { return m_ratioY; }
+    QString targetScreenName() const { return m_screenName; }
     void persistGeometryNow();
     void resetPosition();
 
@@ -47,6 +58,7 @@ signals:
     void showTranslationChanged(bool show);
     void closedByUser();
     void geometryPersisted(int x, int y, int width);
+    void placementPersisted(double ratioX, double ratioY, int x, int y, int width, const QString& screenName);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -70,6 +82,13 @@ private:
     void applyWindowFlags(bool locked);
     void updateAnimTimerState();
     void schedulePersistGeometry();
+    bool isWaylandLayerShell() const noexcept;
+    QScreen* resolveTargetScreen(const QString& screenName, const QPoint& fallbackPoint = {}) const;
+    void connectScreenSignals(QScreen* scr);
+    void configureWaylandLayerShell(QScreen* scr);
+    void updateWaylandMargins(QScreen* scr);
+    void applyPlacementFromRatios();
+    void syncRatiosFromCurrentPosition();
     int64_t currentDisplayPosMs() const noexcept;
     bool activeLineHasWords() const noexcept;
     QString fallbackText() const;
@@ -94,15 +113,28 @@ private:
     bool m_resizingLeft = false;
     bool m_resizingRight = false;
     QPoint m_dragOffset;
+    QPoint m_dragStartLocal;
+    bool m_layerDragCommitPending = false;
     QPoint m_resizeStartGlobal;
     QRect m_resizeStartGeom;
     bool m_suppressPersist = false;
     bool m_hasExplicitGeometry = false;
 
+    // Resolution/DPI-independent normalized placement
+    double m_ratioX = 0.50;
+    double m_ratioY = 0.92;
+    int m_desiredWidth = 740;
+    QString m_screenName;
+    int m_layerMarginLeft = 0;
+    int m_layerMarginTop = 0;
+    QScreen* m_connectedScreen = nullptr;
+    QMetaObject::Connection m_screenGeomConn;
+
     QElapsedTimer m_posClock;
     QTimer* m_animTimer = nullptr;
     QTimer* m_hoverLeaveTimer = nullptr;
     QTimer* m_persistTimer = nullptr;
+    QTimer* m_dragCommitTimer = nullptr;
 
     // Compact top hover toolbar
     QWidget* m_toolbar = nullptr;

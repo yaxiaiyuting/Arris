@@ -38,7 +38,10 @@ struct AppSettings {
     bool desktopLyricsShowTranslation = true;
     int desktopLyricsX = -1;
     int desktopLyricsY = -1;
-    int desktopLyricsWidth = 680;    // clamped [360, 1400]
+    double desktopLyricsRatioX = -1.0; // [0.0, 1.0] within screen available area; <0 = default (0.50)
+    double desktopLyricsRatioY = -1.0; // [0.0, 1.0] within screen available area; <0 = default (0.92)
+    QString desktopLyricsScreen;
+    int desktopLyricsWidth = 680;      // clamped [360, 1400]
 
     bool eqEnabled = false;
     QString eqPresetName = QStringLiteral("平直");
