@@ -24,6 +24,52 @@ const applyMirrorToLink=(a)=>{
 };
 const syncAllMirrors=()=>{mirrorLinks.forEach(applyMirrorToLink)};
 if(mirrorSelect)mirrorSelect.addEventListener('change',syncAllMirrors);
+const probeBtn=document.getElementById('probe-mirrors'),probeStatus=document.getElementById('mirror-probe-status');
+const mirrorHosts={kr:'github.chenc.dev',net:'ghproxy.net',glowp:'hub.glowp.xyz',eo:'ghproxy.monkeyray.net',cf:'gh-proxy.org',dpik:'gh.dpik.top'};
+const probeTarget='https://raw.githubusercontent.com/yaxiaiyuting/Arris/master/relay/public/dl/manifest.json';
+if(probeBtn&&mirrorSelect){
+  probeBtn.addEventListener('click',async()=>{
+    const opts=[...mirrorSelect.options];
+    opts.forEach(o=>{if(!o.dataset.baseLabel)o.dataset.baseLabel=o.textContent});
+    probeBtn.disabled=true;
+    if(probeStatus)probeStatus.textContent='正在按你当前网络并行测速 6 条线路…';
+    const ctl=new AbortController();
+    const timer=setTimeout(()=>ctl.abort(),5000);
+    try{
+      const entries=Object.entries(mirrorHosts);
+      const results=await Promise.all(entries.map(async([id,host])=>{
+        const started=performance.now();
+        try{
+          await fetch(`https://${host}/${probeTarget}?_t=${Date.now()}`,{mode:'no-cors',cache:'no-store',signal:ctl.signal});
+          return {id,host,ms:performance.now()-started};
+        }catch{
+          return {id,host,ms:Number.POSITIVE_INFINITY};
+        }
+      }));
+      clearTimeout(timer);
+      const byId=Object.fromEntries(results.map(r=>[r.id,r]));
+      opts.forEach(o=>{
+        const r=byId[o.value];
+        if(!r)return;
+        o.textContent=Number.isFinite(r.ms)?`${o.dataset.baseLabel} · ${Math.round(r.ms)} ms`:`${o.dataset.baseLabel} · 超时/不可达`;
+      });
+      const valid=results.filter(r=>Number.isFinite(r.ms)).sort((a,b)=>a.ms-b.ms);
+      const best=valid[0];
+      if(best){
+        mirrorSelect.value=best.id;
+        syncAllMirrors();
+        const selectedOpt=opts.find(o=>o.value===best.id);
+        const bestLabel=selectedOpt?selectedOpt.dataset.baseLabel:best.host;
+        if(probeStatus)probeStatus.textContent=`已自动切至最快：${bestLabel}（${Math.round(best.ms)} ms），下方下载按钮已同步更新。`;
+      }else if(probeStatus){
+        probeStatus.textContent='当前 6 条节点均超时，可尝试 Gitee 国内镜像或本站直链。';
+      }
+    }finally{
+      clearTimeout(timer);
+      probeBtn.disabled=false;
+    }
+  });
+}
 const versionOptions={
   modern:{advice:'推荐主线，获得新功能与持续修复。',text:'下载主线 APK ↗',href:'/get/latest.apk'},
   legacy:{advice:'推荐 3.7.x LTS，保留旧设备兼容并持续修复问题。',text:'下载 LTS APK ↗',href:'/get/lts-latest.apk'},
