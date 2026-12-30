@@ -1,6 +1,35 @@
 {
- "generatedAt": "2026-12-29T14:42:32.823Z",
+ "generatedAt": "2026-12-30T04:31:42.334Z",
  "releases": [
+  {
+   "tag_name": "v4.2.1-gpl",
+   "name": "Arris v4.2.1-gpl（二级菜单与设置同步）",
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-30T04:30:27Z",
+   "html_url": "https://github.com/yaxiaiyuting/Arris/releases/tag/v4.2.1-gpl",
+   "site_url": "https://arris.de5.net/#download",
+   "body": "# Arris v4.2.1-gpl（Android 主线 · versionCode 251）\n\n主线 · Android 10 及以上 · 正式版\n\n## 更新内容\n- **设置与二级菜单同步桌面端设计**：将桌面端的分组卡片与二级菜单规范回移至手机端（不改动已重构的五个主页面）：\n  - `SettingsGroupScreen` 新增 `partitionSettingsSections`，按分组渲染 `arrisSurface()` 卡片、6dp 圆角存储进度条与药丸形系统强调色刷新按钮；\n  - 统一 `DetailScaffold`、`SettingsRows`、`LiveUpdateSettingsRow`、`SettingsAccountSection`、`BiliAccountBlock`、`EqualizerScreen`、`UpdateScreen` 的二级页面层次与留白；\n  - 重排 `SongMenuSheet`、`AddToPlaylistSheet`、`EditPlaylistDialog`、`CreatePlaylistDialog` 的操作弹层与弹窗视觉。\n- **主仓库收录桌面端**：新增 [`desktop-cpp/`](https://github.com/yaxiaiyuting/Arris/tree/desktop-v1.0.0/desktop-cpp) 目录，收录 Windows 与 Linux 桌面端 v1.0.0 完整源码与打包脚本（桌面端安装包见 [desktop-v1.0.0 Release](https://github.com/yaxiaiyuting/Arris/releases/tag/desktop-v1.0.0)）。\n- **验证**：新增 `SettingsSectionGroupingTest.kt`，`testDebugUnitTest`、`compileDebugAndroidTestKotlin`、`:app:assembleDebug` 与 `:app:assembleRelease`（R8 压缩 + lintVital + 正式签名）均通过。\n\n## 安装包与校验\n| 文件 | 大小 | SHA-256 |\n|---|---|---|\n| `Arris-v4.2.1-gpl.apk` | 11M | `889f57df7826146e3f132be314d8dabbb38748e08fcc1628fba74cf54c28135d` |\n",
+   "assets": [
+    {
+     "id": 969396032,
+     "name": "Arris-v4.2.1-gpl.apk",
+     "size": 11114800,
+     "browser_download_url": "https://arris.de5.net/get/Arris-v4.2.1-gpl.apk"
+    }
+   ]
+  },
+  {
+   "tag_name": "desktop-v1.0.0",
+   "name": "Arris Desktop v1.0.0 (Windows & Linux)",
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-30T04:26:12Z",
+   "html_url": "https://github.com/yaxiaiyuting/Arris/releases/tag/desktop-v1.0.0",
+   "site_url": "https://arris.de5.net/#download",
+   "body": "# Arris Desktop v1.0.0 (Windows & Linux)\n\n首个原生 **C++20 / Qt6 / libmpv** 桌面端正式版，源码位于仓库 [`desktop-cpp/`](https://github.com/yaxiaiyuting/Arris/tree/desktop-v1.0.0/desktop-cpp)。\n\n## 主要特性\n- **多音源与核心播放**：网易云音乐、QQ 音乐、B站三音源直连，支持高音质无损 / Hi-Res 阶梯降级、逐字歌词与桌面悬浮歌词、听歌识曲（Linux PipeWire/PulseAudio，Windows WASAPI）、本地音乐扫描与均衡器。\n- **一起听（RoomWire 中继 + 局域网直连）**：协议对齐 Android 端 `RoomWire.kt` / `relay/src/index.mjs`，修复房主切歌 / 成员入房广播同步与时钟偏移门禁；修复部分 Linux 发行版上 `FixedFont` 命中 `PowerlineSymbols` 导致房间码显示为方框 `□` 的问题。\n- **界面与交互**：设置中心 Hub + 7 个二级页面；恢复简洁音乐库布局（导入本地音乐 + 听歌识曲），新增歌单右键菜单（导入本地库、收藏全部、复制歌单名/链接、本地歌单重命名/删除）。\n- **跨平台打包**：\n  - Linux：Arch `PKGBUILD`（`arris-desktop-git`）、Debian `.deb` 与 RPM `.rpm` 打包脚本 `desktop-cpp/packaging/linux/build-deb-rpm.sh`；\n  - Windows：NSIS 安装器模板（`packaging/windows/installer.nsi`）与 `arris.rc` 自动同步 CMake 版本号、WASAPI 采集与 Windows 媒体控制（SMTC）集成。\n\n## 安装包与校验\n| 文件 | SHA-256 |\n|---|---|\n| `arris-desktop_1.0.0-1_amd64.deb` | `dd7e01c21bb0b23aa7a908580d50f0475b3c401ec1e34e84a1097646b43cf463` |\n| `arris-desktop-1.0.0-1.x86_64.rpm` | `28ec10d65514029aa94ca885f12103d64ccc0053d95b15455653f4a1766f7a5e` |\n\n> **说明**：本批 `.deb` 与 `.rpm` 在 Arch Linux 上构建（链接系统 `libmpv.so.2`、`libtag.so.2`、`libQt6*.so.6` 等），若目标发行版动态库主版本不同，建议在对应环境运行 `cmake` 构建后执行 `desktop-cpp/packaging/linux/build-deb-rpm.sh` 重新打包。\n",
+   "assets": []
+  },
   {
    "tag_name": "v4.2.0-gpl",
    "name": "Arris 4.2.0-gpl：界面重绘与桌面小组件",
@@ -63,7 +92,7 @@
    "published_at": "2026-11-24T18:44:51Z",
    "html_url": "https://github.com/yaxiaiyuting/Arris/releases/tag/v4.1.13-gpl",
    "site_url": "https://arris.de5.net/#download",
-   "body": "主线 · Android 10 及以上 · versionCode 246 · 正式版\n\n**这是 4.1.12 的修复版，请直接装这一版，跳过 4.1.12。**\n\n## 修了什么\n\n- **搜索页的筛选档不再浮在结果行上**：4.1.12 给搜索页加悬浮下拉指示器时，把整个结果区包进了 `Box`，于是那一支里的兄弟节点（`双源 / 只看 ncm / 只看 qm / 只看 B站` 筛选档、加载行、结果列表）从「竖着排」变成了「叠着放」——三个胶囊直接压在第一行结果上。现在 `Box` 只当悬浮指示器的画布，里面再包一层 `Column` 恢复竖排，视觉与 4.1.10 一致，指示器仍然是悬浮层。\n\n真机（PLC110 / Android 17 / ColorOS 16）搜「love」确认：`ncm 共 371 首 · qm 共 1044 首 · B站 19 首` 下面是单独一行筛选档，结果从它下方开始。\n\n## 其余内容与 4.1.12 完全相同\n\n库页表头随拖动收起（听歌识曲 / 一起听 / 搜索框 / 单曲·歌单·专辑·离线 一起滑走）、单曲 tab 本地搜索与显式「加载更多」、艺人页单曲从 30 首提到最多 200 首（按艺人 id 分页）、识曲结果点按即播/长按搜索、下拉刷新指示器改成悬浮层、后台死掉时服务自己重新取链续播。\n\n## 安装包\n\n| 项目 | 值 |\n|---|---|\n| 文件 | `Arris-v4.1.13-gpl.apk` |\n| 大小 | 10,835,308 字节 |\n| SHA-256 | `202f1d6d503cdbe142d6c5e3aca1620b13d59852bb55c795e39f3615cabd1c4b` |\n| 包名 | `com.takahashirinta.ncrust` |\n| 签名 | APK Signature Scheme v2 · 证书 SHA-256 `e62eca39b7e5e36bc9a05f83688dcfecc11fc5589a4097f7dbbaaa7ddfbbec82` |\n| 系统要求 | Android 10（API 29）及以上，targetSdk 36 |\n\n官网直链：<https://arris.de5.net/get/Arris-v4.1.13-gpl.apk>\n\n## 验证范围\n\n全量 JVM **3795 例 / 0 失败 / 6 跳过**（373 suites）；`assembleRelease` 成功，v2 签名通过。\n本版没有新增功能，4.1.12 归档里那三项「只有编译 + 单测、没有真机截图」的未证实项保持不变。\n\n### English summary\n\nArris is a free, open-source (GPLv3) Android music client for NetEase Cloud Music, QQ Music and Bilibili.\n4.1.13 is a one-fix release: 4.1.12 wrapped the search results area in a `Box` to host the new floating\npull-to-refresh indicator, which turned the source-filter chips (`all / ncm / qm / Bilibili`), the loading\nrow and the result list into siblings stacked on top of each other — the chips ended up covering the first\nresult row. A `Column` inside that `Box` restores vertical stacking; the indicator stays a floating overlay.\nEverything else is identical to 4.1.12 (library collapsing header, local song search with explicit load-more,\nartist pages up to 200 songs, tap-to-play on recognition results, service-side URL re-resolution on background\ndeaths). Full JVM suite: 3795 tests, 0 failures. Skip 4.1.12.\n",
+   "body": "",
    "assets": [
     {
      "id": 788409222,
@@ -81,7 +110,7 @@
    "published_at": "2026-11-24T18:03:21Z",
    "html_url": "https://github.com/yaxiaiyuting/Arris/releases/tag/v4.1.12-gpl",
    "site_url": "https://arris.de5.net/#download",
-   "body": "> **⚠️ 这一版搜索页有样式 bug（筛选档浮在结果行上），请直接装 [4.1.13](https://github.com/yaxiaiyuting/Arris/releases/tag/v4.1.13-gpl)。**\n\n主线 · Android 10 及以上 · versionCode 245 · 正式版\n\n这一版全是「用起来别扭」的地方：库页表头吃掉了大半屏、单曲不能搜也不能翻页、歌手页永远只有 30 首。另外补上后台播放的最后一层保险——服务自己重新取链续播。\n\n## 这一版做了什么\n\n- **库页表头随拖动收起**：`听歌识曲 / 一起听 / 单曲·歌单·专辑·离线` 这一整块现在跟着列表一起滑走（下拉到顶再展开），单曲 tab 的搜索框与计数行也搬进列表当首项跟着滚。真机实测表头原本占掉 1272×2800 屏上的约 1180px，收起后列表拿回整屏。实现是「高度缩 + 整体上滑出 + 裁顶边」，不是从底部压扁（压扁会把 tab 条拦腰截断）；`collapsePx` 只在 layout 与 nestedScroll 回调里读，拖动期间零重组。三处真机修：惯性段必须参与收起（否则一甩就停在半收起）、手势结束吸附到两端（否则出现「看得见 tab 条、往下拉没反应」的死区）、吸附按甩动方向（否则往下拉出一半松手又被吸回去）。\n- **单曲 tab 的「加载更多」**：原来是滚到末尾自动拉下一批，现在改成列表末尾一个显式按钮（加载中显示「正在加载更多…」并禁用重复点击），只在未搜索且还有未加载曲目时出现 —— 搜索态下列表是已加载集合的子集，底部再放按钮会让人以为搜索能翻页。\n- **单曲 tab 本地搜索**：只过滤已收藏的 `savedSongs`，一个请求都不发；歌名 / 艺人 / 专辑三段分别匹配、多词 AND、大小写不带 Locale（土耳其语系统的 `I` 不会折成 `ı`）、折叠全角空格。两档空态分开（「库里没有歌」vs「这次没搜到」），搜索框在两档里都保留 —— 没命中也得有一个能清关键词的出口。\n- **艺人页单曲不再只有 30 首**：根因不是显示截断，而是取数走的是「按艺人名搜索 limit=30」——① 上限 30；② 按名字召回，同名与翻唱会混进来；③ 搜索相关性 ≠ 艺人热门排序。改成 `/eapi/v1/artist/songs`（按艺人 id，实测一页上限 200、offset 分页有效且不重复），策略是「一页 100、最多两页 = 200 首，短页/失败即停」，取不到才回落到名字搜索并记日志。响应体量实测 30 首 ≈149KB / 100 首 ≈438KB / 200 首 ≈845KB。连带把 `PROBE_LIMIT` 从「两侧合计 60」改成「每侧 100」——否则 QQ 一侧会被 ncm 挤出的那 100 首整个挤出探测预算，`preferredSource` 的跨源判定会静默失效。\n- **识曲结果点按即播、长按去搜索**：结果卡整块 `combinedClickable`；点按拿 `providerTrackId`（网易识曲返回的就是 ncm 歌曲 id）换详情直接入队，先领播放意图代次，迟到的播放不抢用户刚点的歌；长按切到搜索页并预填关键词。取不到详情时退到搜索，不给点了没反应的死按钮。\n- **下拉刷新指示器改成悬浮层**：旧实现是列表第一项、靠 `translationY` 往上滑出槽位，真机上被 header 切掉一半，且 `reveal` 有 0.15 下限导致手指一动就插一项 40dp 进列表、内容上下各跳。现在是不占布局的 40dp 悬浮小方块，内容零跳动。\n- **后台「死掉」时服务自己重新取链续播**：两条既有恢复路径都有次数上限（服务侧同曲目只试一次且不换 URL；UI 侧预算用尽就 `pause_failed` 停掉），于是网络抖两三分钟这种会自愈的场景在熄屏后台停在最后一步。新增 `PlaybackRecovery`（判死 15 秒 + 退避 15s→30s→60s→120s→180s 封顶、不设次数上限 + 30 分钟总窗口），复活 = `SourceRouter` 重新取链 → 从断点续播。区分「失败型暂停」与「用户暂停」是关键：`pause_failed` 也会 `player.pause()`，以 `playWhenReady` 为准会把最该救的那种死法判成用户不想听。\n\n## 安装包\n\n| 项目 | 值 |\n|---|---|\n| 文件 | `Arris-v4.1.12-gpl.apk` |\n| 大小 | 10,835,308 字节 |\n| SHA-256 | `b27ff8e437f4dd09ac79d7379e0f17bc6e9d0f538df542e621a809a6c95de1b7` |\n| 包名 | `com.takahashirinta.ncrust` |\n| 签名 | APK Signature Scheme v2 · 证书 SHA-256 `e62eca39b7e5e36bc9a05f83688dcfecc11fc5589a4097f7dbbaaa7ddfbbec82` |\n| 系统要求 | Android 10（API 29）及以上，targetSdk 36 |\n\n官网直链：<https://arris.de5.net/get/Arris-v4.1.12-gpl.apk>\n\n## 验证范围\n\n全量 JVM **3795 例 / 0 失败 / 6 跳过**（373 suites）；`assembleRelease` 成功，v2 签名通过。\n\n真机（PLC110 / Android 17 / ColorOS 16）逐项看过：表头上滑收起、下拉展开、**甩动后不再停在半收起**（这条是装第一版补丁后现场发现并修的）、收起后列表从状态栏下沿开始、一屏约 10 行（原来 2.5 行）；装机后从 `pm path` 拉回的 `base.apk` 与发布包同哈希。\n\n**未证实**：艺人页 200 首、库页「加载更多」按钮、识曲点按播放只有编译 + 单测，没有真机截图；后台复活的 `Resurrect ok` 没有在真机观测到（断网实验只跑到「`pause_failed` 确实会发生」就被叫停）。\n\n### English summary\n\nArris is a free, open-source (GPLv3) Android music client for NetEase Cloud Music, QQ Music and Bilibili.\n4.1.12 makes the library page usable: its header (recognize / listen-together shortcuts, the search field and the\nsingle/playlist/album/offline tabs) now collapses as you scroll — the header used to eat ~1180 of 2800 px — with\nfling-aware collapse and directional snapping so it never rests half-collapsed. The songs tab gains a local search\n(filters the saved list only, no requests) and an explicit \"load more\" button replacing auto-pagination. Artist pages\nstop at 30 songs no longer: songs now come from `/eapi/v1/artist/songs` by artist id (100 per page, up to two pages)\ninstead of a 30-result name search, falling back to the old path when unavailable. Recognition results play on tap and\nsearch on long press; the pull-to-refresh indicator became a floating overlay; and the playback service can now\nre-resolve a dead URL and resume by itself when playback dies in the background (15 s dead detection, 15 s→180 s\nbackoff without an attempt cap, 30-minute window). Full JVM suite: 3795 tests, 0 failures.\n\n",
+   "body": "",
    "assets": [
     {
      "id": 788271571,
