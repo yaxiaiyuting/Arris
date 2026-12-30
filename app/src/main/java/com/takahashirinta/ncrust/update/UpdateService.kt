@@ -359,8 +359,12 @@ object UpdateService {
             )
         }
         val probe = picked.firstOrNull()?.second ?: segmentation.firstOrNull()?.second
+        val giteeUrl = UpdateMirrors.giteeAsset(info.releaseTag, info.assetName)
+        val minSegmentRateBps = 150L * 1024L
         requireCurrent()
-        if (probe != null && probe.total == info.assetSize && !dest.isFile) {
+        if (probe != null && probe.total == info.assetSize && !dest.isFile &&
+            (giteeUrl == null || probe.rateBps >= minSegmentRateBps)
+        ) {
             val temp = File(directory, "$fileName.seg.$generation")
             try {
                 SegmentedDownload.download(picked.map { it.first }, temp, probe, batch, onProgress)
@@ -377,10 +381,14 @@ object UpdateService {
             }
         }
         requireCurrent()
-        // 4.0.10：单流回退也按镜像列表逐个试 —— Gitee 附件不支持 Range，但单流能下，
-        // 而且是国内线路；本站挂了 / ghproxy 挂了都不至于整批失败。
+        // 4.0.10：单流回退优先走 Gitee 国内 CDN，再按本次探测速率排序的源，最后才是其余兜底源。
+        // 这样即便前面探测源整体慢/超时，也不会在回退阶段再次卡死在慢节点上。
+        val fallbackOrder = LinkedHashSet<String>()
+        if (!giteeUrl.isNullOrBlank()) fallbackOrder += giteeUrl
+        ranked.forEach { fallbackOrder += it.first }
+        mirrors.forEach { fallbackOrder += it }
         var lastError: Throwable? = null
-        for (mirror in mirrors) {
+        for (mirror in fallbackOrder) {
             requireCurrent()
             try {
                 return downloader.download(mirror, fileName, target, info.assetSize, onProgress)

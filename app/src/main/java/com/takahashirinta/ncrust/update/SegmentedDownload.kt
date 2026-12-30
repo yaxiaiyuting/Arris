@@ -51,7 +51,10 @@ internal object SegmentedDownload {
     private const val PROBE_SPAN_LAST = 262143L
 
     /** 拿到这么多条可用源就开跑，不等剩下的。 */
-    private const val PROBE_MIN_READY = 1
+    private const val PROBE_MIN_READY = 2
+
+    /** 首条可用后最多再等这么久凑第二条，避免死等慢节点。 */
+    private const val PROBE_GRACE_MS = 450L
 
     private const val MIN_SEGMENT = 1L * 1024 * 1024
 
@@ -123,25 +126,36 @@ internal object SegmentedDownload {
         // 立刻开始分段，剩下的在后台补（补进来的也能用，但不阻塞开始）。
         val done = java.util.concurrent.atomic.AtomicBoolean(false)
         val ready = LinkedHashMap<String, Probe>()
+        val probeBatch = Batch()
+        val firstReadyAt = AtomicLong(0L)
         val threads = sources.map { u ->
             thread(name = "seg-probe") {
-                if (done.get()) return@thread
-                val p = runCatching { probe(u, batch) }.getOrNull() ?: return@thread
+                if (done.get() || batch.cancelled) return@thread
+                val p = runCatching { probe(u, probeBatch) }.getOrNull() ?: return@thread
                 synchronized(ready) {
                     ready[u] = p
+                    if (ready.size == 1) firstReadyAt.compareAndSet(0L, System.currentTimeMillis())
                     if (ready.size >= PROBE_MIN_READY) done.set(true)
                 }
             }
         }
-        // 最先到的那条也算数：只要有一条能分段，就不必等别人。
+        // 首条可用后再给一个短宽限窗口凑第二条（方便选出最快源），到点立即取消慢探测释放连接。
         val deadline = System.currentTimeMillis() + PROBE_TIMEOUT_MS
         var waiting = true
-        while (waiting && System.currentTimeMillis() < deadline) {
+        while (waiting) {
+            if (batch.cancelled) {
+                probeBatch.cancel()
+                break
+            }
+            val now = System.currentTimeMillis()
+            val first = firstReadyAt.get()
             val enough = synchronized(ready) { ready.size >= PROBE_MIN_READY }
+            val graceExpired = first > 0L && now - first >= PROBE_GRACE_MS
             val allDead = threads.none { it.isAlive }
-            if (enough || allDead) waiting = false else Thread.sleep(40)
+            if (enough || graceExpired || allDead || now >= deadline) waiting = false else Thread.sleep(40)
         }
         done.set(true)
+        probeBatch.cancel()
         val snapshot = synchronized(ready) { ready.toList() }
         Log.i(TAG, "probeAll: ${snapshot.size}/${sources.size} 条可用，用时 ${PROBE_TIMEOUT_MS}ms 上限")
         return snapshot
@@ -303,6 +317,7 @@ internal object SegmentedDownload {
                     if (read.toLong() > endInclusive + 1 - offset) throw IOException("段 $start 正文越界")
                     raf.write(buffer, 0, read)
                     offset += read
+                    segWritten.addAndGet(read.toLong())
                     val now = done.addAndGet(read.toLong())
                     onProgress(now, total)
                 }

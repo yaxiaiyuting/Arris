@@ -30,11 +30,13 @@ internal object UpdateMirrors {
         return "https://github.com/yaxiaiyuting/Arris/releases/download/$tag/$assetName"
     }
 
-    /** ghproxy 类公共反代：前缀 + 原始 GitHub 地址。顺序即优先级。 */
+    /** ghproxy 类公共反代：前缀 + 原始 GitHub 地址。非 CF 线路优先。 */
     private val GH_PROXIES = listOf(
-        "https://ghfast.top/",
-        "https://gh-proxy.com/",
+        "https://github.chenc.dev/",
         "https://ghproxy.net/",
+        "https://hub.glowp.xyz/",
+        "https://ghproxy.monkeyray.net/",
+        "https://gh-proxy.org/",
     )
 
     /**
