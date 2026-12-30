@@ -53,6 +53,10 @@ struct AppSettings {
     QStringList localMusicDirs;
     QString relayBaseUrl = QStringLiteral("https://arris.de5.net");
 
+    bool autoCheckUpdates = true;
+    int64_t lastUpdateCheckAt = 0;   // unix seconds
+    QString dismissedUpdateVersion;
+
     bool sidebarCollapsed = false;
     bool playlistListMode = false;
     QStringList collapsedPlaylistSections;

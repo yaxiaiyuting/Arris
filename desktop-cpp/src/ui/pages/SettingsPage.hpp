@@ -110,6 +110,10 @@ public:
     void setAccountProfile(const AccountProfile& profile);
     void updateQrSession(const QrSession& session);
     void closeQrDialog();
+    void setUpdateStatus(const QString& subtitle,
+                         const QString& trailingText,
+                         bool hasUpdate = false,
+                         const QString& latestVersion = {});
 
     void openGroup(SettingsGroup group);
     void goBack();
@@ -131,6 +135,7 @@ signals:
     void offlineCacheLimitChanged(int limitMb);
     void offlineCacheCleared();
     void artworkCacheCleared();
+    void checkUpdateRequested();
 
 private:
     struct AccountRowUi {
@@ -246,6 +251,10 @@ private:
 
     // About sub-page
     QLabel* m_aboutTitleLabel = nullptr;
+    ArrisActionRow* m_checkUpdateRow = nullptr;
+    ArrisSwitchRow* m_autoCheckUpdateRow = nullptr;
+    bool m_hasUpdateAvailable = false;
+    QString m_availableUpdateVersion;
 
     // Dynamic themed labels
     std::vector<QLabel*> m_subPageTitles;

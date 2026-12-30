@@ -9,6 +9,7 @@
 #include "core/StatsTracker.hpp"
 #include "providers/ArtworkCache.hpp"
 #include "providers/BiliClient.hpp"
+#include "providers/DesktopUpdater.hpp"
 #include "providers/NeteaseClient.hpp"
 #include "providers/OfflineAudioCache.hpp"
 #include "providers/ProviderManager.hpp"
@@ -46,6 +47,7 @@ class SearchPage;
 class SettingsPage;
 class StatsPage;
 class TogetherPage;
+class UpdateDialog;
 
 struct AppContext {
     SettingsStore* settings = nullptr;
@@ -114,6 +116,7 @@ private:
     void performSearch(const QString& query, SearchType type);
     void requestSearchSuggestions(const QString& query);
     void openRecognizeDialog();
+    void showUpdateDialog(const DesktopUpdateInfo& info);
     void openPlaylist(const Playlist& playlist);
     void playPlaylist(const Playlist& playlist);
     void openAlbum(const AlbumDetail& album);
@@ -178,6 +181,8 @@ private:
     NowPlayingView* m_nowPlaying = nullptr;
     DesktopLyricsWindow* m_desktopLyrics = nullptr;
     QPointer<RecognizeDialog> m_recognizeDialog;
+    QPointer<UpdateDialog> m_updateDialog;
+    std::unique_ptr<DesktopUpdater> m_updater;
     QLabel* m_toastLabel = nullptr;
     QTimer m_toastTimer;
     QSystemTrayIcon* m_tray = nullptr;

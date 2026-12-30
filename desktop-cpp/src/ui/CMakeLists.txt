@@ -41,6 +41,8 @@ add_library(arris_ui STATIC
     player/RecognizeDialog.cpp
     MainWindow.hpp
     MainWindow.cpp
+    UpdateDialog.hpp
+    UpdateDialog.cpp
     SingleInstanceGuard.hpp
     SingleInstanceGuard.cpp
 )

@@ -29,13 +29,21 @@ VIAddVersionKey "LegalCopyright" "Arris Desktop contributors"
 
 !macro CheckClosed
     ${If} ${FileExists} "$INSTDIR\arris-desktop.exe"
-        ClearErrors
-        FileOpen $0 "$INSTDIR\arris-desktop.exe" a
-        ${If} ${Errors}
-            MessageBox MB_ICONSTOP|MB_OK "请先从系统托盘退出 Arris，再重试。" /SD IDOK
-            Abort
-        ${EndIf}
-        FileClose $0
+        StrCpy $1 0
+        ${Do}
+            ClearErrors
+            FileOpen $0 "$INSTDIR\arris-desktop.exe" a
+            ${IfNot} ${Errors}
+                FileClose $0
+                ${ExitDo}
+            ${EndIf}
+            IntOp $1 $1 + 1
+            ${If} $1 >= 8
+                MessageBox MB_ICONSTOP|MB_OK "请先从系统托盘退出 Arris，再重试。" /SD IDOK
+                Abort
+            ${EndIf}
+            Sleep 500
+        ${Loop}
     ${EndIf}
 !macroend
 

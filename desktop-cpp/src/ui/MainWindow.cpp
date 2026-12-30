@@ -2,6 +2,7 @@
 
 #include "core/CredentialStore.hpp"
 #include "core/LocalScanner.hpp"
+#include "ui/UpdateDialog.hpp"
 #include "ui/pages/DetailPages.hpp"
 #include "ui/pages/HomePage.hpp"
 #include "ui/pages/LibraryPage.hpp"
@@ -194,6 +195,11 @@ MainWindow::MainWindow(const AppContext& ctx, QWidget* parent)
     buildUi();
     loadCredentials();
     applySettingsToServices();
+    m_updater = std::make_unique<DesktopUpdater>(
+        m_ctx.settings,
+        QCoreApplication::applicationVersion(),
+        SettingsStore::cacheDir() + QStringLiteral("/updates"),
+        this);
     wireSignals();
     setupShortcuts();
     if (m_ctx.enableTray) setupTray();
@@ -612,6 +618,55 @@ void MainWindow::wireSignals() {
     connect(m_settingsPage, &SettingsPage::artworkCacheCleared, this, [this]() {
         showToast(QStringLiteral("已清空封面缓存"));
     });
+    connect(m_settingsPage, &SettingsPage::checkUpdateRequested, this, [this]() {
+        if (!m_updater) return;
+        if (const auto& avail = m_updater->availableUpdate(); avail.has_value()) {
+            showUpdateDialog(*avail);
+            return;
+        }
+        m_settingsPage->setUpdateStatus(QStringLiteral("正在检查更新…"), QStringLiteral("检查中"));
+        m_updater->checkForUpdates(true);
+    });
+
+    if (m_updater) {
+        connect(m_updater.get(), &DesktopUpdater::updateAvailable, this,
+                [this](const DesktopUpdateInfo& info, bool) {
+                    if (m_settingsPage) {
+                        m_settingsPage->setUpdateStatus(
+                            QStringLiteral("发现新版本 v%1").arg(info.version),
+                            QStringLiteral("查看更新"),
+                            true,
+                            info.version);
+                    }
+                    showUpdateDialog(info);
+                });
+        connect(m_updater.get(), &DesktopUpdater::updateStateChanged, this, [this]() {
+            if (!m_settingsPage || !m_updater) return;
+            if (const auto& avail = m_updater->availableUpdate(); avail.has_value()) {
+                m_settingsPage->setUpdateStatus(
+                    QStringLiteral("发现新版本 v%1").arg(avail->version),
+                    QStringLiteral("查看更新"),
+                    true,
+                    avail->version);
+            }
+        });
+        connect(m_updater.get(), &DesktopUpdater::upToDate, this, [this](const QString& ver) {
+            if (m_settingsPage) {
+                m_settingsPage->setUpdateStatus(
+                    QStringLiteral("当前已是最新版本 v%1").arg(ver),
+                    QStringLiteral("检查"));
+            }
+            showToast(QStringLiteral("当前已是最新版本 v%1").arg(ver));
+        });
+        connect(m_updater.get(), &DesktopUpdater::checkFailed, this, [this](const QString& err) {
+            if (m_settingsPage) {
+                m_settingsPage->setUpdateStatus(
+                    QStringLiteral("检查更新失败，请稍后重试"),
+                    QStringLiteral("重试"));
+            }
+            showToast(QStringLiteral("检查更新失败：%1").arg(err), true);
+        });
+    }
 
     // MiniPlayerTray
     connect(m_miniTray, &MiniPlayerTray::expandRequested, this, &MainWindow::openNowPlaying);
@@ -989,6 +1044,12 @@ void MainWindow::quitApplication() {
         }
     }
 
+    if (m_updater) {
+        m_updater->cancelDownload();
+    }
+    if (m_updateDialog) {
+        m_updateDialog->close();
+    }
     if (m_recognizeDialog) {
         m_recognizeDialog->close();
     }
@@ -1215,6 +1276,34 @@ void MainWindow::loadInitialData() {
         verifyAccounts(false);
         refreshHome();
     }
+    if (m_updater && !m_capturingScreenshots) {
+        QPointer<MainWindow> self(this);
+        QTimer::singleShot(3500, this, [self]() {
+            if (self && self->m_updater) {
+                self->m_updater->checkForUpdates(false);
+            }
+        });
+    }
+}
+
+void MainWindow::showUpdateDialog(const DesktopUpdateInfo& info) {
+    if (m_updateDialog) {
+        m_updateDialog->raise();
+        m_updateDialog->activateWindow();
+        return;
+    }
+    auto* dlg = new UpdateDialog(m_updater.get(), info, m_ctx.theme, std::nullopt, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+    m_updateDialog = dlg;
+    connect(dlg, &UpdateDialog::dismissRequested, this, [this](const QString& ver) {
+        if (m_updater) m_updater->dismissVersion(ver);
+    });
+    connect(dlg, &UpdateDialog::quitForUpdateRequested, this, [this]() {
+        quitApplication();
+    });
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
 }
 
 void MainWindow::refreshHome() {

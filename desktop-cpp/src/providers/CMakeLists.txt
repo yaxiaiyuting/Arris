@@ -14,6 +14,8 @@ add_library(arris_providers STATIC
     OfflineAudioCache.cpp
     TogetherClient.hpp
     TogetherClient.cpp
+    DesktopUpdater.hpp
+    DesktopUpdater.cpp
     ProviderManager.hpp
     ProviderManager.cpp
 )

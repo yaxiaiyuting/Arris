@@ -1,6 +1,6 @@
 # Maintainer: Arris Linux Desktop Port
 pkgname=arris-desktop-git
-pkgver=1.0.0.r11.g0000000
+pkgver=1.0.1
 pkgrel=1
 pkgdesc="Native C++20 / Qt6 multi-source music player for Linux (Arris)"
 arch=('x86_64')
@@ -31,7 +31,7 @@ sha256sums=('SKIP')
 
 pkgver() {
     cd "$srcdir/Arris"
-    printf "1.0.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+    printf "1.0.1.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 build() {

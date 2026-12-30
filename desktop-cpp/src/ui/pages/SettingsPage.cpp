@@ -1253,6 +1253,36 @@ QWidget* SettingsPage::buildAboutPage() {
     heroCol->addWidget(subLbl);
     body->addLayout(heroCol);
 
+    // Card 0: 版本与更新
+    body->addWidget(new ArrisSectionLabel(QStringLiteral("版本与更新"), m_theme, host));
+    auto* updateCard = new ArrisSurface(m_theme, AppShapes::Large, false, host);
+    auto* updVl = new QVBoxLayout(updateCard);
+    updVl->setContentsMargins(0, 4, 0, 4);
+    updVl->setSpacing(0);
+    m_checkUpdateRow = new ArrisActionRow(
+        QStringLiteral("检查更新"),
+        QStringLiteral("点击检查桌面端最新版本"),
+        QStringLiteral("检查"),
+        false, m_theme, true, updateCard);
+    m_checkUpdateRow->setObjectName(QStringLiteral("aboutCheckUpdateRow"));
+    connect(m_checkUpdateRow, &ArrisActionRow::clicked, this, [this] {
+        emit checkUpdateRequested();
+    });
+    m_autoCheckUpdateRow = new ArrisSwitchRow(
+        QStringLiteral("自动检查更新"),
+        QStringLiteral("启动时每 24 小时检查一次新版本"),
+        m_theme, true, updateCard);
+    m_autoCheckUpdateRow->setShowDivider(false);
+    connect(m_autoCheckUpdateRow, &ArrisSwitchRow::toggled, this, [this](bool checked) {
+        if (m_syncing || !m_settingsStore) return;
+        m_settingsStore->update([checked](AppSettings& s) {
+            s.autoCheckUpdates = checked;
+        }, /*immediateSave=*/true);
+    });
+    updVl->addWidget(m_checkUpdateRow);
+    updVl->addWidget(m_autoCheckUpdateRow);
+    body->addWidget(updateCard);
+
     // Card 1: 项目信息
     body->addWidget(new ArrisSectionLabel(QStringLiteral("项目信息"), m_theme, host));
     auto* projCard = new ArrisSurface(m_theme, AppShapes::Large, false, host);
@@ -1429,6 +1459,25 @@ void SettingsPage::updateHubSubtitles() {
             ? (s.desktopLyricsLocked ? QStringLiteral("已启用（锁定穿透）") : QStringLiteral("已启用"))
             : QStringLiteral("悬浮歌词窗口、穿透锁定与字号"));
     }
+    if (m_navAbout) {
+        m_navAbout->setSubtitle(m_hasUpdateAvailable && !m_availableUpdateVersion.isEmpty()
+            ? QStringLiteral("发现新版本 v%1 · 点击查看").arg(m_availableUpdateVersion)
+            : QStringLiteral("版本、开源许可、技术栈与致谢"));
+    }
+}
+
+void SettingsPage::setUpdateStatus(const QString& subtitle,
+                                   const QString& trailingText,
+                                   bool hasUpdate,
+                                   const QString& latestVersion) {
+    m_hasUpdateAvailable = hasUpdate;
+    m_availableUpdateVersion = latestVersion;
+    if (m_checkUpdateRow) {
+        m_checkUpdateRow->setSubtitle(subtitle);
+        m_checkUpdateRow->setTrailingText(trailingText);
+        m_checkUpdateRow->setAccentLabel(hasUpdate);
+    }
+    updateHubSubtitles();
 }
 
 void SettingsPage::syncFromSettings() {
@@ -1489,6 +1538,9 @@ void SettingsPage::syncFromSettings() {
     if (m_cacheLimitCombo) {
         const int idx = m_cacheLimitCombo->findData(s.offlineCacheLimitMb);
         if (idx >= 0) m_cacheLimitCombo->setCurrentIndex(idx);
+    }
+    if (m_autoCheckUpdateRow) {
+        m_autoCheckUpdateRow->setChecked(s.autoCheckUpdates);
     }
 
     updateHubSubtitles();

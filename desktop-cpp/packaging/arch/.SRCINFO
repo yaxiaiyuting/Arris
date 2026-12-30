@@ -1,6 +1,6 @@
 pkgbase = arris-desktop-git
 	pkgdesc = Native C++20 / Qt6 multi-source music player for Linux (Arris)
-	pkgver = 1.0.0
+	pkgver = 1.0.1
 	pkgrel = 1
 	url = https://github.com/yaxiaiyuting/Arris
 	arch = x86_64

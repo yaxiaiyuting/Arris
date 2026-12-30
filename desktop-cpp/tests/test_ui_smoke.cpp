@@ -13,6 +13,7 @@
 #include "ui/MainWindow.hpp"
 #include "ui/SingleInstanceGuard.hpp"
 #include "ui/ThemeManager.hpp"
+#include "ui/UpdateDialog.hpp"
 #include "ui/pages/DetailPages.hpp"
 #include "ui/pages/HomePage.hpp"
 #include "ui/pages/SettingsPage.hpp"
@@ -259,6 +260,7 @@ private slots:
                     expected += QStringLiteral(" · Legacy · Windows 7 SP1 x64");
 #endif
                     QCOMPARE(version->text(), expected);
+                    QVERIFY(sp.findChild<QWidget*>(QStringLiteral("aboutCheckUpdateRow")));
                 }
                 const QPixmap subPix = sp.grab();
                 QVERIFY(!subPix.isNull() && subPix.width() == 960 && subPix.height() == 720);
@@ -591,6 +593,48 @@ private slots:
         QVERIFY(xInWin(lockBtn) < xInWin(closeBtn));
         QVERIFY2(std::abs(playCenter - w.width() / 2) <= 6,
                  qPrintable(QStringLiteral("playCenter=%1 width/2=%2").arg(playCenter).arg(w.width() / 2)));
+    }
+
+    void updateDialogRendersOffscreen() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        ThemeManager theme;
+        SettingsStore settings(tmp.path() + QStringLiteral("/settings.json"));
+        DesktopUpdater updater(&settings, QStringLiteral("1.0.0"), tmp.path());
+
+        DesktopUpdateInfo info;
+        info.tag = QStringLiteral("desktop-v1.0.1");
+        info.version = QStringLiteral("1.0.1");
+        info.publishedAt = QStringLiteral("2026-12-31T00:00:00Z");
+        info.pageUrl = QStringLiteral("https://arris.de5.net/#download");
+        info.body = QStringLiteral("新增应用内更新器，支持 Windows 一键更新与 Linux 命令引导。");
+        info.assets.push_back({
+            QStringLiteral("Arris-Setup-x64.exe"),
+            QStringLiteral("win-setup"),
+            QStringLiteral("https://arris.de5.net/get/Arris-Setup-x64.exe?tag=desktop-v1.0.1"),
+            QStringLiteral("https://github.com/yaxiaiyuting/Arris/releases/download/desktop-v1.0.1/Arris-Setup-x64.exe"),
+            QString(64, QLatin1Char('a')),
+            101775405,
+        });
+
+        for (ThemeMode mode : {ThemeMode::Dark, ThemeMode::Light}) {
+            theme.setThemeMode(mode);
+            UpdateDialog::PlatformOverride winOv;
+            winOv.isWindows = true;
+            winOv.winMode = WindowsInstallMode::Installer;
+            UpdateDialog winDlg(&updater, info, &theme, winOv);
+            winDlg.resize(560, 500);
+            const QPixmap wp = winDlg.grab();
+            QVERIFY(!wp.isNull() && wp.width() == 560 && wp.height() == 500);
+
+            UpdateDialog::PlatformOverride linuxOv;
+            linuxOv.isWindows = false;
+            linuxOv.linuxDistro = LinuxDistroFamily::Arch;
+            UpdateDialog linuxDlg(&updater, info, &theme, linuxOv);
+            linuxDlg.resize(560, 500);
+            const QPixmap lp = linuxDlg.grab();
+            QVERIFY(!lp.isNull() && lp.width() == 560 && lp.height() == 500);
+        }
     }
 };
 

@@ -88,6 +88,9 @@ void AppSettings::clamp() {
     if (relayBaseUrl.trimmed().isEmpty()) {
         relayBaseUrl = QStringLiteral("https://arris.de5.net");
     }
+    if (lastUpdateCheckAt < 0) {
+        lastUpdateCheckAt = 0;
+    }
     windowWidth = std::max(windowWidth, 320);
     windowHeight = std::max(windowHeight, 240);
 }
@@ -136,6 +139,12 @@ QJsonObject AppSettings::toJson() const {
     obj[QStringLiteral("offlineCacheLimitMb")] = offlineCacheLimitMb;
     obj[QStringLiteral("localMusicDirs")] = stringListToJsonArray(localMusicDirs);
     obj[QStringLiteral("relayBaseUrl")] = relayBaseUrl;
+
+    obj[QStringLiteral("autoCheckUpdates")] = autoCheckUpdates;
+    obj[QStringLiteral("lastUpdateCheckAt")] = static_cast<qint64>(lastUpdateCheckAt);
+    if (!dismissedUpdateVersion.isEmpty()) {
+        obj[QStringLiteral("dismissedUpdateVersion")] = dismissedUpdateVersion;
+    }
 
     obj[QStringLiteral("sidebarCollapsed")] = sidebarCollapsed;
     obj[QStringLiteral("playlistListMode")] = playlistListMode;
@@ -201,6 +210,10 @@ AppSettings AppSettings::fromJson(const QJsonObject& obj) {
         s.localMusicDirs = jsonArrayToStringList(obj.value(QStringLiteral("localMusicDirs")).toArray());
     }
     s.relayBaseUrl = obj.value(QStringLiteral("relayBaseUrl")).toString(s.relayBaseUrl);
+
+    s.autoCheckUpdates = obj.value(QStringLiteral("autoCheckUpdates")).toBool(s.autoCheckUpdates);
+    s.lastUpdateCheckAt = obj.value(QStringLiteral("lastUpdateCheckAt")).toInteger(s.lastUpdateCheckAt);
+    s.dismissedUpdateVersion = obj.value(QStringLiteral("dismissedUpdateVersion")).toString();
 
     s.sidebarCollapsed = obj.value(QStringLiteral("sidebarCollapsed")).toBool(s.sidebarCollapsed);
     s.playlistListMode = obj.value(QStringLiteral("playlistListMode")).toBool(s.playlistListMode);

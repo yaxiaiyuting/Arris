@@ -7,7 +7,7 @@ mkdir -p "$out"/{Qt,MinGW,NSIS}
 cp "$1" "$out/NSIS/COPYING"
 cp "$here/sources.lock" "$out/Sources.txt"
 cat >"$out/Components.txt" <<'TEXT'
-Arris Desktop Legacy 1.0.0 / Windows 7 SP1 x64
+Arris Desktop Legacy 1.0.1 / Windows 7 SP1 x64
 Qt 6.8.6 with crystalidea/qt6windows7 8149ae1 and MinGW synchronization adjustment.
 QtBase, QtSvg, QtWebSockets, QtImageFormats, QtTranslations
 FFmpeg 7.1.6, LAME 3.100, libmpv 0.39.0 (WASAPI, no PathCch or SMTC)
