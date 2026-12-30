@@ -397,6 +397,7 @@ void DesktopLyricsWindow::buildToolbar() {
     m_closeBtn = new OverlayIconButton(ArrisIcon::Close, m_theme, 26, m_toolbar);
     m_closeBtn->setToolTip(QStringLiteral("关闭桌面歌词"));
     connect(m_closeBtn, &QPushButton::clicked, this, [this]() {
+        persistGeometryNow();
         hide();
         emit closedByUser();
     });
@@ -570,7 +571,10 @@ void DesktopLyricsWindow::restoreGeometryOrCenter(int xPos, int yPos, int w) {
     updateWindowHeight();
 
     bool placed = false;
-    if (xPos != INT_MIN && yPos != INT_MIN && xPos > -10000 && yPos > -10000) {
+    const bool hasSavedPos = (xPos != INT_MIN && yPos != INT_MIN &&
+                              !(xPos == -1 && yPos == -1) &&
+                              xPos > -10000 && yPos > -10000);
+    if (hasSavedPos) {
         const QPoint targetCenter(xPos + clampedW / 2, yPos + height() / 2);
         const QScreen* scr = QGuiApplication::screenAt(targetCenter);
         if (!scr) scr = QGuiApplication::primaryScreen();
@@ -591,11 +595,34 @@ void DesktopLyricsWindow::restoreGeometryOrCenter(int xPos, int yPos, int w) {
             move(cx, cy);
         }
     }
+    m_hasExplicitGeometry = true;
     m_suppressPersist = false;
 }
 
+void DesktopLyricsWindow::persistGeometryNow() {
+    if (m_persistTimer) m_persistTimer->stop();
+    if (m_suppressPersist) return;
+    const bool isWayland = QGuiApplication::platformName().contains(QStringLiteral("wayland"), Qt::CaseInsensitive);
+    if (isWayland && !m_hasExplicitGeometry && pos() == QPoint(0, 0)) {
+        return;
+    }
+    emit geometryPersisted(x(), y(), width());
+}
+
 void DesktopLyricsWindow::resetPosition() {
+    const bool wasVisible = isVisible();
+    if (m_persistTimer) m_persistTimer->stop();
+    if (wasVisible) {
+        m_suppressPersist = true;
+        hide();
+        m_suppressPersist = false;
+    }
     restoreGeometryOrCenter(INT_MIN, INT_MIN, kDefaultWidthPx);
+    if (wasVisible) {
+        show();
+        raise();
+        update();
+    }
     emit geometryPersisted(x(), y(), width());
 }
 
@@ -740,7 +767,8 @@ void DesktopLyricsWindow::mouseReleaseEvent(QMouseEvent* event) {
         m_resizingLeft = false;
         m_resizingRight = false;
         setCursor(Qt::OpenHandCursor);
-        schedulePersistGeometry();
+        m_hasExplicitGeometry = true;
+        persistGeometryNow();
         event->accept();
         return;
     }
@@ -749,6 +777,9 @@ void DesktopLyricsWindow::mouseReleaseEvent(QMouseEvent* event) {
 
 void DesktopLyricsWindow::moveEvent(QMoveEvent* event) {
     QWidget::moveEvent(event);
+    if (!m_suppressPersist) {
+        m_hasExplicitGeometry = true;
+    }
     schedulePersistGeometry();
 }
 
@@ -764,6 +795,9 @@ void DesktopLyricsWindow::showEvent(QShowEvent* event) {
 }
 
 void DesktopLyricsWindow::hideEvent(QHideEvent* event) {
+    if (m_persistTimer && m_persistTimer->isActive()) {
+        persistGeometryNow();
+    }
     QWidget::hideEvent(event);
     m_animTimer->stop();
     m_hovered = false;

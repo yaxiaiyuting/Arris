@@ -480,6 +480,56 @@ private slots:
         QCOMPARE(visibleCards(), 14);
         QCOMPARE(toggleBtn->text(), QStringLiteral("收起"));
     }
+
+    void desktopLyricsRemembersPositionAndResetStaysVisible() {
+        ThemeManager theme;
+        theme.setThemeMode(ThemeMode::Dark);
+        DesktopLyricsWindow w(&theme);
+
+        int emittedX = -999;
+        int emittedY = -999;
+        int emittedW = -1;
+        int emitCount = 0;
+        QObject::connect(&w, &DesktopLyricsWindow::geometryPersisted, this,
+                         [&](int x, int y, int width) {
+                             emittedX = x;
+                             emittedY = y;
+                             emittedW = width;
+                             ++emitCount;
+                         });
+
+        // (-1, -1) sentinel must center rather than pinning to (0, 0)
+        w.restoreGeometryOrCenter(-1, -1, 740);
+        const QPoint centeredPos = w.pos();
+        QVERIFY(centeredPos != QPoint(0, 0) || QGuiApplication::primaryScreen() == nullptr);
+        QCOMPARE(w.width(), 740);
+
+        // Move and resize to a custom position that fits inside the 800x600 offscreen screen
+        w.show();
+        w.move(100, 140);
+        w.resize(620, w.height());
+        w.persistGeometryNow();
+        QVERIFY(emitCount >= 1);
+        QCOMPARE(emittedX, 100);
+        QCOMPARE(emittedY, 140);
+        QCOMPARE(emittedW, 620);
+
+        w.hide();
+        w.restoreGeometryOrCenter(emittedX, emittedY, emittedW);
+        w.show();
+        QCoreApplication::processEvents();
+        QCOMPARE(w.pos(), QPoint(100, 140));
+        QCOMPARE(w.width(), 620);
+
+        // Reset while visible must keep window visible and emit valid centered coordinates
+        const int beforeReset = emitCount;
+        w.resetPosition();
+        QCoreApplication::processEvents();
+        QVERIFY(w.isVisible());
+        QCOMPARE(w.width(), 740);
+        QVERIFY(emitCount > beforeReset);
+        QVERIFY(emittedX != -1 && emittedY != -1);
+    }
 };
 
 QTEST_MAIN(UiSmokeTest)

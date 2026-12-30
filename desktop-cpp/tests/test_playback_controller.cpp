@@ -470,6 +470,55 @@ private slots:
 
         hClient.leaveRoom();
     }
+
+    void togetherCandidateSelectionPrefersExactIdentityAndEdition() {
+        auto makeCand = [](int64_t id, const char* src, const char* mid,
+                           const char* title, const char* artist, int64_t durMs) {
+            SongItem s;
+            s.id = id;
+            s.source = src;
+            if (mid && mid[0] != '\0') s.sourceId = mid;
+            s.name = title;
+            s.artists.push_back(ArtistItem{std::nullopt, artist, std::nullopt});
+            if (durMs > 0) s.durationMs = durMs;
+            return s;
+        };
+
+        // Popular title with DJ remix first in search results must NOT pick DJ remix or wrong artist.
+        TogetherTrack req;
+        req.title = QStringLiteral("梨花香");
+        req.artist = QStringLiteral("李宇春");
+        req.sourceKey = QStringLiteral("netease");
+        req.songId = QStringLiteral("110002");
+        req.durationMs = 236000;
+
+        const std::vector<SongItem> cands = {
+            makeCand(9001, "netease", "", "梨花香 (DJ版)", "DJ清风", 106000),
+            makeCand(9002, "qqmusic", "002abc", "梨花香", "云熙", 216000),
+            makeCand(9003, "netease", "", "梨花香", "李宇春", 236500),
+            makeCand(9004, "qqmusic", "003xyz", "梨花香", "李宇春", 236200),
+        };
+        const auto pickedExactId = PlaybackController::selectBestTogetherCandidate(req, {cands[0], cands[1], cands[2]});
+        QVERIFY(pickedExactId.has_value());
+        QCOMPARE(pickedExactId->id, int64_t{9003});
+
+        // When numeric id is unavailable, still rejects DJ remix / wrong artist and prefers host source.
+        req.songId.clear();
+        const auto pickedMeta = PlaybackController::selectBestTogetherCandidate(req, cands);
+        QVERIFY(pickedMeta.has_value());
+        QCOMPARE(pickedMeta->id, int64_t{9003});
+
+        // Exact sourceId wins immediately for QQ Music.
+        TogetherTrack qqReq;
+        qqReq.title = QStringLiteral("梨花香");
+        qqReq.artist = QStringLiteral("杨佳莹");
+        qqReq.sourceKey = QStringLiteral("qqmusic");
+        qqReq.sourceId = QStringLiteral("002abc");
+        qqReq.durationMs = 199000;
+        const auto pickedMid = PlaybackController::selectBestTogetherCandidate(qqReq, cands);
+        QVERIFY(pickedMid.has_value());
+        QCOMPARE(pickedMid->id, int64_t{9002});
+    }
 };
 
 QTEST_GUILESS_MAIN(PlaybackControllerTest)

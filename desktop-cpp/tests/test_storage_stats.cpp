@@ -7,6 +7,7 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -669,6 +670,43 @@ private slots:
         // Matching identical editionKinds succeeds
         const SongItem ncmLive = makeNcmSong(5, "晴天（现场）", "周杰伦", 300000);
         QVERIFY(CrossSourceMatcher::scoreMatch(ncmLive, makeQqSong(104, "m5", "晴天 (Live)", "周杰伦", 301000)) > 0.9);
+    }
+
+    void savedSongsStoreBatchAddIsFastAndIdempotent() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString filePath = tmp.filePath(QStringLiteral("saved_songs.json"));
+        SavedSongsStore store(filePath);
+
+        SongItem removed = makeNcmSong(42, "Previously Removed", "Artist", 200000);
+        QVERIFY(store.addSong(removed, 1000));
+        QVERIFY(store.removeSong(removed.trackKey()));
+        QVERIFY(!store.isLiked(removed.trackKey()));
+
+        std::vector<SongItem> batch;
+        batch.reserve(1502);
+        batch.push_back(removed);
+        for (int i = 1; i <= 1500; ++i) {
+            const std::string title = "Track " + std::to_string(i);
+            batch.push_back(makeNcmSong(1000 + i, title.c_str(), "Artist", 180000));
+        }
+        batch.push_back(makeNcmSong(1005, "Track 5 Duplicate", "Artist", 180000));
+
+        QElapsedTimer et;
+        et.start();
+        const int added = store.addSongs(batch, 2000);
+        QVERIFY2(et.elapsed() < 2000, qPrintable(QStringLiteral("batch add took %1ms").arg(et.elapsed())));
+        QCOMPARE(added, 1501);
+        QCOMPARE(store.visibleSongs().size(), size_t{1501});
+        QVERIFY(store.isLiked(removed.trackKey()));
+
+        // Second call is idempotent
+        QCOMPARE(store.addSongs(batch, 3000), 0);
+
+        SavedSongsStore reloaded(filePath);
+        QVERIFY(reloaded.load());
+        QCOMPARE(reloaded.visibleSongs().size(), size_t{1501});
+        QVERIFY(reloaded.isLiked(removed.trackKey()));
     }
 };
 

@@ -57,6 +57,7 @@ public:
     void playIndex(int index);
     void insertNext(const SongItem& song);
     void appendToQueue(const SongItem& song);
+    int appendAllToQueue(const std::vector<SongItem>& songs);
     void removeFromQueue(int index);
     void moveInQueue(int fromIndex, int toIndex);
     void clearQueue();
@@ -80,6 +81,9 @@ public:
 
     // Used for seeding demo data in --screenshot-dir mode
     void setDemoState(const std::vector<SongItem>& songs, int index, const LyricBundle& lyrics, int64_t posMs, int64_t durMs);
+
+    static std::optional<SongItem> selectBestTogetherCandidate(const TogetherTrack& track,
+                                                               const std::vector<SongItem>& candidates);
 
 signals:
     void currentSongChanged(const std::optional<arris::SongItem>& song);

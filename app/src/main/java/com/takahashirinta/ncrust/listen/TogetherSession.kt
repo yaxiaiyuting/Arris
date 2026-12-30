@@ -48,6 +48,9 @@ data class PlaybackSnapshot(
      */
     val songId: Long? = null,
     val sourceKey: String? = null,
+    val sourceId: String? = null,
+    val mediaId: String? = null,
+    val durationMs: Long = 0L,
     /**
      * 房主队列里的**下一首**（v3.8.2）。
      *
@@ -59,6 +62,9 @@ data class PlaybackSnapshot(
     val nextArtist: String? = null,
     val nextSongId: Long? = null,
     val nextSourceKey: String? = null,
+    val nextSourceId: String? = null,
+    val nextMediaId: String? = null,
+    val nextDurationMs: Long = 0L,
     val followGeneration: Long = 0L,
 )
 
@@ -490,8 +496,10 @@ object TogetherSession {
                         kotlin.math.abs(snap.positionMs - (prev.positionMs + if (prev.playing) now - lastSentAt else 0L)) > DRIFT_SEND_MS
                     val changed = prev == null ||
                         prev.songId != snap.songId ||
+                        prev.sourceId != snap.sourceId ||
                         prev.title != snap.title || prev.sourceKey != snap.sourceKey ||
                         prev.nextSongId != snap.nextSongId || prev.nextSourceKey != snap.nextSourceKey ||
+                        prev.nextSourceId != snap.nextSourceId ||
                         prev.playing != snap.playing ||
                         jumped
                     if (changed || now - lastSentAt >= HOST_TICK_MS) {
@@ -500,11 +508,13 @@ object TogetherSession {
                             title = snap.title,
                             artist = snap.artist,
                             album = "",
-                            durationMs = 0,
+                            durationMs = snap.durationMs,
                             editionKinds = emptySet(),
                             publicIds = buildMap {
                                 snap.songId?.let { put("songId", it.toString()) }
                                 snap.sourceKey?.let { put("source", it) }
+                                snap.sourceId?.takeIf(String::isNotBlank)?.let { put("sourceId", it) }
+                                snap.mediaId?.takeIf(String::isNotBlank)?.let { put("mediaId", it) }
                             },
                         )
                         val state = RoomState(
@@ -521,11 +531,13 @@ object TogetherSession {
                                         title = nextTitle,
                                         artist = snap.nextArtist.orEmpty(),
                                         album = "",
-                                        durationMs = 0,
+                                        durationMs = snap.nextDurationMs,
                                         editionKinds = emptySet(),
                                         publicIds = buildMap {
                                             snap.nextSongId?.let { put("songId", it.toString()) }
                                             snap.nextSourceKey?.let { put("source", it) }
+                                            snap.nextSourceId?.takeIf(String::isNotBlank)?.let { put("sourceId", it) }
+                                            snap.nextMediaId?.takeIf(String::isNotBlank)?.let { put("mediaId", it) }
                                         },
                                     )
                                 },
@@ -573,10 +585,16 @@ object TogetherSession {
             playing = state.transport.playing,
             songId = track.publicIds["songId"]?.toLongOrNull(),
             sourceKey = track.publicIds["source"]?.takeIf(String::isNotBlank),
+            sourceId = track.publicIds["sourceId"]?.takeIf(String::isNotBlank),
+            mediaId = track.publicIds["mediaId"]?.takeIf(String::isNotBlank),
+            durationMs = track.durationMs.coerceAtLeast(0L),
             nextTitle = nextTrack?.title,
             nextArtist = nextTrack?.artist,
             nextSongId = nextTrack?.publicIds?.get("songId")?.toLongOrNull(),
-            nextSourceKey = nextTrack?.publicIds?.get("source"),
+            nextSourceKey = nextTrack?.publicIds?.get("source")?.takeIf(String::isNotBlank),
+            nextSourceId = nextTrack?.publicIds?.get("sourceId")?.takeIf(String::isNotBlank),
+            nextMediaId = nextTrack?.publicIds?.get("mediaId")?.takeIf(String::isNotBlank),
+            nextDurationMs = nextTrack?.durationMs?.coerceAtLeast(0L) ?: 0L,
             followGeneration = session.generation,
         )
         val local = src.current()

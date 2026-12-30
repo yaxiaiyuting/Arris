@@ -184,6 +184,7 @@ public:
 
     bool isLiked(const TrackKey& key) const;
     bool addSong(const SongItem& song, int64_t nowMs = 0);
+    int addSongs(const std::vector<SongItem>& songs, int64_t nowMs = 0);
     bool removeSong(const TrackKey& key);
     bool toggleLike(const SongItem& song, int64_t nowMs = 0);
 

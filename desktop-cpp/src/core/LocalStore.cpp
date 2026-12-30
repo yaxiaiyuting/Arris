@@ -932,6 +932,65 @@ bool SavedSongsStore::addSong(const SongItem& song, int64_t nowMs) {
     return changed;
 }
 
+int SavedSongsStore::addSongs(const std::vector<SongItem>& songs, int64_t nowMs) {
+    if (songs.empty()) return 0;
+    const int64_t ts = effectiveNow(nowMs);
+
+    std::unordered_map<TrackKey, size_t, TrackKeyHash> indexByKey;
+    indexByKey.reserve((m_entries.size() + songs.size()) * 2 + 1);
+    for (size_t i = 0; i < m_entries.size(); ++i) {
+        indexByKey.emplace(m_entries[i].trackKey, i);
+    }
+
+    int addedCount = 0;
+    bool anyChanged = false;
+    std::vector<SavedSongEntry> prepended;
+    prepended.reserve(songs.size());
+    std::unordered_set<TrackKey, TrackKeyHash> newlyPrepended;
+    newlyPrepended.reserve(songs.size() * 2 + 1);
+
+    for (const auto& song : songs) {
+        if (song.id <= 0) continue;
+        const TrackKey key = song.trackKey();
+        const auto it = indexByKey.find(key);
+        if (it == indexByKey.end()) {
+            if (!newlyPrepended.insert(key).second) continue;
+            SavedSongEntry fresh;
+            fresh.trackKey = key;
+            fresh.origin = SavedSongOrigin::Local;
+            fresh.addedAt = ts;
+            fresh.tombstoned = false;
+            fresh.song = song;
+            prepended.push_back(std::move(fresh));
+            ++addedCount;
+            anyChanged = true;
+        } else {
+            SavedSongEntry& existing = m_entries[it->second];
+            if (existing.tombstoned) {
+                existing.tombstoned = false;
+                existing.origin = SavedSongOrigin::Local;
+                existing.addedAt = ts;
+                existing.song = song;
+                ++addedCount;
+                anyChanged = true;
+            }
+        }
+    }
+
+    if (anyChanged) {
+        if (!prepended.empty()) {
+            std::vector<SavedSongEntry> merged;
+            merged.reserve(prepended.size() + m_entries.size());
+            for (auto& e : prepended) merged.push_back(std::move(e));
+            for (auto& e : m_entries) merged.push_back(std::move(e));
+            m_entries = std::move(merged);
+        }
+        rebuildLikedIndex();
+        save();
+    }
+    return addedCount;
+}
+
 bool SavedSongsStore::removeSong(const TrackKey& key) {
     bool changed = false;
     m_entries = SavedSongSync::remove(m_entries, key, &changed);

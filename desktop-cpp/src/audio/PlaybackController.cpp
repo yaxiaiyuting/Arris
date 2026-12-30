@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QThreadPool>
 
@@ -438,6 +439,26 @@ void PlaybackController::appendToQueue(const SongItem& song) {
         emit statusMessage(QStringLiteral("已加入播放队列：%1").arg(song.nameQ()));
         saveStateDebounced();
     }
+}
+
+int PlaybackController::appendAllToQueue(const std::vector<SongItem>& songs) {
+    if (songs.empty()) return 0;
+    const bool wasEmpty = m_queue.empty();
+    const int added = m_queue.appendAllToQueue(songs);
+    if (added <= 0) {
+        return 0;
+    }
+    emit queueChanged();
+    updateMediaCapabilities();
+    if (wasEmpty) {
+        m_consecutiveAutoSkips = 0;
+        emit currentIndexChanged(m_queue.currentIndex());
+        startCurrentTrack(0, true);
+    } else {
+        preloadNextTrack();
+        saveStateDebounced();
+    }
+    return added;
 }
 
 void PlaybackController::removeFromQueue(int index) {
@@ -1367,6 +1388,162 @@ void PlaybackController::resolveAndPlayTogetherTrack(uint64_t followGen,
     searchFallbackTogetherTrack(followGen, track);
 }
 
+std::optional<SongItem> PlaybackController::selectBestTogetherCandidate(
+    const TogetherTrack& track,
+    const std::vector<SongItem>& candidates) {
+    if (candidates.empty()) return std::nullopt;
+
+    const bool hasSource = !track.sourceKey.trimmed().isEmpty();
+    const MusicSource preferredSrc = hasSource ? parseSourceKeyQ(track.sourceKey) : MusicSource::Netease;
+    bool idOk = false;
+    const int64_t remoteNumId = track.songId.toLongLong(&idOk);
+
+    // Tier 1: Exact platform identity (sourceId first, then numeric id).
+    if (!track.sourceId.trimmed().isEmpty()) {
+        for (const auto& cand : candidates) {
+            if (cand.sourceId && QString::fromStdString(*cand.sourceId) == track.sourceId.trimmed()) {
+                if (!hasSource || cand.resolvedSource() == preferredSrc) {
+                    return cand;
+                }
+            }
+        }
+    }
+    if (idOk && remoteNumId > 0) {
+        for (const auto& cand : candidates) {
+            if (cand.id == remoteNumId && (!hasSource || cand.resolvedSource() == preferredSrc)) {
+                return cand;
+            }
+        }
+    }
+
+    auto splitNormArtists = [](const QString& raw) {
+        static const QRegularExpression sepRe(QStringLiteral("[/、,&，]+"));
+        QStringList out;
+        for (const QString& part : raw.split(sepRe, Qt::SkipEmptyParts)) {
+            const QString n = NameNormalizer::normalize(part.trimmed());
+            if (!n.isEmpty()) out.push_back(n);
+        }
+        return out;
+    };
+    auto artistsOverlap = [](const QStringList& a, const QStringList& b) {
+        for (const QString& x : a) {
+            for (const QString& y : b) {
+                if (x == y) return true;
+                const qsizetype minLen = std::min(x.size(), y.size());
+                if (minLen >= 2 && (x.contains(y) || y.contains(x))) return true;
+            }
+        }
+        return false;
+    };
+
+    const QString targetTitleRaw = track.title.trimmed();
+    const QString targetNormTitle = NameNormalizer::normalize(targetTitleRaw);
+    const QSet<QString> targetEditions = NameNormalizer::editionKinds(targetTitleRaw);
+    const QStringList targetArtists = splitNormArtists(track.artist);
+    const bool hasTargetDur = track.durationMs > 0;
+
+    // Tier 2: Strict metadata scoring (matching edition & artist required when available, preferring same source).
+    int bestScore = 0;
+    const SongItem* bestCand = nullptr;
+    for (const auto& cand : candidates) {
+        const QString candTitleRaw = cand.nameQ().trimmed();
+        const QString candNormTitle = NameNormalizer::normalize(candTitleRaw);
+        if (targetNormTitle.isEmpty() || candNormTitle.isEmpty()) continue;
+
+        int score = 0;
+        if (candNormTitle == targetNormTitle) {
+            score += 60;
+        } else if (candNormTitle.contains(targetNormTitle) || targetNormTitle.contains(candNormTitle)) {
+            score += 25;
+        } else {
+            continue;
+        }
+
+        const QSet<QString> candEditions = NameNormalizer::editionKinds(candTitleRaw);
+        if (candEditions != targetEditions) {
+            continue;
+        }
+        score += 20;
+
+        QStringList candArtists;
+        for (const auto& ar : cand.artists) {
+            const QString n = NameNormalizer::normalize(ar.nameQ());
+            if (!n.isEmpty()) candArtists.push_back(n);
+        }
+        if (!targetArtists.isEmpty() && !candArtists.isEmpty()) {
+            if (!artistsOverlap(targetArtists, candArtists)) {
+                continue;
+            }
+            score += 35;
+        }
+
+        if (hasTargetDur && cand.durationMs && *cand.durationMs > 0) {
+            const int64_t diff = std::llabs(track.durationMs - *cand.durationMs);
+            if (diff > 25'000) continue;
+            if (diff <= 3'000) score += 25;
+            else if (diff <= 8'000) score += 15;
+            else score += 5;
+        }
+
+        if (hasSource && cand.resolvedSource() == preferredSrc) {
+            score += 12;
+        }
+
+        if (score > bestScore) {
+            bestScore = score;
+            bestCand = &cand;
+        }
+    }
+    if (bestCand) {
+        return *bestCand;
+    }
+
+    // Tier 3: CrossSourceMatcher with proper stub.source set.
+    SongItem stub;
+    stub.name = track.title.toStdString();
+    stub.source = sourceKey(preferredSrc);
+    if (!track.artist.trimmed().isEmpty()) {
+        stub.artists.push_back(ArtistItem{std::nullopt, track.artist.trimmed().toStdString(), std::nullopt});
+    }
+    if (track.durationMs > 0) stub.durationMs = track.durationMs;
+    if (const auto matched = CrossSourceMatcher::findBestMatch(stub, candidates)) {
+        return *matched;
+    }
+
+    // Tier 4: Safe title containment only with matching editionKinds (and artist overlap when both sides have artists).
+    for (const auto& cand : candidates) {
+        const QString ct = cand.nameQ().trimmed();
+        if (targetTitleRaw.isEmpty() || ct.isEmpty()) continue;
+        if (!ct.contains(targetTitleRaw, Qt::CaseInsensitive) &&
+            !targetTitleRaw.contains(ct, Qt::CaseInsensitive)) {
+            continue;
+        }
+        if (NameNormalizer::editionKinds(ct) != targetEditions) continue;
+        QStringList candArtists;
+        for (const auto& ar : cand.artists) {
+            const QString n = NameNormalizer::normalize(ar.nameQ());
+            if (!n.isEmpty()) candArtists.push_back(n);
+        }
+        if (!targetArtists.isEmpty() && !candArtists.isEmpty() &&
+            !artistsOverlap(targetArtists, candArtists)) {
+            continue;
+        }
+        return cand;
+    }
+
+    for (const auto& cand : candidates) {
+        const QString ct = cand.nameQ().trimmed();
+        if (targetTitleRaw.isEmpty() || ct.isEmpty()) continue;
+        if ((ct.contains(targetTitleRaw, Qt::CaseInsensitive) ||
+             targetTitleRaw.contains(ct, Qt::CaseInsensitive)) &&
+            NameNormalizer::editionKinds(ct) == targetEditions) {
+            return cand;
+        }
+    }
+
+    return std::nullopt;
+}
+
 void PlaybackController::searchFallbackTogetherTrack(uint64_t followGen, const TogetherTrack& track) {
     if (followGen != m_togetherFollowGen || !m_together || !m_together->isInRoom() || m_together->isHost()) {
         return;
@@ -1384,46 +1561,49 @@ void PlaybackController::searchFallbackTogetherTrack(uint64_t followGen, const T
     };
 
     const QString keyword = (track.title.trimmed() + QLatin1Char(' ') + track.artist.trimmed()).trimmed();
-    if (!m_providers || keyword.isEmpty() || (!m_providers->netease() && !m_providers->qq())) {
+    if (!m_providers || keyword.isEmpty() || (!m_providers->netease() && !m_providers->qq() && !m_providers->bili())) {
         markFailed();
         return;
     }
 
-    SongItem stub;
-    stub.name = track.title.toStdString();
-    if (!track.artist.isEmpty()) {
-        stub.artists.push_back(ArtistItem{std::nullopt, track.artist.toStdString(), std::nullopt});
-    }
-    if (track.durationMs > 0) stub.durationMs = track.durationMs;
-
     QPointer<PlaybackController> self(this);
-    m_providers->searchAll(
-        keyword, SearchType::Songs, 1, 8,
-        [self, followGen, track, stub, markFailed](const SearchResult& res) {
-            if (!self || followGen != self->m_togetherFollowGen ||
-                !self->m_together || !self->m_together->isInRoom() || self->m_together->isHost()) {
-                return;
-            }
-            if (res.songs.empty()) {
-                markFailed();
-                return;
-            }
-            if (const auto matched = CrossSourceMatcher::findBestMatch(stub, res.songs)) {
-                self->commitResolvedTogetherTrack(followGen, *matched, track, false);
-                return;
-            }
-            const QString targetTitle = track.title.trimmed();
-            for (const auto& cand : res.songs) {
-                const QString ct = cand.nameQ().trimmed();
-                if (!targetTitle.isEmpty() &&
-                    (ct.contains(targetTitle, Qt::CaseInsensitive) ||
-                     targetTitle.contains(ct, Qt::CaseInsensitive))) {
-                    self->commitResolvedTogetherTrack(followGen, cand, track, false);
+    auto handleCandidates = [self, followGen, track, markFailed](const std::vector<SongItem>& candidates) {
+        if (!self || followGen != self->m_togetherFollowGen ||
+            !self->m_together || !self->m_together->isInRoom() || self->m_together->isHost()) {
+            return;
+        }
+        if (const auto picked = selectBestTogetherCandidate(track, candidates)) {
+            self->commitResolvedTogetherTrack(followGen, *picked, track, false);
+            return;
+        }
+        markFailed();
+    };
+
+    const bool hasSource = !track.sourceKey.trimmed().isEmpty();
+    const MusicSource preferredSrc = hasSource ? parseSourceKeyQ(track.sourceKey) : MusicSource::Netease;
+    if (preferredSrc == MusicSource::Bilibili && m_providers->bili()) {
+        m_providers->bili()->searchVideos(
+            keyword, 15,
+            [self, followGen, track, keyword, handleCandidates](const std::vector<SongItem>& biliSongs, const QString&) {
+                if (!self || followGen != self->m_togetherFollowGen) return;
+                if (const auto picked = selectBestTogetherCandidate(track, biliSongs)) {
+                    self->commitResolvedTogetherTrack(followGen, *picked, track, false);
                     return;
                 }
-            }
-            self->commitResolvedTogetherTrack(followGen, res.songs.front(), track, false);
-        });
+                if (!self->m_providers) {
+                    handleCandidates({});
+                    return;
+                }
+                self->m_providers->searchAll(
+                    keyword, SearchType::Songs, 1, 15,
+                    [handleCandidates](const SearchResult& res) { handleCandidates(res.songs); });
+            });
+        return;
+    }
+
+    m_providers->searchAll(
+        keyword, SearchType::Songs, 1, 15,
+        [handleCandidates](const SearchResult& res) { handleCandidates(res.songs); });
 }
 
 void PlaybackController::commitResolvedTogetherTrack(uint64_t followGen,

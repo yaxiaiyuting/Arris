@@ -1185,10 +1185,16 @@ private fun MainScreen(
                     // 不必靠标题搜索（那正是「连上了但不同步」的根因之一）。
                     songId = playerViewModel.currentSongId.value,
                     sourceKey = playerViewModel.currentSource.value.key,
+                    sourceId = playerViewModel.currentTrackKey?.sourceId,
+                    mediaId = playerViewModel.currentTrackKey?.mediaId,
+                    durationMs = playerViewModel.duration.value,
                     nextTitle = nextItemHolder.value?.name,
                     nextArtist = nextItemHolder.value?.artists?.joinToString("/") { it.name },
                     nextSongId = nextItemHolder.value?.id,
                     nextSourceKey = nextItemHolder.value?.musicSource?.key,
+                    nextSourceId = nextItemHolder.value?.sourceId,
+                    nextMediaId = nextItemHolder.value?.mediaId,
+                    nextDurationMs = nextItemHolder.value?.duration ?: 0L,
                 )
             }
 
@@ -1210,18 +1216,26 @@ private fun MainScreen(
                 snapshot: com.takahashirinta.ncrust.listen.PlaybackSnapshot,
             ): SongItem? {
                 val remoteId = snapshot.songId
+                val preferredSrc = com.takahashirinta.ncrust.source.MusicSource.fromKey(snapshot.sourceKey)
                 if (remoteId != null) {
-                    val src = com.takahashirinta.ncrust.source.MusicSource.fromKey(snapshot.sourceKey)
                     val stub = SongItem(
                         id = remoteId,
                         name = snapshot.title,
-                        artists = null,
+                        artists = snapshot.artist.takeIf { it.isNotBlank() }?.let { raw ->
+                            raw.split("/", "、", ",", "&").mapNotNull { part ->
+                                part.trim().takeIf(String::isNotEmpty)?.let { name ->
+                                    com.takahashirinta.ncrust.network.model.ArtistItem(id = 0L, name = name)
+                                }
+                            }
+                        },
                         album = null,
-                        duration = null,
-                        source = src.key,
+                        duration = snapshot.durationMs.takeIf { it > 0L },
+                        source = preferredSrc.key,
+                        sourceId = snapshot.sourceId?.takeIf(String::isNotBlank),
+                        mediaId = snapshot.mediaId?.takeIf(String::isNotBlank),
                     )
                     val full = runCatching {
-                        com.takahashirinta.ncrust.source.SourceRouter.provider(src)?.songDetail(stub)
+                        com.takahashirinta.ncrust.source.SourceRouter.provider(preferredSrc)?.songDetail(stub)
                     }.getOrNull()
                     if (full != null) return full
                 }
@@ -1229,16 +1243,98 @@ private fun MainScreen(
                     .filter { it.isNotBlank() }
                     .joinToString(" ")
                 if (keyword.isBlank()) return null
-                val candidates = com.takahashirinta.ncrust.source.MusicSource.entries
-                    .filter { it != com.takahashirinta.ncrust.source.MusicSource.BILIBILI }
-                    .flatMap { src ->
-                        runCatching {
-                            com.takahashirinta.ncrust.source.SourceRouter.searchSongs(src, keyword, 5)
-                        }.getOrDefault(emptyList())
+                val orderedSources = buildList {
+                    add(preferredSrc)
+                    for (src in com.takahashirinta.ncrust.source.MusicSource.entries) {
+                        if (src != preferredSrc &&
+                            src != com.takahashirinta.ncrust.source.MusicSource.BILIBILI
+                        ) {
+                            add(src)
+                        }
                     }
+                }
+                val candidates = orderedSources.flatMap { src ->
+                    runCatching {
+                        com.takahashirinta.ncrust.source.SourceRouter.searchSongs(src, keyword, 10)
+                    }.getOrDefault(emptyList())
+                }
+                if (candidates.isEmpty()) return null
+
+                // Tier 1: Exact platform identity match.
+                snapshot.sourceId?.takeIf(String::isNotBlank)?.let { mid ->
+                    candidates.firstOrNull { it.sourceId == mid && (snapshot.sourceKey == null || it.musicSource == preferredSrc) }
+                        ?.let { return it }
+                }
+                if (remoteId != null && remoteId > 0L) {
+                    candidates.firstOrNull { it.id == remoteId && (snapshot.sourceKey == null || it.musicSource == preferredSrc) }
+                        ?.let { return it }
+                }
+
+                // Tier 2: Strict title + edition + artist + duration scoring (preferring host source).
+                val normTargetTitle = com.takahashirinta.ncrust.crosssource.NameNormalizer.normalizeName(snapshot.title)
+                val targetEditions = com.takahashirinta.ncrust.crosssource.NameNormalizer.editionKinds(snapshot.title)
+                val targetArtists = snapshot.artist.split("/", "、", ",", "&")
+                    .map { com.takahashirinta.ncrust.crosssource.NameNormalizer.normalizeName(it) }
+                    .filter { it.isNotBlank() }
+
+                fun artistsOverlap(cand: SongItem): Boolean {
+                    if (targetArtists.isEmpty()) return true
+                    val candArtists = cand.artists.orEmpty()
+                        .map { com.takahashirinta.ncrust.crosssource.NameNormalizer.normalizeName(it.name) }
+                        .filter { it.isNotBlank() }
+                    if (candArtists.isEmpty()) return true
+                    return targetArtists.any { t ->
+                        candArtists.any { c ->
+                            t == c || (minOf(t.length, c.length) >= 2 && (t.contains(c) || c.contains(t)))
+                        }
+                    }
+                }
+
+                var best: SongItem? = null
+                var bestScore = 0
+                for (cand in candidates) {
+                    val normTitle = com.takahashirinta.ncrust.crosssource.NameNormalizer.normalizeName(cand.name)
+                    if (normTargetTitle.isBlank() || normTitle.isBlank()) continue
+                    var score = when {
+                        normTitle == normTargetTitle -> 60
+                        normTitle.contains(normTargetTitle) || normTargetTitle.contains(normTitle) -> 25
+                        else -> continue
+                    }
+                    if (com.takahashirinta.ncrust.crosssource.NameNormalizer.editionKinds(cand.name) != targetEditions) {
+                        continue
+                    }
+                    score += 20
+                    if (!artistsOverlap(cand)) continue
+                    if (targetArtists.isNotEmpty() && !cand.artists.isNullOrEmpty()) score += 35
+                    val candDur = cand.duration ?: 0L
+                    if (snapshot.durationMs > 0L && candDur > 0L) {
+                        val diff = kotlin.math.abs(snapshot.durationMs - candDur)
+                        if (diff > 25_000L) continue
+                        score += when {
+                            diff <= 3_000L -> 25
+                            diff <= 8_000L -> 15
+                            else -> 5
+                        }
+                    }
+                    if (snapshot.sourceKey != null && cand.musicSource == preferredSrc) score += 12
+                    if (score > bestScore) {
+                        bestScore = score
+                        best = cand
+                    }
+                }
+                if (best != null) return best
+
+                // Tier 3: Safe fallback matching edition + artist, then edition only.
                 return candidates.firstOrNull {
-                    it.name.contains(snapshot.title) || snapshot.title.contains(it.name)
-                } ?: candidates.firstOrNull()
+                    (it.name.contains(snapshot.title, ignoreCase = true) ||
+                        snapshot.title.contains(it.name, ignoreCase = true)) &&
+                        com.takahashirinta.ncrust.crosssource.NameNormalizer.editionKinds(it.name) == targetEditions &&
+                        artistsOverlap(it)
+                } ?: candidates.firstOrNull {
+                    (it.name.contains(snapshot.title, ignoreCase = true) ||
+                        snapshot.title.contains(it.name, ignoreCase = true)) &&
+                        com.takahashirinta.ncrust.crosssource.NameNormalizer.editionKinds(it.name) == targetEditions
+                }
             }
 
             override fun follow(snapshot: com.takahashirinta.ncrust.listen.PlaybackSnapshot) {
@@ -1277,6 +1373,9 @@ private fun MainScreen(
                             artist = snapshot.nextArtist.orEmpty(),
                             songId = candidate.id,
                             sourceKey = candidate.source.key,
+                            sourceId = snapshot.nextSourceId,
+                            mediaId = snapshot.nextMediaId,
+                            durationMs = snapshot.nextDurationMs,
                         ))
                     }
                     if (next != null && QueueKeys.keyOf(next) != owner &&

@@ -586,6 +586,10 @@ void MainWindow::wireSignals() {
     connect(m_settingsPage, &SettingsPage::resetDesktopLyricsPositionRequested, this, [this]() {
         if (m_desktopLyrics) {
             m_desktopLyrics->resetPosition();
+            if (m_ctx.settings && m_ctx.settings->settings().desktopLyricsEnabled && !m_desktopLyrics->isVisible()) {
+                m_desktopLyrics->show();
+                m_desktopLyrics->raise();
+            }
             showToast(QStringLiteral("已重置桌面歌词位置"));
         }
     });
@@ -980,6 +984,9 @@ void MainWindow::quitApplication() {
         m_recognizeDialog->close();
     }
     if (m_desktopLyrics) {
+        if (m_desktopLyrics->isVisible()) {
+            m_desktopLyrics->persistGeometryNow();
+        }
         m_desktopLyrics->hide();
         m_desktopLyrics->close();
     }
@@ -1065,9 +1072,16 @@ void MainWindow::syncDesktopLyricsFromSettings() {
         m_desktopLyrics->setShowTranslation(s.desktopLyricsShowTranslation);
         m_desktopLyrics->setLocked(s.desktopLyricsLocked);
         if (s.desktopLyricsEnabled && !m_quitting) {
-            if (!m_desktopLyrics->isVisible()) m_desktopLyrics->show();
+            if (!m_desktopLyrics->isVisible()) {
+                m_desktopLyrics->restoreGeometryOrCenter(s.desktopLyricsX, s.desktopLyricsY, s.desktopLyricsWidth);
+                m_desktopLyrics->show();
+                m_desktopLyrics->raise();
+            }
         } else {
-            if (m_desktopLyrics->isVisible()) m_desktopLyrics->hide();
+            if (m_desktopLyrics->isVisible()) {
+                m_desktopLyrics->persistGeometryNow();
+                m_desktopLyrics->hide();
+            }
         }
     }
 }
@@ -1501,21 +1515,25 @@ void MainWindow::openPlaylistContextMenu(const Playlist& playlist, const QPoint&
     PlaylistContextMenuActions actions;
     actions.playNow = [this, playlist]() { playPlaylist(playlist); };
     actions.openDetail = [this, playlist]() { openPlaylist(playlist); };
-    actions.addToQueue = [this, playlist]() {
+    const bool isLocal = playlist.key.isLocalOnly();
+    actions.addToQueue = [this, playlist, isLocal]() {
+        if (!isLocal) {
+            showToast(QStringLiteral("正在获取歌单曲目…"));
+        }
         resolvePlaylistTracks(playlist, [this](std::vector<SongItem> songs, QString err) {
             if (!m_ctx.playback) return;
             if (songs.empty()) {
                 showToast(err.isEmpty() ? QStringLiteral("歌单为空") : err, !err.isEmpty());
                 return;
             }
-            for (const auto& s : songs) {
-                m_ctx.playback->appendToQueue(s);
+            const int added = m_ctx.playback->appendAllToQueue(songs);
+            if (added > 0) {
+                showToast(QStringLiteral("已将 %1 首歌曲加入播放队列").arg(added));
+            } else {
+                showToast(QStringLiteral("歌单内歌曲均已在播放队列中"));
             }
-            showToast(QStringLiteral("已将 %1 首歌曲加入播放队列").arg(songs.size()));
         });
     };
-
-    const bool isLocal = playlist.key.isLocalOnly();
     if (!isLocal) {
         actions.importToLibrary = [this, playlist]() {
             if (!m_ctx.localPlaylists) return;
@@ -1596,20 +1614,33 @@ void MainWindow::openPlaylistContextMenu(const Playlist& playlist, const QPoint&
         };
     }
 
-    actions.saveAllSongs = [this, playlist]() {
+    actions.saveAllSongs = [this, playlist, isLocal]() {
         if (!m_ctx.savedSongs) return;
+        if (!isLocal) {
+            showToast(QStringLiteral("正在收藏歌单「%1」到「喜欢」…").arg(playlist.nameQ()));
+        }
         resolvePlaylistTracks(playlist, [this](std::vector<SongItem> songs, QString err) {
             if (!m_ctx.savedSongs) return;
             if (songs.empty()) {
                 showToast(err.isEmpty() ? QStringLiteral("歌单为空") : err, !err.isEmpty());
                 return;
             }
-            for (const auto& s : songs) {
-                m_ctx.savedSongs->addSong(s);
-            }
-            m_ctx.savedSongs->save();
+            const int newlyAdded = m_ctx.savedSongs->addSongs(songs);
             m_libraryPage->refresh();
-            showToast(QStringLiteral("已收藏 %1 首歌曲到「喜欢」").arg(songs.size()));
+            if (m_ctx.playback) {
+                if (const auto cur = m_ctx.playback->currentSong()) {
+                    const bool liked = m_ctx.savedSongs->isLiked(cur->trackKey());
+                    if (m_miniTray) m_miniTray->setLiked(liked);
+                    if (m_nowPlaying) m_nowPlaying->setLiked(liked);
+                }
+            }
+            if (newlyAdded > 0) {
+                showToast(QStringLiteral("已收藏 %1 首新歌曲到「喜欢」（歌单共 %2 首）")
+                              .arg(newlyAdded)
+                              .arg(songs.size()));
+            } else {
+                showToast(QStringLiteral("歌单内 %1 首歌曲均已在「喜欢」中").arg(songs.size()));
+            }
         });
     };
 

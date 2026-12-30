@@ -35,6 +35,7 @@ public:
     void setFontSizePx(int px);
     void setShowTranslation(bool show);
     void restoreGeometryOrCenter(int x, int y, int width);
+    void persistGeometryNow();
     void resetPosition();
 
 signals:
@@ -96,6 +97,7 @@ private:
     QPoint m_resizeStartGlobal;
     QRect m_resizeStartGeom;
     bool m_suppressPersist = false;
+    bool m_hasExplicitGeometry = false;
 
     QElapsedTimer m_posClock;
     QTimer* m_animTimer = nullptr;

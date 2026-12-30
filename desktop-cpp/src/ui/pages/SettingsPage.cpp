@@ -1081,12 +1081,6 @@ QWidget* SettingsPage::buildDesktopLyricsPage() {
         QStringLiteral("将桌面歌词窗口移回屏幕底部居中位置"),
         QString(), false, m_theme, false, card);
     connect(resetRow, &ArrisActionRow::clicked, this, [this] {
-        if (m_settingsStore) {
-            m_settingsStore->update([](AppSettings& s) {
-                s.desktopLyricsX = -1;
-                s.desktopLyricsY = -1;
-            });
-        }
         emit resetDesktopLyricsPositionRequested();
     });
     vl->addWidget(resetRow);
