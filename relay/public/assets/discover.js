@@ -10,7 +10,17 @@ const close=()=>dialog.close();document.getElementById('close-screenshot').addEv
 dialog.addEventListener('click',e=>{if(e.target===dialog){const b=dialog.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)close()}});
 dialog.addEventListener('close',()=>{if(trigger)trigger.focus()});
 const select=document.getElementById('android-version'),advice=document.getElementById('version-advice'),link=document.getElementById('recommended-download');
-select.addEventListener('change',()=>{const v=select.value;if(v==='older'){advice.textContent='当前版本最低支持 Android 7，暂不提供适配此系统的安装包。';link.hidden=true;return}link.hidden=false;if(v==='windows'){advice.textContent='桌面端提供安装版 EXE 与免安装 ZIP，国内自动走 gh-proxy 加速。';link.textContent='下载 Windows 安装版 ↗';link.href='/get/Arris-Setup-x64.exe';return}if(v==='linux'){advice.textContent='请按下方 Linux 卡片中的发行版命令安装，或使用仓库脚本自行打包。';link.textContent='查看 Linux 安装说明 ↓';link.href='#linux-install';return}const legacy=v==='legacy';advice.textContent=legacy?'推荐 3.7.x LTS，保留旧设备兼容并持续修复问题。':'推荐主线，获得新功能与持续修复。';link.textContent=legacy?'下载 LTS APK ↗':'下载主线 APK ↗';link.href=legacy?'/get/lts-latest.apk':'/get/latest.apk'});
+const versionOptions={
+  modern:{advice:'推荐主线，获得新功能与持续修复。',text:'下载主线 APK ↗',href:'/get/latest.apk'},
+  legacy:{advice:'推荐 3.7.x LTS，保留旧设备兼容并持续修复问题。',text:'下载 LTS APK ↗',href:'/get/lts-latest.apk'},
+  windows:{advice:'Windows 10 / 11 提供安装版 EXE 与免安装 ZIP，国内自动走 gh-proxy 加速。',text:'下载 Windows 安装版 ↗',href:'/get/Arris-Setup-x64.exe'},
+  win7:{advice:'Windows 7 SP1（x64）独立兼容版，提供安装版 EXE 与免安装 ZIP，国内自动走 gh-proxy 加速。',text:'下载 Win7 兼容版 ↗',href:'/get/Arris-Legacy-Win7-Setup-x64.exe'},
+  'linux-deb':{advice:'提供 Debian / Ubuntu 预编译 .deb 包（sudo apt install ./arris-desktop_1.0.0-1_amd64.deb），国内自动走 gh-proxy 加速。',text:'下载 Debian / Ubuntu .deb ↗',href:'/get/arris-desktop_1.0.0-1_amd64.deb'},
+  'linux-rpm':{advice:'提供 Fedora / RPM 预编译 .rpm 包（sudo dnf install ./arris-desktop-1.0.0-1.x86_64.rpm），国内自动走 gh-proxy 加速。',text:'下载 Fedora / RPM .rpm ↗',href:'/get/arris-desktop-1.0.0-1.x86_64.rpm'},
+  'linux-arch':{advice:'Arch / Manjaro 请使用下方 Linux 卡片中的 PKGBUILD 命令一键构建安装（makepkg -sfi）。',text:'查看 Arch 安装命令 ↓',href:'#linux-install'},
+  older:{advice:'当前版本最低支持 Android 7，暂不提供适配此系统的安装包。',hidden:true},
+};
+select.addEventListener('change',()=>{const opt=versionOptions[select.value]||versionOptions.modern;advice.textContent=opt.advice;if(opt.hidden){link.hidden=true;return}link.hidden=false;link.textContent=opt.text;link.href=opt.href});
 })();
 
 /* 4.0.0 · 章节入场：只观察 [data-reveal]，一次触发后即解绑；
