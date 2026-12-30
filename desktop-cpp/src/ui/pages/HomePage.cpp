@@ -52,58 +52,70 @@ QString transparentScrollStyle(ThemeManager* theme) {
         .arg(handle);
 }
 
-class HorizontalWheelFilter final : public QObject {
+class HorizontalScrollArea final : public QScrollArea {
 public:
-    explicit HorizontalWheelFilter(QScrollArea* scroller)
-        : QObject(scroller), m_scroller(scroller) {}
+    explicit HorizontalScrollArea(QWidget* parent = nullptr)
+        : QScrollArea(parent) {}
 
 protected:
-    bool eventFilter(QObject* watched, QEvent* event) override {
-        if (event->type() == QEvent::Wheel && m_scroller) {
-            auto* we = static_cast<QWheelEvent*>(event);
-            QScrollBar* hbar = m_scroller->horizontalScrollBar();
-            if (hbar && hbar->maximum() > hbar->minimum()) {
-                const QPoint pixel = we->pixelDelta();
-                const QPoint angle = we->angleDelta();
-                int delta = 0;
-                if (!pixel.isNull()) {
-                    delta = (std::abs(pixel.x()) >= std::abs(pixel.y())) ? pixel.x() : pixel.y();
-                } else if (!angle.isNull()) {
-                    const int raw = (std::abs(angle.x()) >= std::abs(angle.y())) ? angle.x() : angle.y();
-                    delta = (raw * 48) / 120;
+    bool event(QEvent* e) override {
+        if (e && e->type() == QEvent::Wheel) {
+            e->ignore();
+            return false;
+        }
+        return QScrollArea::event(e);
+    }
+
+    void wheelEvent(QWheelEvent* event) override {
+        if (!event) return;
+        QScrollBar* hbar = horizontalScrollBar();
+        if (hbar && hbar->maximum() > hbar->minimum()) {
+            const QPoint pixel = event->pixelDelta();
+            const QPoint angle = event->angleDelta();
+            const bool shiftHeld = event->modifiers().testFlag(Qt::ShiftModifier);
+
+            int delta = 0;
+            if (!pixel.isNull()) {
+                if (std::abs(pixel.x()) > std::abs(pixel.y())) {
+                    delta = pixel.x();
+                } else if (shiftHeld && pixel.y() != 0) {
+                    delta = pixel.y();
                 }
-                if (delta != 0) {
-                    const int next = std::clamp(hbar->value() - delta, hbar->minimum(), hbar->maximum());
-                    if (next != hbar->value()) {
-                        hbar->setValue(next);
-                        we->accept();
-                        return true;
-                    }
+            } else if (!angle.isNull()) {
+                if (std::abs(angle.x()) > std::abs(angle.y())) {
+                    delta = (angle.x() * 48) / 120;
+                } else if (shiftHeld && angle.y() != 0) {
+                    delta = (angle.y() * 48) / 120;
+                }
+            }
+
+            if (delta != 0) {
+                const int next = std::clamp(hbar->value() - delta, hbar->minimum(), hbar->maximum());
+                if (next != hbar->value()) {
+                    hbar->setValue(next);
+                    event->accept();
+                    return;
                 }
             }
         }
-        return QObject::eventFilter(watched, event);
+        // Ignore vertical wheel (and exhausted horizontal wheel) without calling
+        // QScrollArea::wheelEvent(), preventing Qt from routing vertical wheel to hbar
+        // and allowing propagation directly to HomePage::m_scroll.
+        event->ignore();
     }
-
-private:
-    QScrollArea* m_scroller = nullptr;
 };
 
 QScrollArea* makeHorizontalScroller(ThemeManager* theme,
                                     QWidget* parent,
                                     QHBoxLayout** outLayout,
                                     int spacing = 12) {
-    auto* scroller = new QScrollArea(parent);
+    auto* scroller = new HorizontalScrollArea(parent);
     scroller->setWidgetResizable(true);
     scroller->setFrameShape(QFrame::NoFrame);
     scroller->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroller->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     scroller->viewport()->setAutoFillBackground(false);
     scroller->setStyleSheet(transparentScrollStyle(theme));
-
-    auto* wheelFilter = new HorizontalWheelFilter(scroller);
-    scroller->installEventFilter(wheelFilter);
-    scroller->viewport()->installEventFilter(wheelFilter);
 
     auto* host = new QWidget(scroller);
     host->setAttribute(Qt::WA_TranslucentBackground, true);

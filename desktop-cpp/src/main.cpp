@@ -19,6 +19,7 @@
 #include "providers/QqClient.hpp"
 #include "providers/TogetherClient.hpp"
 #include "ui/MainWindow.hpp"
+#include "ui/SingleInstanceGuard.hpp"
 #include "ui/ThemeManager.hpp"
 
 #include <QApplication>
@@ -91,6 +92,19 @@ int main(int argc, char* argv[]) {
     QDir().mkpath(dataDir);
     QDir().mkpath(cacheDir);
 
+    const QStringList positional = parser.positionalArguments();
+    arris::SingleInstanceGuard singleInstance(
+        arris::SingleInstanceGuard::serverNameForConfigDir(cfgDir),
+        cfgDir + QStringLiteral("/arris-desktop.lock"));
+    if (!screenshotMode && !singleInstance.tryAcquirePrimary()) {
+        if (singleInstance.notifyPrimary(positional)) {
+            return 0;
+        }
+        if (!singleInstance.tryAcquirePrimary()) {
+            return 0;
+        }
+    }
+
     arris::SettingsStore settings(cfgDir + QStringLiteral("/settings.json"));
     arris::LocalLibraryStore localLibrary(dataDir + QStringLiteral("/local_library.json"));
     arris::LocalPlaylistStore localPlaylists(dataDir + QStringLiteral("/local_playlists.json"));
@@ -156,6 +170,16 @@ int main(int argc, char* argv[]) {
 
     arris::MainWindow window(ctx);
 
+    if (!screenshotMode) {
+        QObject::connect(&singleInstance, &arris::SingleInstanceGuard::activationRequested,
+                         &window, [&window](const QStringList& paths) {
+                             window.bringToFront();
+                             if (!paths.isEmpty()) {
+                                 window.openLocalPaths(paths);
+                             }
+                         });
+    }
+
     if (screenshotMode) {
         window.captureScreenshots(screenshotDir);
         audio.shutdown();
@@ -181,7 +205,6 @@ int main(int argc, char* argv[]) {
 #endif
     playback.restorePlaybackState();
     window.show();
-    const QStringList positional = parser.positionalArguments();
     if (!positional.isEmpty()) {
         QTimer::singleShot(160, &window, [&window, positional]() {
             window.openLocalPaths(positional);

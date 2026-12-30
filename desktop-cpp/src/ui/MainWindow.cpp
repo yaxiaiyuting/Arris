@@ -837,11 +837,7 @@ void MainWindow::wireSignals() {
 
     // Desktop window actions
     if (m_ctx.mediaControls) {
-        connect(m_ctx.mediaControls, &MediaControls::raiseRequested, this, [this]() {
-            showNormal();
-            raise();
-            activateWindow();
-        });
+        connect(m_ctx.mediaControls, &MediaControls::raiseRequested, this, &MainWindow::bringToFront);
         connect(m_ctx.mediaControls, &MediaControls::quitRequested, this, &MainWindow::quitApplication);
     }
 }
@@ -937,11 +933,7 @@ void MainWindow::setupTray() {
     });
     menu->addAction(QStringLiteral("听歌识曲"), this, &MainWindow::openRecognizeDialog);
     menu->addSeparator();
-    menu->addAction(QStringLiteral("显示 Arris"), this, [this]() {
-        showNormal();
-        raise();
-        activateWindow();
-    });
+    menu->addAction(QStringLiteral("显示 Arris"), this, &MainWindow::bringToFront);
     QAction* quitAct = menu->addAction(QStringLiteral("退出"));
     connect(quitAct, &QAction::triggered, this, &MainWindow::quitApplication, Qt::QueuedConnection);
 
@@ -949,15 +941,22 @@ void MainWindow::setupTray() {
     connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason r) {
         if (r == QSystemTrayIcon::Trigger || r == QSystemTrayIcon::DoubleClick) {
             if (isVisible() && !isMinimized()) hide();
-            else {
-                showNormal();
-                raise();
-                activateWindow();
-            }
+            else bringToFront();
         }
     });
     m_tray->show();
     syncDesktopLyricsFromSettings();
+}
+
+void MainWindow::bringToFront() {
+    if (isMinimized()) {
+        setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+    }
+    if (!isVisible()) {
+        show();
+    }
+    raise();
+    activateWindow();
 }
 
 void MainWindow::quitApplication() {

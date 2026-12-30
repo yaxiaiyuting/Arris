@@ -34,6 +34,9 @@ pkgver() {
 }
 
 build() {
+    if [[ -f build/CMakeCache.txt ]] && ! grep -q "CMAKE_HOME_DIRECTORY:INTERNAL=$srcdir/Arris/desktop-cpp$" build/CMakeCache.txt; then
+        rm -rf build
+    fi
     cmake -B build -S "$srcdir/Arris/desktop-cpp" -G Ninja \
         -DCMAKE_BUILD_TYPE=None \
         -DCMAKE_INSTALL_PREFIX=/usr \

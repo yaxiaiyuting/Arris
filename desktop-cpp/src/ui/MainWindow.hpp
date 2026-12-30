@@ -81,6 +81,7 @@ public:
     void openLocalPaths(const QStringList& paths);
     void showToast(const QString& message, bool isError = false);
     void captureScreenshots(const QString& outDir);
+    void bringToFront();
     void quitApplication();
 
 protected:

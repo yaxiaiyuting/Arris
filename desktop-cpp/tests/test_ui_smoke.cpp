@@ -11,8 +11,10 @@
 #include "providers/OfflineAudioCache.hpp"
 #include "providers/ProviderManager.hpp"
 #include "ui/MainWindow.hpp"
+#include "ui/SingleInstanceGuard.hpp"
 #include "ui/ThemeManager.hpp"
 #include "ui/pages/DetailPages.hpp"
+#include "ui/pages/HomePage.hpp"
 #include "ui/pages/SettingsPage.hpp"
 #include "ui/pages/TogetherPage.hpp"
 #include "ui/widgets/ArrisWidgets.hpp"
@@ -28,11 +30,16 @@
 #include <QImage>
 #include <QMenu>
 #include <QPixmap>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QTemporaryDir>
+#include <QWheelEvent>
 #include <QSslSocket>
 #include <QImageReader>
 #include <QIcon>
+#include <atomic>
 #include <clocale>
+#include <thread>
 
 using namespace arris;
 
@@ -333,6 +340,125 @@ private slots:
         QVERIFY(localTexts.contains(QStringLiteral("重命名歌单")));
         QVERIFY(localTexts.contains(QStringLiteral("删除歌单")));
         localMenu->close();
+    }
+
+    void singleInstanceGuardBlocksDuplicateAndForwardsActivation() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString serverName = SingleInstanceGuard::serverNameForConfigDir(tmp.path());
+        const QString lockPath = tmp.path() + QStringLiteral("/arris-desktop.lock");
+
+        {
+            SingleInstanceGuard primary(serverName, lockPath);
+            QVERIFY(primary.tryAcquirePrimary());
+
+            QStringList receivedPaths;
+            int receivedCount = 0;
+            QObject::connect(&primary, &SingleInstanceGuard::activationRequested, this,
+                             [&](const QStringList& paths) {
+                                 receivedPaths = paths;
+                                 ++receivedCount;
+                             });
+
+            SingleInstanceGuard secondary(serverName, lockPath);
+            QVERIFY(!secondary.tryAcquirePrimary());
+
+            std::atomic<bool> notified{false};
+            std::thread worker([&]() {
+                notified.store(secondary.notifyPrimary({QStringLiteral("/tmp/test.flac")}));
+            });
+
+            QTRY_COMPARE(receivedCount, 1);
+            worker.join();
+            QVERIFY(notified.load());
+            QCOMPARE(receivedPaths, QStringList{QStringLiteral("/tmp/test.flac")});
+        }
+
+        SingleInstanceGuard reacquired(serverName, lockPath);
+        QVERIFY(reacquired.tryAcquirePrimary());
+    }
+
+    void homePageVerticalWheelPassesThroughPlaylistShelf() {
+        ThemeManager theme;
+        theme.setThemeMode(ThemeMode::Dark);
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        ArtworkCache art(tmp.path() + QStringLiteral("/art"));
+
+        HomePage home(&theme);
+        home.setArtworkCache(&art);
+
+        HomeFeed feed;
+        for (int i = 1; i <= 12; ++i) {
+            Playlist pl;
+            pl.key = PlaylistKey{MusicSource::Netease, std::to_string(1000 + i), "rec"};
+            pl.name = "Recommended Playlist " + std::to_string(i);
+            pl.trackCount = 20 + i;
+            feed.recommendedPlaylists.push_back(std::move(pl));
+        }
+        for (int i = 1; i <= 4; ++i) {
+            Playlist chart;
+            chart.key = PlaylistKey{MusicSource::Netease, std::to_string(2000 + i), "chart"};
+            chart.name = "Chart " + std::to_string(i);
+            chart.trackCount = 100;
+            feed.toplists.push_back(std::move(chart));
+        }
+        for (int i = 1; i <= 15; ++i) {
+            SongItem s;
+            s.id = 3000 + i;
+            s.name = "New Song " + std::to_string(i);
+            s.source = "netease";
+            s.durationMs = 200'000;
+            s.artists.push_back(ArtistItem{i, "Artist " + std::to_string(i), std::nullopt});
+            feed.newSongs.push_back(std::move(s));
+        }
+
+        home.setHomeFeed(feed);
+        home.resize(900, 620);
+        home.show();
+        QCoreApplication::processEvents();
+
+        QScrollArea* outer = nullptr;
+        QScrollArea* plScroller = nullptr;
+        for (QScrollArea* sa : home.findChildren<QScrollArea*>()) {
+            if (!outer && sa->verticalScrollBar() && sa->verticalScrollBar()->maximum() > 0) {
+                outer = sa;
+            }
+            if (!plScroller && sa->horizontalScrollBar() && sa->horizontalScrollBar()->maximum() > 0 && sa->height() > 150) {
+                plScroller = sa;
+            }
+        }
+        QVERIFY(outer != nullptr);
+        QVERIFY(plScroller != nullptr);
+        auto* card = plScroller->findChild<PlaylistCardWidget*>();
+        QVERIFY(card != nullptr);
+
+        QVERIFY(outer->verticalScrollBar()->maximum() > 0);
+        QVERIFY(plScroller->horizontalScrollBar()->maximum() > 0);
+        QCOMPARE(outer->verticalScrollBar()->value(), 0);
+        QCOMPARE(plScroller->horizontalScrollBar()->value(), 0);
+
+        auto dispatchWheel = [](QWidget* target, const QPoint& angleDelta, Qt::KeyboardModifiers mods) {
+            QWheelEvent ev(QPointF(20, 20), target->mapToGlobal(QPointF(20, 20)),
+                           QPoint(0, 0), angleDelta,
+                           Qt::NoButton, mods, Qt::NoScrollPhase, false);
+            for (QWidget* w = target; w != nullptr; w = w->parentWidget()) {
+                ev.setAccepted(true);
+                const bool res = QApplication::sendEvent(w, &ev);
+                if (res && ev.isAccepted()) break;
+            }
+        };
+
+        dispatchWheel(card, QPoint(0, -120), Qt::NoModifier);
+        QCOMPARE(plScroller->horizontalScrollBar()->value(), 0);
+        QVERIFY(outer->verticalScrollBar()->value() > 0);
+
+        dispatchWheel(card, QPoint(0, -120), Qt::ShiftModifier);
+        QVERIFY(plScroller->horizontalScrollBar()->value() > 0);
+
+        plScroller->horizontalScrollBar()->setValue(0);
+        dispatchWheel(card, QPoint(-120, 0), Qt::NoModifier);
+        QVERIFY(plScroller->horizontalScrollBar()->value() > 0);
     }
 };
 
