@@ -378,7 +378,7 @@ private slots:
         QVERIFY(reacquired.tryAcquirePrimary());
     }
 
-    void homePageVerticalWheelPassesThroughPlaylistShelf() {
+    void homePageUsesFixedGridsWithoutHorizontalScrollers() {
         ThemeManager theme;
         theme.setThemeMode(ThemeMode::Dark);
         QTemporaryDir tmp;
@@ -389,6 +389,15 @@ private slots:
         home.setArtworkCache(&art);
 
         HomeFeed feed;
+        for (int i = 1; i <= 12; ++i) {
+            SongItem d;
+            d.id = 500 + i;
+            d.name = "Daily Song " + std::to_string(i);
+            d.source = "netease";
+            d.durationMs = 190'000;
+            d.artists.push_back(ArtistItem{i, "Daily Artist " + std::to_string(i), std::nullopt});
+            feed.dailySongs.push_back(std::move(d));
+        }
         for (int i = 1; i <= 12; ++i) {
             Playlist pl;
             pl.key = PlaylistKey{MusicSource::Netease, std::to_string(1000 + i), "rec"};
@@ -414,51 +423,53 @@ private slots:
         }
 
         home.setHomeFeed(feed);
-        home.resize(900, 620);
+        home.resize(1020, 640);
         home.show();
         QCoreApplication::processEvents();
 
-        QScrollArea* outer = nullptr;
-        QScrollArea* plScroller = nullptr;
-        for (QScrollArea* sa : home.findChildren<QScrollArea*>()) {
-            if (!outer && sa->verticalScrollBar() && sa->verticalScrollBar()->maximum() > 0) {
-                outer = sa;
-            }
-            if (!plScroller && sa->horizontalScrollBar() && sa->horizontalScrollBar()->maximum() > 0 && sa->height() > 150) {
-                plScroller = sa;
-            }
-        }
-        QVERIFY(outer != nullptr);
-        QVERIFY(plScroller != nullptr);
-        auto* card = plScroller->findChild<PlaylistCardWidget*>();
-        QVERIFY(card != nullptr);
-
+        const auto scrollers = home.findChildren<QScrollArea*>();
+        QCOMPARE(scrollers.size(), 1);
+        QScrollArea* outer = scrollers.front();
+        QCOMPARE(outer->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
         QVERIFY(outer->verticalScrollBar()->maximum() > 0);
-        QVERIFY(plScroller->horizontalScrollBar()->maximum() > 0);
-        QCOMPARE(outer->verticalScrollBar()->value(), 0);
-        QCOMPARE(plScroller->horizontalScrollBar()->value(), 0);
 
-        auto dispatchWheel = [](QWidget* target, const QPoint& angleDelta, Qt::KeyboardModifiers mods) {
-            QWheelEvent ev(QPointF(20, 20), target->mapToGlobal(QPointF(20, 20)),
-                           QPoint(0, 0), angleDelta,
-                           Qt::NoButton, mods, Qt::NoScrollPhase, false);
-            for (QWidget* w = target; w != nullptr; w = w->parentWidget()) {
-                ev.setAccepted(true);
-                const bool res = QApplication::sendEvent(w, &ev);
-                if (res && ev.isAccepted()) break;
+        auto visibleCards = [&home]() {
+            int n = 0;
+            for (auto* c : home.findChildren<PlaylistCardWidget*>()) {
+                if (c->isVisible()) ++n;
             }
+            return n;
         };
+        const int initialVisible = visibleCards();
+        QCOMPARE(initialVisible, 10);
 
-        dispatchWheel(card, QPoint(0, -120), Qt::NoModifier);
-        QCOMPARE(plScroller->horizontalScrollBar()->value(), 0);
+        QVERIFY(!home.findChildren<SongRowWidget*>().isEmpty());
+
+        PlaylistCardWidget* card = home.findChild<PlaylistCardWidget*>();
+        QVERIFY(card != nullptr);
+        QWheelEvent ev(QPointF(20, 20), card->mapToGlobal(QPointF(20, 20)),
+                       QPoint(0, 0), QPoint(0, -120),
+                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        for (QWidget* w = card; w != nullptr; w = w->parentWidget()) {
+            ev.setAccepted(true);
+            const bool res = QApplication::sendEvent(w, &ev);
+            if (res && ev.isAccepted()) break;
+        }
         QVERIFY(outer->verticalScrollBar()->value() > 0);
 
-        dispatchWheel(card, QPoint(0, -120), Qt::ShiftModifier);
-        QVERIFY(plScroller->horizontalScrollBar()->value() > 0);
+        ArrisButton* toggleBtn = nullptr;
+        for (auto* b : home.findChildren<ArrisButton*>()) {
+            if (b->text() == QStringLiteral("展开全部")) {
+                toggleBtn = b;
+                break;
+            }
+        }
+        QVERIFY(toggleBtn != nullptr);
+        toggleBtn->click();
+        QCoreApplication::processEvents();
 
-        plScroller->horizontalScrollBar()->setValue(0);
-        dispatchWheel(card, QPoint(-120, 0), Qt::NoModifier);
-        QVERIFY(plScroller->horizontalScrollBar()->value() > 0);
+        QCOMPARE(visibleCards(), 12);
+        QCOMPARE(toggleBtn->text(), QStringLiteral("收起"));
     }
 };
 

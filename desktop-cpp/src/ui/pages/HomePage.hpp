@@ -69,6 +69,9 @@ private:
     void loadCover(RoundedCoverWidget* target, const QString& url, int sizePx);
     void loadPlaylistCover(PlaylistCardWidget* target, const QString& url, int sizePx);
     void clearLayout(QLayout* layout);
+    int availableInnerWidth() const;
+    int dailyColumnsForWidth(int width) const;
+    int playlistColumnsForWidth(int width) const;
     QWidget* makeSectionHeader(const QString& title,
                                const QString& actionText = {},
                                const std::function<void()>& onAction = {});
@@ -117,13 +120,17 @@ private:
 
     // Dynamic section containers
     QWidget* m_dailyStripSection = nullptr;
-    QHBoxLayout* m_dailyStripLayout = nullptr;
+    QGridLayout* m_dailyGridLayout = nullptr;
+    int m_lastDailyCols = 0;
 
     QWidget* m_chartsSection = nullptr;
     QGridLayout* m_chartsLayout = nullptr;
 
     QWidget* m_playlistsSection = nullptr;
-    QHBoxLayout* m_playlistsLayout = nullptr;
+    QGridLayout* m_playlistsGridLayout = nullptr;
+    ArrisButton* m_playlistsToggleBtn = nullptr;
+    bool m_playlistsExpanded = false;
+    int m_lastPlaylistCols = 0;
 
     QWidget* m_newSongsSection = nullptr;
     QVBoxLayout* m_newSongsLayout = nullptr;

@@ -19,7 +19,6 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QVBoxLayout>
-#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -33,7 +32,6 @@ constexpr int kMaxInnerWidth = 1080;
 constexpr int kHeroWideThreshold = 680;
 constexpr int kHeroMinHeight = 156;
 constexpr int kDailyVinylSize = 98;
-constexpr int kCompactDailyWidth = 236;
 constexpr int kPlaylistCoverSize = 152;
 constexpr int kChartCoverSize = 46;
 
@@ -50,82 +48,6 @@ QString transparentScrollStyle(ThemeManager* theme) {
         "QScrollBar::handle:horizontal { background: %1; border-radius: 3px; min-width: 28px; }"
         "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }")
         .arg(handle);
-}
-
-class HorizontalScrollArea final : public QScrollArea {
-public:
-    explicit HorizontalScrollArea(QWidget* parent = nullptr)
-        : QScrollArea(parent) {}
-
-protected:
-    bool event(QEvent* e) override {
-        if (e && e->type() == QEvent::Wheel) {
-            e->ignore();
-            return false;
-        }
-        return QScrollArea::event(e);
-    }
-
-    void wheelEvent(QWheelEvent* event) override {
-        if (!event) return;
-        QScrollBar* hbar = horizontalScrollBar();
-        if (hbar && hbar->maximum() > hbar->minimum()) {
-            const QPoint pixel = event->pixelDelta();
-            const QPoint angle = event->angleDelta();
-            const bool shiftHeld = event->modifiers().testFlag(Qt::ShiftModifier);
-
-            int delta = 0;
-            if (!pixel.isNull()) {
-                if (std::abs(pixel.x()) > std::abs(pixel.y())) {
-                    delta = pixel.x();
-                } else if (shiftHeld && pixel.y() != 0) {
-                    delta = pixel.y();
-                }
-            } else if (!angle.isNull()) {
-                if (std::abs(angle.x()) > std::abs(angle.y())) {
-                    delta = (angle.x() * 48) / 120;
-                } else if (shiftHeld && angle.y() != 0) {
-                    delta = (angle.y() * 48) / 120;
-                }
-            }
-
-            if (delta != 0) {
-                const int next = std::clamp(hbar->value() - delta, hbar->minimum(), hbar->maximum());
-                if (next != hbar->value()) {
-                    hbar->setValue(next);
-                    event->accept();
-                    return;
-                }
-            }
-        }
-        // Ignore vertical wheel (and exhausted horizontal wheel) without calling
-        // QScrollArea::wheelEvent(), preventing Qt from routing vertical wheel to hbar
-        // and allowing propagation directly to HomePage::m_scroll.
-        event->ignore();
-    }
-};
-
-QScrollArea* makeHorizontalScroller(ThemeManager* theme,
-                                    QWidget* parent,
-                                    QHBoxLayout** outLayout,
-                                    int spacing = 12) {
-    auto* scroller = new HorizontalScrollArea(parent);
-    scroller->setWidgetResizable(true);
-    scroller->setFrameShape(QFrame::NoFrame);
-    scroller->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroller->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    scroller->viewport()->setAutoFillBackground(false);
-    scroller->setStyleSheet(transparentScrollStyle(theme));
-
-    auto* host = new QWidget(scroller);
-    host->setAttribute(Qt::WA_TranslucentBackground, true);
-    auto* lay = new QHBoxLayout(host);
-    lay->setContentsMargins(0, 2, 0, 8);
-    lay->setSpacing(spacing);
-    scroller->setWidget(host);
-
-    if (outLayout) *outLayout = lay;
-    return scroller;
 }
 
 class VectorArrisButton final : public ArrisButton {
@@ -384,6 +306,30 @@ void HomePage::setError(const QString& message) {
 void HomePage::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     updateHeroDirection();
+    if (m_hasFeed) {
+        const int avail = availableInnerWidth();
+        if (dailyColumnsForWidth(avail) != m_lastDailyCols) {
+            rebuildDailyStrip();
+        }
+        if (playlistColumnsForWidth(avail) != m_lastPlaylistCols) {
+            rebuildPlaylistsSection();
+        }
+    }
+}
+
+int HomePage::availableInnerWidth() const {
+    const int vp = (m_scroll && m_scroll->viewport()) ? m_scroll->viewport()->width() : 0;
+    const int base = (isVisible() && vp > 100) ? vp : width();
+    return std::min(kMaxInnerWidth, std::max(320, base - 56));
+}
+
+int HomePage::dailyColumnsForWidth(int width) const {
+    if (width < 500) return 1;
+    return std::clamp(width / 250, 2, 4);
+}
+
+int HomePage::playlistColumnsForWidth(int width) const {
+    return std::clamp(width / 184, 2, 5);
 }
 
 void HomePage::buildUi() {
@@ -394,6 +340,7 @@ void HomePage::buildUi() {
     m_scroll = new QScrollArea(this);
     m_scroll->setWidgetResizable(true);
     m_scroll->setFrameShape(QFrame::NoFrame);
+    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_scroll->viewport()->setAutoFillBackground(false);
     root->addWidget(m_scroll);
 
@@ -567,7 +514,7 @@ void HomePage::buildUi() {
     m_heroLayout->addWidget(m_fmStrip, 1);
     m_sectionsLayout->addWidget(heroHost);
 
-    // Compact Daily Tracks horizontal scroll
+    // Daily Tracks fixed responsive grid (no nested horizontal scroller)
     m_dailyStripSection = new QWidget(m_sectionsHost);
     auto* dailyStripSecLay = new QVBoxLayout(m_dailyStripSection);
     dailyStripSecLay->setContentsMargins(0, 0, 0, 0);
@@ -576,10 +523,12 @@ void HomePage::buildUi() {
         QStringLiteral("今日必听"),
         QStringLiteral("查看全部"),
         [this]() { emit openDailyRequested(); }));
-    auto* dailyScroller = makeHorizontalScroller(m_theme, m_dailyStripSection, &m_dailyStripLayout, 10);
-    dailyScroller->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    dailyScroller->setFixedHeight(74);
-    dailyStripSecLay->addWidget(dailyScroller);
+    auto* dailyHost = new QWidget(m_dailyStripSection);
+    m_dailyGridLayout = new QGridLayout(dailyHost);
+    m_dailyGridLayout->setContentsMargins(0, 0, 0, 0);
+    m_dailyGridLayout->setHorizontalSpacing(10);
+    m_dailyGridLayout->setVerticalSpacing(10);
+    dailyStripSecLay->addWidget(dailyHost);
     m_sectionsLayout->addWidget(m_dailyStripSection);
 
     // Charts section (榜单) — full-width balanced 2-column paired cards
@@ -598,15 +547,42 @@ void HomePage::buildUi() {
     chartsSecLay->addWidget(chartsHost);
     m_sectionsLayout->addWidget(m_chartsSection);
 
-    // Recommended playlists section (推荐歌单)
+    // Recommended playlists section (推荐歌单) — fixed responsive grid with expand/collapse
     m_playlistsSection = new QWidget(m_sectionsHost);
     auto* plSecLay = new QVBoxLayout(m_playlistsSection);
     plSecLay->setContentsMargins(0, 0, 0, 0);
     plSecLay->setSpacing(8);
-    plSecLay->addWidget(makeSectionHeader(QStringLiteral("推荐歌单")));
-    auto* plScroller = makeHorizontalScroller(m_theme, m_playlistsSection, &m_playlistsLayout, 12);
-    plScroller->setFixedHeight(264);
-    plSecLay->addWidget(plScroller);
+    auto* plHeaderRow = new QWidget(m_playlistsSection);
+    auto* plHeaderLay = new QHBoxLayout(plHeaderRow);
+    plHeaderLay->setContentsMargins(2, 0, 2, 0);
+    plHeaderLay->setSpacing(10);
+    auto* plTitleLbl = new QLabel(QStringLiteral("推荐歌单"), plHeaderRow);
+    auto stylePlTitle = [plTitleLbl, this]() {
+        plTitleLbl->setStyleSheet(QStringLiteral("font-size: 17px; font-weight: 700; color: %1; background: transparent;")
+                                      .arg(m_theme->palette().onBackground.name()));
+    };
+    stylePlTitle();
+    connect(m_theme, &ThemeManager::themeChanged, plTitleLbl, stylePlTitle);
+    plHeaderLay->addWidget(plTitleLbl);
+    plHeaderLay->addStretch(1);
+    m_playlistsToggleBtn = new ArrisButton(QStringLiteral("展开全部"), m_theme, ArrisButton::Style::Ghost, plHeaderRow);
+    m_playlistsToggleBtn->setFocusPolicy(Qt::NoFocus);
+    m_playlistsToggleBtn->setMinimumHeight(30);
+    m_playlistsToggleBtn->setFixedHeight(30);
+    m_playlistsToggleBtn->hide();
+    connect(m_playlistsToggleBtn, &QPushButton::clicked, this, [this]() {
+        m_playlistsExpanded = !m_playlistsExpanded;
+        rebuildPlaylistsSection();
+    });
+    plHeaderLay->addWidget(m_playlistsToggleBtn);
+    plSecLay->addWidget(plHeaderRow);
+
+    auto* plHost = new QWidget(m_playlistsSection);
+    m_playlistsGridLayout = new QGridLayout(plHost);
+    m_playlistsGridLayout->setContentsMargins(0, 0, 0, 0);
+    m_playlistsGridLayout->setHorizontalSpacing(14);
+    m_playlistsGridLayout->setVerticalSpacing(14);
+    plSecLay->addWidget(plHost);
     m_sectionsLayout->addWidget(m_playlistsSection);
 
     // New songs section (新歌速递)
@@ -775,18 +751,23 @@ void HomePage::rebuildHeroSection() {
 }
 
 void HomePage::rebuildDailyStrip() {
-    clearLayout(m_dailyStripLayout);
+    clearLayout(m_dailyGridLayout);
     if (m_feed.dailySongs.empty()) {
         m_dailyStripSection->hide();
+        m_lastDailyCols = 0;
         return;
     }
     m_dailyStripSection->show();
 
-    const int count = static_cast<int>(std::min<size_t>(m_feed.dailySongs.size(), 16));
+    const int cols = dailyColumnsForWidth(availableInnerWidth());
+    m_lastDailyCols = cols;
+    const int count = static_cast<int>(std::min<size_t>(m_feed.dailySongs.size(), static_cast<size_t>(cols * 2)));
     for (int i = 0; i < count; ++i) {
         const auto& song = m_feed.dailySongs[static_cast<size_t>(i)];
         auto* miniCard = new ArrisSurface(m_theme, AppShapes::Medium, false);
-        miniCard->setFixedSize(kCompactDailyWidth, 62);
+        miniCard->setFixedHeight(62);
+        miniCard->setMinimumWidth(0);
+        miniCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         miniCard->setCursor(Qt::PointingHandCursor);
 
         auto* cardLay = new QVBoxLayout(miniCard);
@@ -799,13 +780,15 @@ void HomePage::rebuildDailyStrip() {
         });
         connect(row, &SongRowWidget::moreClicked, this, &HomePage::songMoreRequested);
         cardLay->addWidget(row);
-        m_dailyStripLayout->addWidget(miniCard);
+        m_dailyGridLayout->addWidget(miniCard, i / cols, i % cols);
 
         if (auto* cover = row->findChild<RoundedCoverWidget*>()) {
             loadCover(cover, song.coverUrl(), 42);
         }
     }
-    m_dailyStripLayout->addStretch(1);
+    for (int c = 0; c < 4; ++c) {
+        m_dailyGridLayout->setColumnStretch(c, c < cols ? 1 : 0);
+    }
 }
 
 void HomePage::rebuildChartsSection() {
@@ -853,14 +836,27 @@ void HomePage::rebuildChartsSection() {
 }
 
 void HomePage::rebuildPlaylistsSection() {
-    clearLayout(m_playlistsLayout);
+    clearLayout(m_playlistsGridLayout);
     if (m_feed.recommendedPlaylists.empty()) {
         m_playlistsSection->hide();
+        m_lastPlaylistCols = 0;
+        if (m_playlistsToggleBtn) m_playlistsToggleBtn->hide();
         return;
     }
     m_playlistsSection->show();
 
-    for (const auto& pl : m_feed.recommendedPlaylists) {
+    const int cols = playlistColumnsForWidth(availableInnerWidth());
+    m_lastPlaylistCols = cols;
+    const size_t defaultLimit = static_cast<size_t>(cols * 2);
+    const bool hasMore = m_feed.recommendedPlaylists.size() > defaultLimit;
+    if (m_playlistsToggleBtn) {
+        m_playlistsToggleBtn->setVisible(hasMore);
+        m_playlistsToggleBtn->setText(m_playlistsExpanded ? QStringLiteral("收起") : QStringLiteral("展开全部"));
+    }
+    const size_t count = (m_playlistsExpanded || !hasMore) ? m_feed.recommendedPlaylists.size() : defaultLimit;
+
+    for (size_t i = 0; i < count; ++i) {
+        const auto& pl = m_feed.recommendedPlaylists[i];
         auto* card = new PlaylistCardWidget(pl, m_theme, PlaylistCardWidget::Mode::Card, kPlaylistCoverSize);
         if (pl.trackCount <= 0) {
             card->setSubtitle(sourceFriendlyName(pl.key.source));
@@ -868,10 +864,12 @@ void HomePage::rebuildPlaylistsSection() {
         connect(card, &PlaylistCardWidget::opened, this, &HomePage::openPlaylistRequested);
         connect(card, &PlaylistCardWidget::playClicked, this, &HomePage::playPlaylistRequested);
         connect(card, &PlaylistCardWidget::contextMenuRequested, this, &HomePage::playlistMoreRequested);
-        m_playlistsLayout->addWidget(card);
+        m_playlistsGridLayout->addWidget(card, static_cast<int>(i) / cols, static_cast<int>(i) % cols, Qt::AlignTop | Qt::AlignLeft);
         loadPlaylistCover(card, pl.coverUrlQ(), kPlaylistCoverSize);
     }
-    m_playlistsLayout->addStretch(1);
+    for (int c = 0; c < 5; ++c) {
+        m_playlistsGridLayout->setColumnStretch(c, c < cols ? 1 : 0);
+    }
 }
 
 void HomePage::rebuildNewSongsSection() {
