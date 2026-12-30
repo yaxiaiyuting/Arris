@@ -1,0 +1,60 @@
+# Maintainer: Arris Linux Desktop Port
+pkgname=arris-desktop-git
+pkgver=1.0.0.r11.g0000000
+pkgrel=1
+pkgdesc="Native C++20 / Qt6 multi-source music player for Linux (Arris)"
+arch=('x86_64')
+url="https://github.com/arris-desktop/arris-desktop"
+license=('GPL-3.0-or-later')
+depends=(
+    'qt6-base'
+    'qt6-svg'
+    'qt6-websockets'
+    'mpv'
+    'taglib'
+    'openssl'
+    'zlib'
+    'qrencode'
+    'hicolor-icon-theme'
+)
+optdepends=(
+    'pipewire-pulse: system audio & microphone capture for Song Recognition (parec/pactl)'
+    'ffmpeg: audio file decoding for Song Recognition'
+)
+makedepends=('cmake' 'ninja' 'git' 'pkgconf')
+checkdepends=('ffmpeg')
+provides=('arris-desktop')
+conflicts=('arris-desktop')
+source=("arris-desktop::git+file:///home/duanjb666/deepseek/arris/desktop-cpp")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$srcdir/arris-desktop"
+    printf "1.0.0.r%s.g%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+    cmake -B build -S "$srcdir/arris-desktop" -G Ninja \
+        -DCMAKE_BUILD_TYPE=None \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -Wno-dev
+    cmake --build build
+}
+
+check() {
+    local _check_home="$srcdir/_check_home"
+    rm -rf "$_check_home"
+    mkdir -p "$_check_home/config" "$_check_home/data" "$_check_home/cache"
+    HOME="$_check_home" \
+    XDG_CONFIG_HOME="$_check_home/config" \
+    XDG_DATA_HOME="$_check_home/data" \
+    XDG_CACHE_HOME="$_check_home/cache" \
+    DBUS_SESSION_BUS_ADDRESS="" \
+    QT_QPA_PLATFORM=offscreen \
+    ARRIS_AUDIO_NULL=1 \
+        ctest --test-dir build --output-on-failure
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+}

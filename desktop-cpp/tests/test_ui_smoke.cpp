@@ -1,0 +1,340 @@
+#include <QtTest/QtTest>
+
+#include "audio/MpvAudioEngine.hpp"
+#include "audio/PlaybackController.hpp"
+#include "core/EqualizerModel.hpp"
+#include "core/LocalStore.hpp"
+#include "core/LyricsEngine.hpp"
+#include "core/SettingsStore.hpp"
+#include "core/StatsTracker.hpp"
+#include "providers/ArtworkCache.hpp"
+#include "providers/OfflineAudioCache.hpp"
+#include "providers/ProviderManager.hpp"
+#include "ui/MainWindow.hpp"
+#include "ui/ThemeManager.hpp"
+#include "ui/pages/DetailPages.hpp"
+#include "ui/pages/SettingsPage.hpp"
+#include "ui/pages/TogetherPage.hpp"
+#include "ui/widgets/ArrisWidgets.hpp"
+#include "ui/player/DesktopLyricsWindow.hpp"
+#include "ui/player/EqualizerDialog.hpp"
+#include "ui/player/LyricsCanvasWidget.hpp"
+#include "ui/player/QueuePanel.hpp"
+#include "ui/player/RecognizeDialog.hpp"
+#include "ui/widgets/SongListView.hpp"
+
+#include <QContextMenuEvent>
+#include <QElapsedTimer>
+#include <QImage>
+#include <QMenu>
+#include <QPixmap>
+#include <QTemporaryDir>
+#include <QSslSocket>
+#include <QImageReader>
+#include <QIcon>
+#include <clocale>
+
+using namespace arris;
+
+class UiSmokeTest final : public QObject {
+    Q_OBJECT
+private slots:
+    void desktopRuntimeDependencies() {
+        QVERIFY(!QIcon(QStringLiteral(":/icons/tux-launcher.svg")).pixmap(48, 48).isNull());
+        QVERIFY(QImageReader::supportedImageFormats().contains("jpeg"));
+        QVERIFY(QSslSocket::supportsSsl());
+#ifdef Q_OS_WIN
+        QVERIFY(QSslSocket::availableBackends().contains(QStringLiteral("schannel")));
+        QVERIFY(QImageReader::supportedImageFormats().contains("webp"));
+#endif
+    }
+
+    void accentInkMeetsWcagContrastInAllPresets() {
+        ThemeManager tm;
+        for (ThemeMode mode : {ThemeMode::Dark, ThemeMode::Light}) {
+            tm.setThemeMode(mode);
+            for (int idx = 0; idx < 6; ++idx) {
+                tm.setAccentIndex(idx);
+                const auto& p = tm.palette();
+                const double cBg = ThemeManager::contrastRatio(p.accentInk, p.background);
+                const double cSf = ThemeManager::contrastRatio(p.accentInk, p.surface);
+                const double cHi = ThemeManager::contrastRatio(p.accentInk, p.surfaceContainerHighest);
+                QVERIFY2(cBg >= 4.5, qPrintable(QStringLiteral("mode=%1 idx=%2 bg=%3").arg(int(mode)).arg(idx).arg(cBg)));
+                QVERIFY2(cSf >= 4.5, qPrintable(QStringLiteral("mode=%1 idx=%2 sf=%3").arg(int(mode)).arg(idx).arg(cSf)));
+                QVERIFY2(cHi >= 4.5, qPrintable(QStringLiteral("mode=%1 idx=%2 hi=%3").arg(int(mode)).arg(idx).arg(cHi)));
+            }
+        }
+    }
+
+    void coverPaletteAndShapes() {
+        QCOMPARE(AppShapes::coverRadius(64), AppShapes::Small);
+        QCOMPARE(AppShapes::coverRadius(159), AppShapes::Small);
+        QCOMPARE(AppShapes::coverRadius(160), AppShapes::Large);
+        QCOMPARE(AppShapes::coverRadius(360), AppShapes::Large);
+
+        QImage greenImg(64, 64, QImage::Format_RGB32);
+        greenImg.fill(QColor(0x1E, 0xA8, 0x72));
+        const QColor extracted = ThemeManager::extractCoverAccent(greenImg, true);
+        QVERIFY(extracted.isValid());
+        QVERIFY(extracted.hsvSaturationF() > 0.08f);
+
+        QImage grayImg(64, 64, QImage::Format_RGB32);
+        grayImg.fill(QColor(0x80, 0x80, 0x80));
+        QVERIFY(!ThemeManager::extractCoverAccent(grayImg, true).isValid());
+
+        const QColor c1 = ThemeManager::vinylLabelColor(QStringLiteral("晴天"));
+        const QColor c2 = ThemeManager::vinylLabelColor(QStringLiteral("晴天"));
+        QCOMPARE(c1, c2);
+    }
+
+    void virtualizedSongListView3000SongsPerformance() {
+        ThemeManager theme;
+        theme.setThemeMode(ThemeMode::Dark);
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        ArtworkCache art(tmp.path() + QStringLiteral("/art"));
+
+        std::vector<SongItem> songs;
+        songs.reserve(3000);
+        for (int i = 1; i <= 3000; ++i) {
+            SongItem s;
+            s.id = i;
+            s.name = "Long Playlist Track " + std::to_string(i);
+            s.source = (i % 2 == 0) ? "netease" : "qqmusic";
+            s.durationMs = 210'000 + (i % 60) * 1000;
+            s.artists.push_back(ArtistItem{i % 200, "Artist " + std::to_string(i % 200), std::nullopt});
+            songs.push_back(std::move(s));
+        }
+
+        SongListView view(&theme, SongRowDelegate::Style::List);
+        view.setArtworkCache(&art);
+        view.resize(860, 620);
+
+        QElapsedTimer et;
+        et.start();
+        view.setSongs(songs, true);
+        for (int k = 0; k < 50; ++k) {
+            view.setActiveSong(songs[static_cast<size_t>(k * 50)].trackKey());
+        }
+        view.setFilterText(QStringLiteral("Track 123"));
+        QVERIFY(view.songModel()->visibleSongCount() >= 1);
+        view.setFilterText(QString{});
+        QCOMPARE(view.songModel()->visibleSongCount(), 3000);
+        const QPixmap shot = view.grab();
+        const qint64 elapsedMs = et.elapsed();
+
+        QVERIFY(!shot.isNull() && shot.width() == 860 && shot.height() == 620);
+        QVERIFY2(elapsedMs < 1000, qPrintable(QStringLiteral("3000-song SongListView ops took %1 ms").arg(elapsedMs)));
+    }
+
+    void widgetsRenderNonEmptyOffscreen() {
+        std::setlocale(LC_NUMERIC, "C");
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+
+        ThemeManager theme;
+        theme.setThemeMode(ThemeMode::Dark);
+
+        LyricsCanvasWidget lrc(&theme);
+        lrc.resize(520, 420);
+        const auto bundle = buildBundle(QStringLiteral("[00:01.00]Hello Arris\n[00:05.00]Second line"),
+                                        QStringLiteral("[00:01.00]你好 Arris\n[00:05.00]第二行"),
+                                        {}, {}, {}, false);
+        lrc.setLyricBundle(bundle);
+        lrc.setPositionMs(1500);
+        const QPixmap lrcPix = lrc.grab();
+        QVERIFY(!lrcPix.isNull() && lrcPix.width() >= 500);
+
+        DesktopLyricsWindow dly(&theme);
+        dly.setLyricBundle(bundle);
+        dly.setPositionMs(1500);
+        dly.resize(680, 128);
+        const QPixmap dlyPix = dly.grab();
+        QVERIFY(!dlyPix.isNull() && dlyPix.width() >= 600);
+
+        QueuePanel qp(&theme);
+        qp.resize(420, 480);
+        const QPixmap qpPix = qp.grab();
+        QVERIFY(!qpPix.isNull() && qpPix.height() >= 400);
+
+        EqualizerDialog eq(&theme, true, QStringLiteral("流行"),
+                           EqualizerModel::findBuiltInPreset(QStringLiteral("流行"))->gainsMb, {});
+        eq.resize(780, 620);
+        const QPixmap eqPix = eq.grab();
+        QVERIFY(!eqPix.isNull() && eqPix.width() >= 700);
+
+        SettingsStore settings(tmp.path() + QStringLiteral("/settings.json"));
+        LocalLibraryStore localLib(tmp.path() + QStringLiteral("/local.json"));
+        LocalPlaylistStore localPls(tmp.path() + QStringLiteral("/pls.json"));
+        SavedSongsStore saved(tmp.path() + QStringLiteral("/saved.json"));
+        SearchHistoryStore hist(tmp.path() + QStringLiteral("/hist.json"));
+        StatsTracker stats(tmp.path() + QStringLiteral("/stats.json"));
+        LyricsCache lcache(tmp.path() + QStringLiteral("/lrc.json"));
+        ArtworkCache art(tmp.path() + QStringLiteral("/art"));
+        OfflineAudioCache offline(tmp.path() + QStringLiteral("/off"), 64);
+        ProviderManager providers(nullptr, nullptr, nullptr, &localLib, &lcache);
+        MpvAudioEngine audio(nullptr, true);
+        PlaybackController playback(&audio, &providers, &offline, &settings, &stats, &saved,
+                                    nullptr, nullptr, nullptr, tmp.path() + QStringLiteral("/playback_state.json"));
+
+        RecognizeDialog rec(&theme, &providers, &art);
+        rec.resize(520, 560);
+        const QPixmap recPix = rec.grab();
+        QVERIFY(!recPix.isNull() && recPix.width() >= 500);
+
+        AppContext ctx;
+        ctx.settings = &settings;
+        ctx.localLibrary = &localLib;
+        ctx.localPlaylists = &localPls;
+        ctx.savedSongs = &saved;
+        ctx.searchHistory = &hist;
+        ctx.stats = &stats;
+        ctx.lyricsCache = &lcache;
+        ctx.artwork = &art;
+        ctx.offline = &offline;
+        ctx.providers = &providers;
+        ctx.mpvAudio = &audio;
+        ctx.playback = &playback;
+        ctx.theme = &theme;
+        ctx.credentialsPath = tmp.path() + QStringLiteral("/credentials.json");
+        ctx.localCoversDir = tmp.path() + QStringLiteral("/covers");
+        ctx.enableTray = false;
+
+        MainWindow win(ctx);
+        win.resize(1280, 820);
+        const QPixmap winPix = win.grab();
+        QVERIFY(!winPix.isNull() && winPix.width() == 1280 && winPix.height() == 820);
+
+        // Verify the tray and system media quit path cleanly shuts down even when window is hidden
+        QGuiApplication::setQuitOnLastWindowClosed(false);
+        win.hide();
+        QEventLoop quitLoop;
+        QObject::connect(qApp, &QCoreApplication::aboutToQuit, &quitLoop, &QEventLoop::quit);
+        win.quitApplication();
+        QVERIFY(QGuiApplication::quitOnLastWindowClosed());
+        QVERIFY(!win.isVisible());
+    }
+
+    void settingsSubPagesAndTogetherModesRenderOffscreen() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        ThemeManager theme;
+        SettingsStore settings(tmp.path() + QStringLiteral("/settings.json"));
+        OfflineAudioCache offline(tmp.path() + QStringLiteral("/off"), 64);
+        ArtworkCache art(tmp.path() + QStringLiteral("/art"));
+        TogetherClient client;
+
+        SettingsPage sp(&theme, &settings, &offline, &art);
+        sp.resize(960, 720);
+        for (ThemeMode mode : {ThemeMode::Dark, ThemeMode::Light}) {
+            theme.setThemeMode(mode);
+            QCOMPARE(sp.currentGroup(), SettingsGroup::Hub);
+            QVERIFY(!sp.isInSubPage());
+            const QPixmap hubPix = sp.grab();
+            QVERIFY(!hubPix.isNull() && hubPix.width() == 960 && hubPix.height() == 720);
+
+            for (SettingsGroup g : {
+                     SettingsGroup::Account,
+                     SettingsGroup::Appearance,
+                     SettingsGroup::Playback,
+                     SettingsGroup::Lyrics,
+                     SettingsGroup::DesktopLyrics,
+                     SettingsGroup::Storage,
+                     SettingsGroup::About}) {
+                sp.openGroup(g);
+                QCOMPARE(sp.currentGroup(), g);
+                QVERIFY(sp.isInSubPage());
+                const QPixmap subPix = sp.grab();
+                QVERIFY(!subPix.isNull() && subPix.width() == 960 && subPix.height() == 720);
+                sp.goBack();
+                QCOMPARE(sp.currentGroup(), SettingsGroup::Hub);
+            }
+        }
+
+        TogetherPage tp(&theme, &client, &settings);
+        tp.resize(960, 720);
+        for (ThemeMode mode : {ThemeMode::Dark, ThemeMode::Light}) {
+            theme.setThemeMode(mode);
+            const QPixmap relayPix = tp.grab();
+            QVERIFY(!relayPix.isNull() && relayPix.width() == 960 && relayPix.height() == 720);
+
+            if (auto* tabs = tp.findChild<ArrisSegmentedTabs*>()) {
+                tabs->setCurrentIndex(1, true);
+                const QPixmap lanPix = tp.grab();
+                QVERIFY(!lanPix.isNull() && lanPix.width() == 960 && lanPix.height() == 720);
+                tabs->setCurrentIndex(0, true);
+            }
+        }
+    }
+
+    void playlistCardContextMenuSignalAndActions() {
+        ThemeManager theme;
+        theme.setThemeMode(ThemeMode::Dark);
+
+        Playlist remotePl;
+        remotePl.key = PlaylistKey{MusicSource::Netease, "123456", "test"};
+        remotePl.name = "Remote Test Playlist";
+        remotePl.trackCount = 42;
+
+        PlaylistCardWidget card(remotePl, &theme, PlaylistCardWidget::Mode::Card, 152);
+        bool signaled = false;
+        Playlist receivedPl;
+        QObject::connect(&card, &PlaylistCardWidget::contextMenuRequested, this,
+                         [&](const Playlist& p, const QPoint&) {
+                             signaled = true;
+                             receivedPl = p;
+                         });
+
+        QContextMenuEvent ev(QContextMenuEvent::Mouse, QPoint(20, 20), QPoint(100, 100));
+        QCoreApplication::sendEvent(&card, &ev);
+        QVERIFY(signaled);
+        QCOMPARE(receivedPl.nameQ(), remotePl.nameQ());
+
+        QWidget host;
+        PlaylistContextMenuActions remoteActions;
+        remoteActions.playNow = [] {};
+        remoteActions.openDetail = [] {};
+        remoteActions.addToQueue = [] {};
+        remoteActions.importToLibrary = [] {};
+        remoteActions.saveAllSongs = [] {};
+        showPlaylistContextMenu(&host, QPoint(10, 10), remotePl, &theme, remoteActions);
+        auto* remoteMenu = host.findChild<QMenu*>();
+        QVERIFY(remoteMenu != nullptr);
+        QStringList remoteTexts;
+        for (QAction* act : remoteMenu->actions()) {
+            if (!act->isSeparator()) remoteTexts.push_back(act->text());
+        }
+        QVERIFY(remoteTexts.contains(QStringLiteral("导入到本地音乐库")));
+        QVERIFY(remoteTexts.contains(QStringLiteral("收藏全部歌曲到「喜欢」")));
+        QVERIFY(remoteTexts.contains(QStringLiteral("复制歌单名称与链接")));
+        remoteMenu->close();
+
+        Playlist localPl;
+        localPl.key = LocalPlaylistSync::localOnlyKey("local:abc");
+        localPl.name = "Local Test Playlist";
+        localPl.trackCount = 3;
+        QWidget localHost;
+        PlaylistContextMenuActions localActions;
+        localActions.playNow = [] {};
+        localActions.openDetail = [] {};
+        localActions.addToQueue = [] {};
+        localActions.duplicatePlaylist = [] {};
+        localActions.saveAllSongs = [] {};
+        localActions.renamePlaylist = [] {};
+        localActions.deletePlaylist = [] {};
+        showPlaylistContextMenu(&localHost, QPoint(10, 10), localPl, &theme, localActions);
+        auto* localMenu = localHost.findChild<QMenu*>();
+        QVERIFY(localMenu != nullptr);
+        QStringList localTexts;
+        for (QAction* act : localMenu->actions()) {
+            if (!act->isSeparator()) localTexts.push_back(act->text());
+        }
+        QVERIFY(localTexts.contains(QStringLiteral("复制歌单")));
+        QVERIFY(localTexts.contains(QStringLiteral("重命名歌单")));
+        QVERIFY(localTexts.contains(QStringLiteral("删除歌单")));
+        localMenu->close();
+    }
+};
+
+QTEST_MAIN(UiSmokeTest)
+#include "test_ui_smoke.moc"

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Arris
+GenericName=Music Player
+Comment=Native C++20 / Qt6 multi-source music player for Linux
+Keywords=music;player;audio;flac;hires;lyrics;netease;qq;bilibili;arris;
+Exec=arris-desktop %U
+Icon=arris-desktop
+Terminal=false
+StartupNotify=true
+Categories=AudioVideo;Audio;Player;Qt;
+MimeType=audio/flac;audio/x-flac;audio/mpeg;audio/mp4;audio/x-m4a;audio/ogg;audio/x-vorbis+ogg;audio/opus;audio/x-opus+ogg;audio/wav;audio/x-wav;audio/aac;audio/x-aac;audio/x-ape;
+StartupWMClass=arris-desktop

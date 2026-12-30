@@ -1,0 +1,9 @@
+build/
+.cache/
+*.user
+*.autosave
+.DS_Store
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/arris-desktop/
+packaging/arch/*.pkg.tar.*

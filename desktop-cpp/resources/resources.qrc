@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/">
+        <file>icons/tux-launcher.svg</file>
+        <file>icons/tux-monochrome.svg</file>
+    </qresource>
+</RCC>
