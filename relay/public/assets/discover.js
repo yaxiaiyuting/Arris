@@ -75,8 +75,8 @@ const versionOptions={
   legacy:{advice:'推荐 3.7.x LTS，保留旧设备兼容并持续修复问题。',text:'下载 LTS APK ↗',href:'/get/lts-latest.apk'},
   windows:{advice:'Windows 10 / 11 提供安装版 EXE 与免安装 ZIP，国内自动走加速通道，上方可切换备用线路。',text:'下载 Windows 安装版 ↗',href:'/get/Arris-Setup-x64.exe'},
   win7:{advice:'Windows 7 SP1（x64）独立兼容版，提供安装版 EXE 与免安装 ZIP，国内自动走加速通道，上方可切换备用线路。',text:'下载 Win7 兼容版 ↗',href:'/get/Arris-Legacy-Win7-Setup-x64.exe'},
-  'linux-deb':{advice:'提供 Debian / Ubuntu 预编译 .deb 包（sudo apt install ./arris-desktop_1.0.0-1_amd64.deb），国内自动走加速通道，上方可切换备用线路。',text:'下载 Debian / Ubuntu .deb ↗',href:'/get/arris-desktop_1.0.0-1_amd64.deb'},
-  'linux-rpm':{advice:'提供 Fedora / RPM 预编译 .rpm 包（sudo dnf install ./arris-desktop-1.0.0-1.x86_64.rpm），国内自动走加速通道，上方可切换备用线路。',text:'下载 Fedora / RPM .rpm ↗',href:'/get/arris-desktop-1.0.0-1.x86_64.rpm'},
+  'linux-deb':{advice:'提供 Debian / Ubuntu 预编译 .deb 包（sudo apt install ./arris-desktop_1.0.1-1_amd64.deb），国内自动走加速通道，上方可切换备用线路。',text:'下载 Debian / Ubuntu .deb ↗',href:'/get/arris-desktop_1.0.1-1_amd64.deb'},
+  'linux-rpm':{advice:'提供 Fedora / RPM 预编译 .rpm 包（sudo dnf install ./arris-desktop-1.0.1-1.x86_64.rpm），国内自动走加速通道，上方可切换备用线路。',text:'下载 Fedora / RPM .rpm ↗',href:'/get/arris-desktop-1.0.1-1.x86_64.rpm'},
   'linux-arch':{advice:'Arch / Manjaro 请使用下方 Linux 卡片中的 PKGBUILD 命令一键构建安装（makepkg -sfi）。',text:'查看 Arch 安装命令 ↓',href:'#linux-install'},
   older:{advice:'当前版本最低支持 Android 7，暂不提供适配此系统的安装包。',hidden:true},
 };

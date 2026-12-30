@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-30T16:26:57.947Z",
+ "generatedAt": "2026-12-30T17:06:14.410Z",
  "releases": [
   {
    "tag_name": "v4.2.2-gpl",
@@ -38,6 +38,17 @@
    ]
   },
   {
+   "tag_name": "desktop-v1.0.1",
+   "name": "Arris Desktop v1.0.1 (Windows & Linux)",
+   "draft": false,
+   "prerelease": false,
+   "published_at": "2026-12-30T17:05:49Z",
+   "html_url": "https://github.com/yaxiaiyuting/Arris/releases/tag/desktop-v1.0.1",
+   "site_url": "https://arris.de5.net/#download",
+   "body": "# Arris Desktop v1.0.1 (Windows & Linux)\n\n原生 **C++20 / Qt6 / libmpv** 桌面端发布页（源码基于 `desktop-cpp` `b3b0dd7`），集中收录 Windows 10/11、Windows 7 兼容版与 Linux（Debian `.deb` / RPM `.rpm`）各版本安装包。源码位于仓库 [`desktop-cpp/`](https://github.com/yaxiaiyuting/Arris/tree/master/desktop-cpp)。\n\n## 更新内容（`v1.0.1`）\n- **应用内更新检查与 Windows 一键更新**：\n  - 新增 `DesktopUpdater`、`UpdateDialog` 与设置「关于」页「版本与更新」卡片（支持启动后静默检查与开关控制）；\n  - Windows 安装版（含 Win7 兼容安装版）支持弹窗一键下载、大小与 SHA-256 校验后自动退出并拉起 NSIS 覆盖安装（加固 `installer.nsi` 的 `CheckClosed` 进程等待重试）；便携版下载 ZIP 后自动打开所在目录；\n  - Linux 自动识别发行版（Arch / Debian / Fedora / Other），提供对应更新命令、一键复制与官网下载页跳转；\n  - 优先查询 `https://arris.de5.net/api/desktop/latest`（失败自动回退 GitHub Releases API），采用非 Cloudflare 优先多镜像池与 12s 停滞切换。\n- **桌面歌词定位与工具栏重构**：\n  - 引入 Wayland `LayerShellQt` 锚点定位，改用分辨率无关的归一化比例记忆位置 `(0.50, 0.92)`，修复跨分辨率与 KDE Wayland 下重置后歌词居中或消失的问题；\n  - 重排悬停控制条为对称三段式（上一首 / 播放 / 下一首居中，字号与译文 / 锁定 / 关闭分列两侧）。\n\n## 安装包与校验\n| 平台 / 版本 | 文件名 | 大小 | SHA-256 |\n|---|---|---|---|\n| Windows 10/11 x64 安装版 | `Arris-Setup-x64.exe` | 65.9 MiB | `c7efdb3ed15f3c0f337ecad9d40420313d6a15fcb0294ad8ff0d12c77f353060` |\n| Windows 10/11 x64 免安装 | `Arris-Windows-x64.zip` | 99.7 MiB | `72e78b861425a07928e43a3140da7bdc64310b88598c5878d102f073a895a35d` |\n| Windows 7 兼容版 x64 安装版 | `Arris-Legacy-Win7-Setup-x64.exe` | 23.0 MiB | `fc60777205aed1ecdfb01c50b9e803dbb7dcbae5b49b0d70d7dcaddb1cb12daf` |\n| Windows 7 兼容版 x64 免安装 | `Arris-Legacy-Win7-x64.zip` | 31.2 MiB | `b68d4a79c31e837527897bdcbdcbec386a6afd2f53878aacd5dbca50f7105ea4` |\n| Linux Debian / Ubuntu | `arris-desktop_1.0.1-1_amd64.deb` | 1.5 MiB | `73d7c5c056d910bc5abf891c9b5d2734c03aa992b6d1f13c3b25748c4a9a8516` |\n| Linux Fedora / RPM | `arris-desktop-1.0.1-1.x86_64.rpm` | 1.6 MiB | `e94d5aebdf5a94a924212a8cd8f2f3b07e6ac309f632f8d2a7b6e7e8fb9cf51c` |\n\n> **说明**：\n> - Windows 包为未签名 x64 构建（首次运行如遇 SmartScreen 提示请选择「更多信息 → 仍要运行」）。\n> - Windows 7 兼容版用于不支持 Qt6 的旧版 Windows 系统（推荐 Windows 10/11 用户使用上方标准版）。\n> - Arch Linux 用户可直接克隆仓库使用 `desktop-cpp/packaging/arch/PKGBUILD` 构建安装（`makepkg -sfi`）。\n> - Linux `.deb` 与 `.rpm` 在 Arch Linux 上构建（链接系统 `libmpv.so.2`、`libtag.so.2`、`libQt6*.so.6` 等），若目标发行版动态库主版本不同，建议在对应环境运行 `cmake` 构建后执行 `desktop-cpp/packaging/linux/build-deb-rpm.sh` 重新打包。\n",
+   "assets": []
+  },
+  {
    "tag_name": "desktop-v1.0.0",
    "name": "Arris Desktop v1.0.0 (Windows & Linux)",
    "draft": false,
@@ -74,7 +85,7 @@
    "published_at": "2026-12-11T18:45:03Z",
    "html_url": "https://github.com/yaxiaiyuting/Arris/releases/tag/v4.1.15-gpl",
    "site_url": "https://arris.de5.net/#download",
-   "body": "# Arris v4.1.15-gpl — 熄屏 + 耳机间歇掉播：一次读超时不再判死整首歌（2026-12-11）\n\n主线 · Android 10 及以上 · versionCode 249 · 正式版\n\n- **一次 10 s 读超时不再清空整首歌**：media3 默认策略是 3 次重试、间隔 0/1/2 s，配 `MediaHttp` 的 10 s 读超时，约 **10–16 s** 就走 `onPlayerError`，服务随即 `stop() + clearMediaItems()` —— 把还剩 30~60 s 的缓冲、队列和音频焦点一起扔掉。熄屏后 Wi-Fi 省电 / 复用连接被 NAT 静默丢弃正好触发这条链，用户听到的就是「播几秒，十几秒后掉」。新增 `PlaybackLoadPolicy`：瞬时传输错误按 1/2/4/8/16/30 s 继续等（最多 6 次，合计 61 s ≈ 满 buffer 窗口），403/404/416 这类确定性失败仍立刻交回上层去重新取链。\n- **卡顿自愈不再和 loader 抢**：12 s 卡顿判据原本会在 loader 重试期间 `stop → seekTo → prepare`，把整条重试链作废、把「等 30 s 网络回来自动续上」变成「重新取链」。现在判据在「刚报过 load error + 仍 BUFFERING」的 90 s 窗口内让路，只留一条 `stall deferred` 日志。\n- **出声不再清零复活退避**：旧实现 `if (isPlaying) resetPlaybackRecovery()` 把 `attempts` 与 30 分钟窗口一起清掉，「播几秒 → 断十几秒 → 再播几秒」的链路里退避永远停在 15 s 一档，复活退化成每 15 秒一次的换链节拍器。现在出声只记健康起点，**连续健康播放 ≥60 s** 才把下一次故障当成新事件；熄屏没有触摸去重置取链额度时，阶梯终于能累进。\n- **熄屏强制关闭 audio offload**：media3 在 offload 睡眠期间会主动放掉 partial wake lock（`stayAwake = playWhenReady && !isSleepingForOffload()`）。用户关掉「音频可视化 / 界面动效」后 offload 会在运行中打开，熄屏时一旦 offload 回调迟到，硬件缓冲排空、位置冻结，正好落进 12 s 判据。现在熄屏一律走软件解码，ExoPlayer 持续持锁，代价只是熄屏时几个百分点的 CPU。\n- **可观测性**：新增 `onLoadError` 日志（错误类型 / 第几次 / 下一次退避或放弃）与 `screen interactive=...` 日志，下一次真机复现可以一眼分清「在读超时重试」和「已经判死重取链」。\n- **主线并入源码重构线**：`refactor/arris-source` 的 172 个提交合并进 master（车机离线点播 / 追加 / 换源、默认网络交接后的重新取链、服务重建后的续播断点与离线缓存归属），与上面四条播放修复同批出包。\n\n验证：全量 JVM **3812 例 / 0 失败 / 6 跳过**（374 suites）；`lintDebug` 零 error、`compileReleaseKotlin` 与 `assembleRelease` 通过。真机「熄屏 + 耳机」对照**未做**（本轮无可用设备），复现步骤与必看字段见 [docs/verification/v4.1.15/VERIFICATION.md](docs/verification/v4.1.15/VERIFICATION.md)。\n\n[GitHub Release](https://github.com/yaxiaiyuting/Arris/releases/tag/v4.1.15-gpl) · [官网直链](https://arris.de5.net/get/Arris-v4.1.15-gpl.apk)\n",
+   "body": "",
    "assets": [
     {
      "id": 866735665,
