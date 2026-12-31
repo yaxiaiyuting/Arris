@@ -4,6 +4,9 @@
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
+#ifdef Q_OS_IOS
+#include "apple/MobilePaths.hpp"
+#endif
 
 #include <array>
 #include <cstdint>
@@ -336,7 +339,13 @@ struct SongItem {
         }
         if (hasNoCopyrightRcmd) obj[QStringLiteral("hasNoCopyrightRcmd")] = true;
         if (originCoverType) obj[QStringLiteral("originCoverType")] = *originCoverType;
-        if (localPath) obj[QStringLiteral("localPath")] = QString::fromStdString(*localPath);
+        if (localPath) {
+            auto path = QString::fromStdString(*localPath);
+#ifdef Q_OS_IOS
+            path = apple::persistentPath(path, apple::musicDirectory());
+#endif
+            obj[QStringLiteral("localPath")] = path;
+        }
         return obj;
     }
 
@@ -398,8 +407,13 @@ struct SongItem {
         s.hasNoCopyrightRcmd = obj.value(QStringLiteral("hasNoCopyrightRcmd")).toBool(false);
         if (obj.contains(QStringLiteral("originCoverType")) && !obj.value(QStringLiteral("originCoverType")).isNull())
             s.originCoverType = obj.value(QStringLiteral("originCoverType")).toInt();
-        if (obj.contains(QStringLiteral("localPath")) && !obj.value(QStringLiteral("localPath")).isNull())
-            s.localPath = obj.value(QStringLiteral("localPath")).toString().toStdString();
+        if (obj.contains(QStringLiteral("localPath")) && !obj.value(QStringLiteral("localPath")).isNull()) {
+            auto path = obj.value(QStringLiteral("localPath")).toString();
+#ifdef Q_OS_IOS
+            path = apple::resolvePersistentPath(path, apple::musicDirectory());
+#endif
+            s.localPath = path.toStdString();
+        }
         return s;
     }
 };

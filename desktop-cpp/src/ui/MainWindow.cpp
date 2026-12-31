@@ -195,11 +195,13 @@ MainWindow::MainWindow(const AppContext& ctx, QWidget* parent)
     buildUi();
     loadCredentials();
     applySettingsToServices();
+#ifndef Q_OS_MACOS
     m_updater = std::make_unique<DesktopUpdater>(
         m_ctx.settings,
         QCoreApplication::applicationVersion(),
         SettingsStore::cacheDir() + QStringLiteral("/updates"),
         this);
+#endif
     wireSignals();
     setupShortcuts();
     if (m_ctx.enableTray) setupTray();
@@ -999,7 +1001,9 @@ void MainWindow::setupTray() {
         s.desktopLyricsLocked = !s.desktopLyricsLocked;
         m_ctx.settings->setSettings(s);
     });
+#ifndef Q_OS_MACOS
     menu->addAction(QStringLiteral("听歌识曲"), this, &MainWindow::openRecognizeDialog);
+#endif
     menu->addSeparator();
     menu->addAction(QStringLiteral("显示 Arris"), this, &MainWindow::bringToFront);
     QAction* quitAct = menu->addAction(QStringLiteral("退出"));
@@ -1078,9 +1082,7 @@ void MainWindow::quitApplication() {
         m_ctx.stats->closeCurrentSession();
         m_ctx.stats->save();
     }
-    if (m_ctx.mpvAudio) {
-        m_ctx.mpvAudio->shutdown();
-    }
+    if (m_ctx.audio) m_ctx.audio->shutdown();
     if (m_tray) {
         m_tray->hide();
     }
@@ -1104,9 +1106,9 @@ void MainWindow::applySettingsToServices() {
     if (m_ctx.artwork) {
         m_ctx.artwork->setDirectCnConnection(s.bypassProxyForCnMusic);
     }
-    if (m_ctx.mpvAudio) {
-        m_ctx.mpvAudio->setGaplessEnabled(s.gaplessEnabled);
-        m_ctx.mpvAudio->setDirectCnConnection(s.bypassProxyForCnMusic);
+    if (auto* audio = m_ctx.audio) {
+        audio->setGaplessEnabled(s.gaplessEnabled);
+        audio->setDirectCnConnection(s.bypassProxyForCnMusic);
     }
     if (m_searchPage) m_searchPage->setBilibiliEnabled(s.bilibiliEnabled);
     if (m_miniTray) m_miniTray->setVolume(s.volume);
@@ -1402,6 +1404,9 @@ void MainWindow::requestSearchSuggestions(const QString& query) {
 }
 
 void MainWindow::openRecognizeDialog() {
+#ifdef Q_OS_MACOS
+    return; // The desktop recorder relies on WASAPI or PulseAudio.
+#endif
     if (m_recognizeDialog) {
         m_recognizeDialog->raise();
         m_recognizeDialog->activateWindow();

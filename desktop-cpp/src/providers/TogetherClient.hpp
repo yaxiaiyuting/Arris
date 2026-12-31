@@ -94,7 +94,11 @@ class TogetherClient : public QObject {
     Q_OBJECT
 public:
     static constexpr const char* kDefaultRelayBaseUrl = "https://arris.de5.net";
-#ifdef Q_OS_WIN
+#if defined(Q_OS_IOS)
+    static constexpr const char* kUserAgent = "Arris/1.0 (iOS; listen-together)";
+#elif defined(Q_OS_MACOS)
+    static constexpr const char* kUserAgent = "Arris/1.0 (macOS; listen-together)";
+#elif defined(Q_OS_WIN)
     static constexpr const char* kUserAgent = "Arris/1.0 (Windows; listen-together)";
 #else
     static constexpr const char* kUserAgent = "Arris/1.0 (Linux; listen-together)";

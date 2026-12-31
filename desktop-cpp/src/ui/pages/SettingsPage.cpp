@@ -823,7 +823,11 @@ QWidget* SettingsPage::buildPlaybackPage() {
     vl->addWidget(makeRowDivider(card, 16));
 
     m_gaplessRow = new ArrisSwitchRow(
+#ifdef Q_OS_MACOS
+        QStringLiteral("预载下一首"),
+#else
         QStringLiteral("无缝播放"),
+#endif
         QStringLiteral("在曲目切换前预加载下一首，减少停顿"),
         m_theme, false, card);
     connect(m_gaplessRow, &ArrisSwitchRow::toggled, this, [this](bool v) {
@@ -884,6 +888,9 @@ QWidget* SettingsPage::buildPlaybackPage() {
         false, m_theme, false, card);
     connect(m_eqRow, &ArrisActionRow::clicked, this, &SettingsPage::openEqualizerRequested);
     vl->addWidget(m_eqRow);
+#ifdef Q_OS_MACOS
+    m_eqRow->hide();
+#endif
 
     body->addWidget(card);
     return scroll;
@@ -1235,7 +1242,9 @@ QWidget* SettingsPage::buildAboutPage() {
     nameLbl->setStyleSheet(QStringLiteral("font-size: 30px; font-weight: 700; background: transparent;"));
     m_aboutTitleLabel = nameLbl;
     QString version = QStringLiteral("v") + QCoreApplication::applicationVersion();
-#ifdef ARRIS_LEGACY_WIN7
+#ifdef Q_OS_MACOS
+    version += QStringLiteral(" · macOS 预览版");
+#elif defined(ARRIS_LEGACY_WIN7)
     version += QStringLiteral(" · Legacy · Windows 7 SP1 x64");
 #endif
     auto* verLbl = new QLabel(version, host);
@@ -1253,6 +1262,7 @@ QWidget* SettingsPage::buildAboutPage() {
     heroCol->addWidget(subLbl);
     body->addLayout(heroCol);
 
+#ifndef Q_OS_MACOS
     // Card 0: 版本与更新
     body->addWidget(new ArrisSectionLabel(QStringLiteral("版本与更新"), m_theme, host));
     auto* updateCard = new ArrisSurface(m_theme, AppShapes::Large, false, host);
@@ -1282,6 +1292,7 @@ QWidget* SettingsPage::buildAboutPage() {
     updVl->addWidget(m_checkUpdateRow);
     updVl->addWidget(m_autoCheckUpdateRow);
     body->addWidget(updateCard);
+#endif
 
     // Card 1: 项目信息
     body->addWidget(new ArrisSectionLabel(QStringLiteral("项目信息"), m_theme, host));
@@ -1312,7 +1323,12 @@ QWidget* SettingsPage::buildAboutPage() {
     stackVl->addWidget(new AboutInfoRow(QStringLiteral("编程语言"), QStringLiteral("C++20"), m_theme, false, true, stackCard));
     stackVl->addWidget(new AboutInfoRow(QStringLiteral("界面框架"), QStringLiteral("Qt 6 Widgets"), m_theme, false, true, stackCard));
     stackVl->addWidget(new AboutInfoRow(QStringLiteral("设计系统"), QStringLiteral("Arris / Kanesumi"), m_theme, false, true, stackCard));
-    stackVl->addWidget(new AboutInfoRow(QStringLiteral("音频引擎"), QStringLiteral("libmpv"), m_theme, false, true, stackCard));
+#ifdef Q_OS_MACOS
+    const auto engineName = QStringLiteral("AVFoundation");
+#else
+    const auto engineName = QStringLiteral("libmpv");
+#endif
+    stackVl->addWidget(new AboutInfoRow(QStringLiteral("音频引擎"), engineName, m_theme, false, true, stackCard));
     stackVl->addWidget(new AboutInfoRow(QStringLiteral("元数据"), QStringLiteral("TagLib"), m_theme, false, true, stackCard));
     stackVl->addWidget(new AboutInfoRow(QStringLiteral("加密与压缩"), QStringLiteral("OpenSSL + zlib"), m_theme, false, false, stackCard));
     body->addWidget(stackCard);

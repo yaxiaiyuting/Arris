@@ -304,6 +304,9 @@ NowPlayingView::NowPlayingView(ThemeManager* theme, QWidget* parent)
         m_eqBtn->setSizePolicy(sp);
     }
     connect(m_eqBtn, &QPushButton::clicked, this, &NowPlayingView::equalizerRequested);
+#ifdef Q_OS_MACOS
+    m_eqBtn->hide();
+#endif
 
     m_contextLabel = new ElidedLabel(13, QFont::Medium, Qt::AlignCenter, m_topBar);
     m_contextLabel->setText(QString());

@@ -1,6 +1,5 @@
 #include "audio/PlaybackController.hpp"
 
-#include "audio/MpvAudioEngine.hpp"
 #include "core/CrossSourceMatcher.hpp"
 #include "core/QualityLadder.hpp"
 
@@ -268,9 +267,9 @@ PlaybackController::~PlaybackController() {
 
 void PlaybackController::syncAudioSettings() {
     if (!m_settings) return;
-    if (auto* mpv = qobject_cast<MpvAudioEngine*>(m_audio)) {
-        mpv->setGaplessEnabled(m_settings->settings().gaplessEnabled);
-        mpv->setDirectCnConnection(m_settings->settings().bypassProxyForCnMusic);
+    if (m_audio) {
+        m_audio->setGaplessEnabled(m_settings->settings().gaplessEnabled);
+        m_audio->setDirectCnConnection(m_settings->settings().bypassProxyForCnMusic);
     }
 }
 

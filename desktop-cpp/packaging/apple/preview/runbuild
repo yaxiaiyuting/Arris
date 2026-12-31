@@ -1,0 +1,6 @@
+#!/bin/bash
+source "$W/env" "$1"
+cd "$W"
+python gen "$platform"
+ninja -C "$b/app" -j"${JOBS:-2}" -k 5 > "$platform-compile.log" 2>&1 || { grep -E 'error:|FAILED:' "$platform-compile.log" |head -n 16|cut -c1-168; exit 1; }
+tail -n3 "$platform-compile.log" |cut -c1-130

@@ -29,6 +29,20 @@ arris_add_test(test_ui_smoke test_ui_smoke.cpp arris_ui arris_audio arris_provid
 target_sources(test_ui_smoke PRIVATE ../resources/resources.qrc)
 arris_add_test(test_e2e_local_audio test_e2e_local_audio.cpp arris_audio arris_providers Qt6::Gui Qt6::Network Qt6::WebSockets)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The mobile view and import/network policies are portable Qt. Use the
+    # existing null-output audio fixture, without pretending to test AVPlayer.
+    arris_add_test(test_apple_mobile test_apple_mobile.cpp
+        arris_ui arris_audio arris_providers Qt6::Widgets Qt6::Gui Qt6::Svg
+        Qt6::Network Qt6::WebSockets Qt6::Concurrent)
+    target_sources(test_apple_mobile PRIVATE
+        ../resources/resources.qrc
+        ../src/apple/AppleMediaSource.cpp
+        ../src/apple/MobileFiles.cpp
+        ../src/apple/MobileWindow.cpp
+    )
+endif()
+
 # Optional manual live public API smoke binary (NOT built in ALL, NOT part of offline ctest)
 add_executable(arris-live-smoke EXCLUDE_FROM_ALL live_smoke.cpp)
 target_link_libraries(arris-live-smoke PRIVATE

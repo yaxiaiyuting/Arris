@@ -1,7 +1,7 @@
 #pragma once
 
 #include "audio/MediaControls.hpp"
-#include "audio/MpvAudioEngine.hpp"
+#include "audio/IAudioEngine.hpp"
 #include "audio/PlaybackController.hpp"
 #include "core/LocalStore.hpp"
 #include "core/LyricsEngine.hpp"
@@ -64,7 +64,7 @@ struct AppContext {
     OfflineAudioCache* offline = nullptr;
     TogetherClient* together = nullptr;
     ProviderManager* providers = nullptr;
-    MpvAudioEngine* mpvAudio = nullptr;
+    IAudioEngine* audio = nullptr;
     PlaybackController* playback = nullptr;
     MediaControls* mediaControls = nullptr;
     ThemeManager* theme = nullptr;

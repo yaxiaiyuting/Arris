@@ -1,0 +1,24 @@
+#!/bin/bash
+source "$W/env" "$1"
+configure_lib() {
+    local name="$1"
+    shift
+    cmake -G Ninja -S "$W/srcDeps/$name" -B "$b/$name" -DCMAKE_TOOLCHAIN_FILE="$W/apple.cmake" -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-Os -DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="-Os -DNDEBUG" -DBUILD_SHARED_LIBS=OFF "$@"
+}
+if [[ "$platform" != ios ]]; then
+  configure_lib qrencode -DWITH_TOOLS=OFF -DWITH_TESTS=OFF -DWITHOUT_PNG=ON -DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON
+  ninja -j2 -C "$b/qrencode"
+  cmake --install "$b/qrencode"
+fi
+if ! test -f "$P/lib/libz.a";then
+  mkdir -p "$b/zlib"
+  (
+    cd "$b/zlib"
+    "$CC" -c -Os "$W/srcDeps/zlib/"{adler32,crc32,compress,deflate,gzclose,gzlib,gzread,gzwrite,infback,inffast,inflate,inftrees,trees,uncompr,zutil}.c -DHAVE_UNISTD_H -DZ_HAVE_UNISTD_H
+    "$AR" rcs "$P/lib/libz.a" ./*.o
+    cp "$W/srcDeps/zlib/"{zlib,zconf}.h "$P/include/"
+  )
+fi
+configure_lib taglib -DBUILD_BINDINGS=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DBUILD_FRAMEWORK=OFF -Dutf8cpp_INCLUDE_DIR="$W/srcDeps/utfcpp/source" -DZLIB_INCLUDE_DIR="$P/include" -DZLIB_LIBRARY="$P/lib/libz.a" -DZLIB_LIBRARY_RELEASE="$P/lib/libz.a"
+ninja -j2 -C "$b/taglib"
+cmake --install "$b/taglib"

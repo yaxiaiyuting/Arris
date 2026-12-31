@@ -9,6 +9,11 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
+if(APPLE)
+    include(packaging/apple/Apple.cmake)
+    return()
+endif()
+
 include(CTest)
 include(GNUInstallDirs)
 

@@ -201,7 +201,7 @@ private slots:
         ctx.artwork = &art;
         ctx.offline = &offline;
         ctx.providers = &providers;
-        ctx.mpvAudio = &audio;
+        ctx.audio = &audio;
         ctx.playback = &playback;
         ctx.theme = &theme;
         ctx.credentialsPath = tmp.path() + QStringLiteral("/credentials.json");

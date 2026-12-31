@@ -1,0 +1,60 @@
+from pathlib import Path
+import os, sys, re, shlex
+W=Path(os.environ['W'])
+A=Path(os.environ['A'])
+os.chdir(W)
+osname=sys.argv[1]
+if osname not in ('mac','ios','intel'): raise SystemExit('expected mac, ios or intel')
+ios=osname=='ios'
+qt=W/('iqt' if ios else 'qt')
+P=W/('stage-'+osname)
+src=A/'src'; build=W/('build-'+osname)/'app'
+build.mkdir(parents=True,exist_ok=True)
+ext=['Core','Gui','Network','Widgets','WebSockets','Svg','Concurrent']
+qflags=' '.join(['-F'+str(qt/'lib'),'-I'+str(qt/'include')]+['-I'+str(qt/'lib'/('Qt'+lib+'.framework')/'Headers') for lib in ext]+['-DQT_'+lib.upper()+'_LIB' for lib in ext])
+flags=f'-I{src} -I{build} -I{P}/include -I{P}/include/taglib -I{W}/bridge -I{W}/srcDeps/utfcpp/source -DQT_NO_DEBUG -DNDEBUG -DTAGLIB_STATIC -DARRIS_APP_ID=\\"arris-'+('ios' if ios else 'desktop')+'\\" -DARRIS_VERSION=\\"1.0.1\\"'
+mocdef='-D__APPLE__ -D__MACH__ -D__aarch64__ -D__arm64__ '+('-DQ_OS_IOS -DTARGET_OS_IPHONE=1 -DTARGET_OS_IOS=1' if ios else '-DQ_OS_MACOS -DTARGET_OS_MAC=1')
+if osname=='intel': mocdef=mocdef.replace('-D__aarch64__ -D__arm64__','-D__x86_64__')
+srcs=[]
+for sub in ['core','providers']+([] if ios else ['ui']):
+  srcs += [src/sub/i for i in re.findall(r'(?m)^ {4,8}([A-Za-z0-9_/]+\.(?:cpp|hpp))$',(src/sub/'CMakeLists.txt').read_text()) if not(ios and 'DesktopUpdater' in i)]
+srcs+=[src/'audio'/i for i in ['MediaControls.hpp','IAudioEngine.hpp','PlaybackController.hpp','PlaybackController.cpp']]
+if ios:srcs.extend([src/'ui'/f for f in ['ThemeManager.cpp','ThemeManager.hpp','widgets/ArrisIcons.cpp','widgets/ArrisIcons.hpp']])
+if not ios:srcs.extend([src/'main.cpp',src/'audio/AudioCapture.hpp',src/'audio/AudioCapture.cpp'])
+for f in sorted((src/'apple').glob('*')):
+ if f.suffix not in {'.cpp','.mm','.hpp'}:continue
+ if f.name.startswith(('Mobile','IOS')) and not ios: continue
+ if f.name.startswith('Mac') and ios:continue
+ srcs.append(f)
+cmds=[f'cxx = {W}/{osname}-cxx',f'flags = {flags} {qflags} -Os -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations -Wno-inconsistent-missing-override -Wno-unknown-warning-option -Wno-ignored-attributes -fno-common','rule buildcpp','  command = $cxx $flags $objc -MMD -MF $out.d -c $in -o $out','  depfile = $out.d','  deps = gcc','  description = $out','rule moc',f'  command = /usr/lib/qt6/moc {mocdef} {qflags} {flags} -o $out $in','  description = moc $in','rule rcc','  command = /usr/lib/qt6/rcc --name resources -o $out $in','  description = resource $out']
+objects=[]
+def buildcpp(path,stem,extra=''):
+ obj=stem+'.o'
+ assert obj not in objects
+ objects.append(obj)
+ cmds.append(f'build {obj}: buildcpp {path}'+extra)
+ if str(path).endswith('.mm'):cmds.append('  objc = -fobjc-arc')
+headers=[]
+for f in srcs:
+ if f.suffix=='.hpp':
+  if 'Q_OBJECT' in f.read_text() or 'Q_NAMESPACE' in f.read_text() or 'Q_GADGET' in f.read_text():
+   mocfile='moc_'+f.stem+'.cpp'
+   cmds.append(f'build {mocfile}: moc {f}')
+   headers.append(mocfile)
+ elif f.suffix in {'.cpp','.mm'}:
+  if 'Q_OBJECT' in f.read_text():
+   cmds.append(f'build {f.stem}.moc: moc {f}')
+   buildcpp(f,f.stem,f' | {f.stem}.moc')
+  else: buildcpp(f,f.stem)
+for i in range(0,len(headers),9):
+ block=headers[i:i+9]
+ name=f'mocs{i//9}'
+ p=build/(name+'.cpp')
+ content=''.join(f'#include "{h}"\n' for h in block)
+ if not p.is_file() or p.read_text()!=content:p.write_text(content)
+ buildcpp(p,name,' | '+' '.join(block))
+cmds.append('build qrc.cpp: rcc '+str(A/'resources/resources.qrc')+' | '+' '.join(str(p) for p in (A/'resources/icons').glob('*')))
+buildcpp('qrc.cpp','qrc')
+cmds.append('default '+' '.join(objects))
+(build/'build.ninja').write_text('\n'.join(cmds)+'\n')
+(build/'objects').write_text('\n'.join(str(build/i) for i in objects)+'\n')

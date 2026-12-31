@@ -1,10 +1,16 @@
 #include <QtGlobal>
 #if defined(Q_OS_WIN) && !defined(ARRIS_LEGACY_WIN7)
 #include "audio/WindowsMediaControls.hpp"
+#elif defined(Q_OS_MACOS)
+#include "apple/AppleAudioEngine.hpp"
+#include "apple/AppleMediaControls.hpp"
+#include "apple/MacApplication.hpp"
 #elif !defined(Q_OS_WIN)
 #include "audio/Mpris2Service.hpp"
 #endif
+#ifndef Q_OS_MACOS
 #include "audio/MpvAudioEngine.hpp"
+#endif
 #include "audio/PlaybackController.hpp"
 #include "core/CredentialStore.hpp"
 #include "core/LocalStore.hpp"
@@ -28,7 +34,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QTimer>
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
 #include <QLibraryInfo>
 #include <QShortcut>
 #include <QTranslator>
@@ -37,8 +43,12 @@
 #include <clocale>
 
 int main(int argc, char* argv[]) {
+#ifdef Q_OS_MACOS
+    arris::MacApplication app(argc, argv);
+#else
     QApplication app(argc, argv);
-#ifdef Q_OS_WIN
+#endif
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     // Match Qt standard dialogs and menu labels to the Chinese interface.
     QTranslator qtTranslations;
     if (qtTranslations.load(QStringLiteral("qtbase_zh_CN"),
@@ -51,7 +61,7 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationDisplayName(QStringLiteral("Arris"));
     QApplication::setApplicationVersion(QStringLiteral(ARRIS_VERSION));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/tux-launcher.svg")));
-#ifndef Q_OS_WIN
+#ifdef Q_OS_LINUX
     QGuiApplication::setDesktopFileName(QStringLiteral("arris-desktop"));
 #endif
 
@@ -133,6 +143,11 @@ int main(int argc, char* argv[]) {
     arris::TogetherClient together(settings.settings().relayBaseUrl);
     arris::ProviderManager providers(&netease, &qq, &bili, &localLibrary, &lyricsCache);
 
+#ifdef Q_OS_MACOS
+    arris::AppleAudioEngine audio;
+    arris::AppleMediaControls desktopControls;
+    auto* mediaControls = &desktopControls;
+#else
     arris::MpvAudioEngine audio(nullptr, screenshotMode);
 #ifdef ARRIS_LEGACY_WIN7
     arris::MediaControls* mediaControls = nullptr;
@@ -142,6 +157,7 @@ int main(int argc, char* argv[]) {
 #else
     arris::Mpris2Service desktopControls(nullptr, !screenshotMode);
     auto* mediaControls = &desktopControls;
+#endif
 #endif
     arris::PlaybackController playback(&audio, &providers, &offline, &settings, &stats, &savedSongs,
                                        &together, mediaControls, nullptr,
@@ -164,7 +180,7 @@ int main(int argc, char* argv[]) {
     ctx.offline = &offline;
     ctx.together = &together;
     ctx.providers = &providers;
-    ctx.mpvAudio = &audio;
+    ctx.audio = &audio;
     ctx.playback = &playback;
     ctx.mediaControls = mediaControls;
     ctx.theme = &theme;
@@ -214,6 +230,21 @@ int main(int argc, char* argv[]) {
 #endif
     playback.restorePlaybackState();
     window.show();
+#ifdef Q_OS_MACOS
+    app.open = [&window](const QStringList& paths) {
+        window.bringToFront();
+        window.openLocalPaths(paths);
+    };
+    app.flush();
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &window,
+                     [&window](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive && !window.isVisible()) window.bringToFront();
+    });
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &window, [&app, &playback] {
+        app.open = {};
+        playback.saveAndStopForExit();
+    });
+#endif
     if (!positional.isEmpty()) {
         QTimer::singleShot(160, &window, [&window, positional]() {
             window.openLocalPaths(positional);

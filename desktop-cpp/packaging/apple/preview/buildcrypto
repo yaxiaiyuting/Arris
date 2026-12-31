@@ -1,0 +1,12 @@
+#!/bin/bash
+source "$W/env" "$1"
+mkdir -p "$b/crypto"
+cd "$b/crypto"
+if ! test -f Makefile;then
+    perl "$W/srcDeps/openssl/Configure" "$ossl" no-shared no-tests no-docs no-legacy no-module no-engine no-dso no-ssl-trace no-ui-console no-apps no-autoload-config --prefix=/usr/local --libdir=lib --openssldir=/etc/ssl -Os
+fi
+make -j2 build_generated
+make -j2 libcrypto.a
+cp libcrypto.a "$P/lib/"
+mkdir -p "$P/include/openssl"
+cp "$W/srcDeps/openssl/include/openssl/"*.h include/openssl/*.h "$P/include/openssl/"

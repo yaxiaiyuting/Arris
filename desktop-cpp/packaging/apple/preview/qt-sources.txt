@@ -1,0 +1,6 @@
+desktop-qtwebsockets https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.addons.qtwebsockets.clang_64/6.12.1-0-202611180803qtwebsockets-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z
+desktop-qtbase https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.clang_64/6.12.1-0-202611180803qtbase-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z
+desktop-qtsvg https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.clang_64/6.12.1-0-202611180803qtsvg-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z
+ios-qtwebsockets https://download.qt.io/online/qtsdkrepository/mac_x64/ios/qt6_6121/qt6_6121_device/qt.qt6.6121.addons.qtwebsockets.ios_device/6.12.1-0-202611180803qtwebsockets-MacOS-MacOS_26-Clang-IOS-IOS_ANY-ARM64-Device.7z
+ios-qtbase https://download.qt.io/online/qtsdkrepository/mac_x64/ios/qt6_6121/qt6_6121_device/qt.qt6.6121.qtforios.device/6.12.1-0-202611180803qtbase-MacOS-MacOS_26-Clang-IOS-IOS_ANY-ARM64-Device.7z
+ios-qtsvg https://download.qt.io/online/qtsdkrepository/mac_x64/ios/qt6_6121/qt6_6121_device/qt.qt6.6121.qtforios.device/6.12.1-0-202611180803qtsvg-MacOS-MacOS_26-Clang-IOS-IOS_ANY-ARM64-Device.7z

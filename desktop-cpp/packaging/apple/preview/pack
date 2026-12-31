@@ -1,0 +1,100 @@
+from pathlib import Path
+import os,sys,subprocess as sp,shutil,plistlib,zipfile,json,tempfile
+W=Path(os.environ['W'])
+A=Path(os.environ['A'])
+template=A/'packaging/apple'
+mode=sys.argv[1]
+ios=mode=='ios'
+if mode not in ('mac','ios','intel'): raise SystemExit('expected mac, ios or intel')
+arch='x86_64' if mode=='intel' else 'arm64'
+os.chdir(W)
+binpath=W/f'build-{mode}'/'linked'/'Arris'
+system='iOS' if ios else 'macOS'
+out=W/(system+('-Intel' if mode=='intel' else '')+'-preview')
+out.mkdir(exist_ok=True)
+payload=out/'Payload' if ios else out
+app=payload/'Arris.app'
+if app.exists():raise SystemExit(f"Output exists: {app}. Use a clean work directory.")
+base=app if ios else app/'Contents'
+resources=base if ios else base/'Resources'
+exe=base/'Arris' if ios else base/'MacOS/Arris'
+resources.mkdir(parents=True)
+exe.parent.mkdir(exist_ok=True)
+shutil.copyfile(binpath,exe);exe.chmod(0o755)
+plist=(template/(system+'.plist.in')).read_text().replace('@PROJECT_VERSION@','1.0.1').replace('@CMAKE_OSX_DEPLOYMENT_TARGET@','18.0' if ios else '14.4')
+with (base/'Info.plist').open('wb') as fp:plistlib.dump(plistlib.loads(plist.encode('utf-8')),fp,fmt=plistlib.FMT_BINARY)
+for file in (template/'icons').glob('*.png' if ios else '*.icns'):shutil.copyfile(file,resources/file.name)
+lic=resources/'Licenses'
+lic.mkdir()
+for file in ['LICENSE','THIRD_PARTY_NOTICES.md']:shutil.copyfile(A/file,lic/file)
+for dep in ['zlib','utfcpp','openssl','taglib']+([] if ios else ['qrencode']):
+ for pattern in ['COPYING*','LICENSE*']:
+  for f in (W/'srcDeps'/dep).glob(pattern):
+   if f.is_file():shutil.copyfile(f,lic/(dep+'-'+f.name))
+shutil.copytree('/usr/share/licenses/qt6-base',lic/'Qt')
+(lic/'Apple-components.txt').write_text(f"""Arris 1.0.1 local {arch if mode=="intel" else "ARM64"} preview
+Based on Arris Desktop (GPL-3.0). The desktop distribution also includes
+notices for platforms and libraries not bundled in this Apple build.
+Qt 6.12.1 (Core, GUI, Widgets, Network, Concurrent, SVG, WebSockets and platform components)
+https://download.qt.io/official_releases/qt/6.12/6.12.1/
+TagLib 2.2.1 https://taglib.org/
+utfcpp https://github.com/nemtrif/utfcpp
+OpenSSL libcrypto 3.5.10 https://github.com/openssl/openssl/
+zlib 1.3.1 https://zlib.net/
+"""+('' if ios else 'libqrencode 4.1.1 https://github.com/fukuchi/libqrencode\n'))
+shutil.copyfile('/usr/share/qt6/translations/qtbase_zh_CN.qm',resources/'qtbase_zh_CN.qm')
+def thin(source,dest):
+ dest.parent.mkdir(parents=True,exist_ok=True)
+ sp.run(['llvm-lipo',source,'-thin',arch,'-output',dest],check=True)
+ dest.chmod(0o755)
+if ios:
+ names=['Core','Network','Widgets','Gui','Svg','WebSockets','Concurrent','OpenGL']
+ merged={}
+ for name in names:
+  f=Path('iqt/lib/Qt'+name+'.framework/PrivacyInfo.xcprivacy')
+  if not f.is_file():continue
+  info=plistlib.loads(f.read_bytes())
+  for item in info.get('NSPrivacyAccessedAPITypes',[]):
+   merged.setdefault(item['NSPrivacyAccessedAPIType'],set()).update(item['NSPrivacyAccessedAPITypeReasons'])
+ privacy={'NSPrivacyAccessedAPITypes':[{'NSPrivacyAccessedAPIType':name,'NSPrivacyAccessedAPITypeReasons':sorted(values)} for name,values in sorted(merged.items())]}
+ (resources/'PrivacyInfo.xcprivacy').write_bytes(plistlib.dumps(privacy))
+else:
+ (base/'PkgInfo').write_bytes(b'APPL????')
+ (resources/'qt.conf').write_text('[Paths]\nPlugins = PlugIns\nTranslations = Resources\n')
+ for module in ['Core','Gui','Widgets','Network','Svg','WebSockets','Concurrent','DBus']:
+  name='Qt'+module
+  src=Path('qt/lib')/(name+'.framework')/'Versions/A'
+  fw=base/'Frameworks'/(name+'.framework')
+  dst=fw/'Versions/A'
+  thin(src/name,dst/name)
+  (dst/'Resources').mkdir()
+  for item in (src/'Resources').iterdir():
+   if item.suffix in ['.plist','.xcprivacy']:shutil.copyfile(item,dst/'Resources'/item.name)
+  (fw/'Versions/Current').symlink_to('A')
+  for item in [name,'Resources']:(fw/item).symlink_to('Versions/Current/'+item)
+ for sub in ['platforms/libqcocoa','imageformats/libqjpeg','imageformats/libqgif','imageformats/libqsvg','imageformats/libqico','styles/libqmacstyle','networkinformation/libqapplenetworkinformation','tls/libqsecuretransportbackend','iconengines/libqsvgicon']:
+  src=Path('qt/plugins')/(sub+'.dylib')
+  dest=base/'PlugIns'/(sub+'.dylib')
+  thin(src,dest)
+  cmds=sp.check_output(['llvm-otool','-l',dest],text=True)
+  if 'path @loader_path/../../lib ' in cmds:
+   sp.run(['llvm-install-name-tool','-rpath','@loader_path/../../lib','@loader_path/../../Frameworks',dest],check=True)
+env={'HOME':str(W/'empty-home'),'PATH':'/usr/bin:/bin','LC_ALL':'C.UTF-8'}
+Path(env['HOME']).mkdir(exist_ok=True)
+with (out/'sign.log').open('w') as log:
+ sp.run([W/'rc/rcodesign','sign','-C','/dev/null','--timestamp-url','none','--digest','sha256',app],stdout=log,stderr=sp.STDOUT,env=env,check=True)
+print('Signed (ad hoc):',app)
+# rcodesign verify attempts to decode the intentionally empty CMS slot in
+# local ad hoc signatures. Retain that result and check the actual CodeDirectory
+# and resource seals separately. Apple policy checks require a real Mac.
+with (out/'rcodesign-verify.log').open('w') as log:
+ status=sp.run([W/'rc/rcodesign','verify','-C','/dev/null',exe],stdout=log,stderr=sp.STDOUT,env=env)
+if status.returncode:
+ print('rcodesign verify exit',status.returncode,(out/'rcodesign-verify.log').read_text()[:250])
+sp.run([sys.executable,template/'verify_preview.py',app,'--arch',arch],check=True)
+file=out/('Arris-1.0.1-'+system+'-'+arch+'-preview.'+('ipa' if ios else 'zip'))
+if file.exists():raise SystemExit(f"Output exists: {file}")
+sp.run(['zip','-qry',file,'Payload' if ios else 'Arris.app'],cwd=out,check=True)
+with zipfile.ZipFile(file) as z:
+ if z.testzip() is not None: raise SystemExit("archive CRC check failed")
+ print(file.name,file.stat().st_size,len(z.namelist()))

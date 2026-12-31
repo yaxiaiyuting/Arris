@@ -41,6 +41,9 @@ public:
     virtual void setSpeed(double speed) = 0; // 0.5..2.0
     virtual double speed() const = 0;
 
+    virtual void setGaplessEnabled(bool) {}
+    virtual void setDirectCnConnection(bool) {}
+    virtual void shutdown() { stop(); }
     virtual void setEqualizer(bool enabled, const std::array<int, 10>& gainsMb) = 0;
 
     virtual PlaybackState state() const = 0;

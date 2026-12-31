@@ -1,0 +1,56 @@
+# Local, SDK-less compile preview. No libraries are fabricated or embedded.
+# Text declarations describe imports from the device's own system libraries.
+import sys, json, subprocess
+from pathlib import Path
+p=sys.argv[1]
+if p not in ('mac','ios','intel'): raise SystemExit('expected mac, ios or intel')
+arch='x86_64' if p=='intel' else 'arm64'
+ios=p=='ios'
+qt=Path('iqt' if ios else 'qt')
+minver='18.0' if ios else '14.4'
+osa='ios' if ios else 'macos'
+out=Path('build-'+p)/'linked'
+out.mkdir(exist_ok=True)
+sub=Path('build-'+p)/'app'
+stage=Path('stage-'+p)/'lib'
+dtype=arch+'-'+osa
+flags=['ld64.lld','-arch',arch,'-arch_errors_fatal','-Z','-syslibroot',str(Path('zig').resolve()),'-platform_version',osa,minver,'26.0','-dead_strip','-no_deduplicate','-x','-no_adhoc_codesign','--error-limit=0','-e','_qt_main_wrapper' if ios else '_main','-o',out/'Arris','-F',qt/'lib']
+flags+=['-map',out/'link.map']
+flags+=['@'+str(sub/'objects')]
+for f in ['Core','Network','WebSockets','Concurrent','Gui','Widgets','Svg']+(['OpenGL'] if ios else []):
+ flags+=['-framework','Qt'+f]
+if ios:
+ flags+=[qt/'lib/libQt6EntryPoint.a']
+ resources=[f for module in ('Widgets','Gui') for f in sorted((qt/'lib/objects-Release').glob(module+'_resources_*/.qt/rcc/qrc_*_init.cpp.o'))]
+ assert len(resources)==6
+ flags+=resources
+ for kind,plugin,lib in [('platforms','QIOSIntegration','qios'),('tls','QSecureTransportBackend','qsecuretransportbackend'),('imageformats','QJpeg','qjpeg'),('imageformats','QSvg','qsvg'),('iconengines','QSvgIcon','qsvgicon'),('networkinformation','QAppleNetworkInformation','qapplenetworkinformation')]:
+  base=qt/'plugins'/kind
+  init,=(base/'objects-Release').glob(plugin+'Plugin_init/*.o')
+  flags.extend([init,base/f'lib{lib}.a'])
+ flags+=sorted((qt/'lib').glob('libQt6Bundled*.a'))
+else:
+ flags+=['-rpath','@executable_path/../Frameworks']
+flags+=[stage/'libtag.a',stage/'libcrypto.a',stage/'libz.a']
+if not ios:flags.append(stage/'libqrencode.a')
+flags+=['iosSystem.tbd' if ios else 'zig/libc/darwin/libSystem.tbd']
+# The three maps are the actual two-level imports selected by the preview build.
+# Use these instead of re-inferring ownership from the installed host frameworks.
+report = ('iOS' if ios else 'macOS') + '-' + arch + '.json'
+refs = json.loads((Path('imports')/report).read_text())
+imports=[]
+for name,syms in refs.items():
+ lib=Path(name).name
+ tbd=out/(lib+'.tbd')
+ tbd.write_text(f"""--- !tapi-tbd
+tbd-version: 4
+targets: [ {dtype} ]
+install-name: '{name}'
+exports:
+  - targets: [ {dtype} ]
+    symbols: {json.dumps(sorted(syms))}
+...
+""")
+ imports.append(tbd)
+subprocess.run([*flags,*imports],check=True)
+print("Linked",p,(out/"Arris").stat().st_size,"bytes")

@@ -21,7 +21,7 @@ QString windowsAppDir() {
     return root.isEmpty() ? QDir::homePath() + QStringLiteral("/AppData/Local/Arris/" ARRIS_APP_ID)
                           : root;
 }
-#else
+#elif !defined(Q_OS_DARWIN)
 QString xdgDir(const char* envVar, const QString& fallbackRelative) {
     const QString env = qEnvironmentVariable(envVar).trimmed();
     if (!env.isEmpty() && QDir::isAbsolutePath(env)) {
@@ -230,7 +230,9 @@ AppSettings AppSettings::fromJson(const QJsonObject& obj) {
 }
 
 QString SettingsStore::configDir() {
-#ifdef Q_OS_WIN
+#if defined(Q_OS_DARWIN)
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/config");
+#elif defined(Q_OS_WIN)
     return windowsAppDir() + QStringLiteral("/config");
 #else
     return xdgDir("XDG_CONFIG_HOME", QStringLiteral("/.config/arris-desktop"));
@@ -238,7 +240,9 @@ QString SettingsStore::configDir() {
 }
 
 QString SettingsStore::dataDir() {
-#ifdef Q_OS_WIN
+#if defined(Q_OS_DARWIN)
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/data");
+#elif defined(Q_OS_WIN)
     return windowsAppDir() + QStringLiteral("/data");
 #else
     return xdgDir("XDG_DATA_HOME", QStringLiteral("/.local/share/arris-desktop"));
@@ -246,7 +250,9 @@ QString SettingsStore::dataDir() {
 }
 
 QString SettingsStore::cacheDir() {
-#ifdef Q_OS_WIN
+#if defined(Q_OS_DARWIN)
+    return QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+#elif defined(Q_OS_WIN)
     return windowsAppDir() + QStringLiteral("/cache");
 #else
     return xdgDir("XDG_CACHE_HOME", QStringLiteral("/.cache/arris-desktop"));

@@ -1,10 +1,18 @@
 # Arris Desktop
 
+## Apple preview
+
+[试装说明](packaging/apple/INSTALL.zh-CN.md) · [源码与构建](packaging/apple/README.md) · [交叉编译与限制](packaging/apple/preview/README.md)
+
+The macOS and iOS packages are experimental ad hoc builds. Launch, signing acceptance, networking and audio on Apple hardware remain unverified.
+
+## Desktop
+
 **Arris** is a native C++20 / Qt 6 music player for Linux and Windows x64. Both builds share the player, music services, library and dark and light themes.
 
 **Windows 10/11 x64** — [运行、构建和打包说明](packaging/windows/README.md). Run `Arris-Setup-x64.exe` for a per-user install, or extract the entire `Arris-Windows-x64.zip` and launch `arris-desktop.exe`.
 
-> Reference Android codebase: `/home/duanjb666/deepseek/arris/repos/Arris-ui-refresh` (read-only).
+> Reference Android codebase: `https://github.com/yaxiaiyuting/Arris` (read-only).
 
 ## Features
 
@@ -68,7 +76,7 @@ sudo dnf install -y \
 
 ## Build, Test, and Install on Linux
 
-From `/home/duanjb666/deepseek/arris/desktop-cpp`:
+From `desktop-cpp`:
 
 ```bash
 # Configure

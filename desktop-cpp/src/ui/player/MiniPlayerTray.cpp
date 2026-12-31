@@ -527,6 +527,9 @@ MiniPlayerTray::MiniPlayerTray(ThemeManager* theme, QWidget* parent)
     });
 
     rightLay->addWidget(m_eqBtn);
+#ifdef Q_OS_MACOS
+    m_eqBtn->hide();
+#endif
     rightLay->addWidget(m_desktopLyricsBtn);
     rightLay->addWidget(m_lyricsBtn);
     rightLay->addWidget(m_queueBtn);

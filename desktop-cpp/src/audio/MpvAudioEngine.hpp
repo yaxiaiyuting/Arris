@@ -45,16 +45,16 @@ public:
 
     /// Toggle gapless audio ("weak" when enabled to preserve Hi-Res/Dolby stream
     /// sample rates and channel layouts across tracks; "no" when disabled).
-    void setGaplessEnabled(bool enabled);
+    void setGaplessEnabled(bool enabled) override;
     bool gaplessEnabled() const noexcept { return m_gaplessEnabled; }
 
     /// Bypass system HTTP proxy for CN audio CDNs when enabled (default: true).
-    void setDirectCnConnection(bool direct);
+    void setDirectCnConnection(bool direct) override;
     bool directCnConnection() const noexcept { return m_directCnConnection; }
 
     /// Cleanly and promptly shuts down libmpv without blocking on network streams.
     /// Idempotent; safe to call explicitly on app quit and from destructor.
-    void shutdown();
+    void shutdown() override;
 
     /// Returns true if the URI refers to a local file path or file:// URL.
     static bool isLocalUri(const QString& uri);

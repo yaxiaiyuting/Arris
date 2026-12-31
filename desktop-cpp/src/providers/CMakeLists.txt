@@ -14,11 +14,16 @@ add_library(arris_providers STATIC
     OfflineAudioCache.cpp
     TogetherClient.hpp
     TogetherClient.cpp
-    DesktopUpdater.hpp
-    DesktopUpdater.cpp
     ProviderManager.hpp
     ProviderManager.cpp
 )
+
+if(NOT IOS)
+    target_sources(arris_providers PRIVATE
+        DesktopUpdater.hpp
+        DesktopUpdater.cpp
+    )
+endif()
 
 target_include_directories(arris_providers PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/..

@@ -859,6 +859,9 @@ void SearchPage::buildUi() {
     m_recognizeBtn->setToolTip(QStringLiteral("听歌识曲"));
     connect(m_recognizeBtn, &QPushButton::clicked, this, &SearchPage::recognizeRequested);
     searchBarRow->addWidget(m_recognizeBtn, 0, Qt::AlignVCenter);
+#ifdef Q_OS_MACOS
+    m_recognizeBtn->hide();
+#endif
 
     innerLay->addLayout(searchBarRow);
 

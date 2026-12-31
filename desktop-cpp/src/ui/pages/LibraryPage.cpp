@@ -324,6 +324,8 @@ void LibraryPage::buildUi() {
         hl->addWidget(m_importChevron);
     }
 
+    shortcutRow->addWidget(importCard, 1);
+#ifndef Q_OS_MACOS
     auto* recognizeCard = new TintedShortcutCard(
         m_theme,
         TintedShortcutCard::Tone::WarmPlum,
@@ -351,8 +353,8 @@ void LibraryPage::buildUi() {
         hl->addWidget(m_recognizeChevron);
     }
 
-    shortcutRow->addWidget(importCard, 1);
     shortcutRow->addWidget(recognizeCard, 1);
+#endif
     contentLayout->addLayout(shortcutRow);
 
     // Segmented Tabs (exact Arris order)

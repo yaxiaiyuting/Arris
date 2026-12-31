@@ -43,7 +43,9 @@ QColor argb(uint32_t hex) noexcept {
 } // namespace
 
 ThemeManager::ThemeManager(QObject* parent) : QObject(parent) {
-#ifdef Q_OS_WIN
+#ifdef Q_OS_MACOS
+    m_fontFamilies = QStringLiteral(R"("PingFang SC", "Helvetica Neue", sans-serif)");
+#elif defined(Q_OS_WIN)
     // Resolve the CJK face during theme setup so the first painted playlist
     // does not have to discover the font database and substitute missing faces.
     m_fontFamilies = QStringLiteral(R"("Segoe UI", sans-serif)");

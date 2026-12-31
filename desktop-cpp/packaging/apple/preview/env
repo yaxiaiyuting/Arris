@@ -1,0 +1,14 @@
+set -euo pipefail
+: "${W:?}" "${A:?}"
+[[ "$1" =~ ^(mac|intel|ios)$ ]] || { echo "expected mac, intel or ios" >&2; exit 2; }
+export platform=$1
+if [[ "$platform" = ios ]]; then
+  export tgt=arm64-apple-ios18.0 ossl=ios64-xcrun QTDIR="$W/iqt" minver=18.0 targetos=ios
+elif [[ "$platform" = intel ]]; then
+  export tgt=x86_64-apple-macos14.4 ossl=darwin64-x86_64 QTDIR="$W/qt" minver=14.4 targetos=macos
+else
+  export tgt=arm64-apple-macos14.4 ossl=darwin64-arm64 QTDIR="$W/qt" minver=14.4 targetos=macos
+fi
+export P="$W/stage-$platform" b="$W/build-$platform"
+export CC="$W/$platform-cc" CXX="$W/$platform-cxx" AR=llvm-ar RANLIB=llvm-ranlib
+mkdir -p "$P/lib" "$P/include" "$b"
