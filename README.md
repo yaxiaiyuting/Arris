@@ -108,22 +108,22 @@
 
 ---
 
-## 🌿 发布通道（主线 / LTS）
+## 🌿 发布通道
 
-按 Linux 内核那套分线：**同一时间只维护两条线**，各自独立发版，互不打扰。
+四条线各自维护版本号、发布标签和更新节奏。有新版本的线单独发布。GitHub 的 **Latest** 固定留给 Android 主线。
 
-| 通道 | 版本线 | 最低系统 | 在哪看 | 更新策略 |
-|---|---|---|---|---|
-| **主线 mainline** | `3.8.x` 起 | **Android 10（minSdk 29）** | Releases 里按版本号排列，最新一条带 `Latest` 徽章 | 每个版本一个 Release；功能与修复都进这条 |
-| **LTS 长期维护** | `3.7.x` | **Android 7.0（minSdk 24）** | 按版本发布 `v3.7.x-gpl`，**不占 Latest** | 以设备兼容和正确性修复为主 |
+| 发布线 | 版本标签 | 系统 | 获取方式 |
+|---|---|---|---|
+| Android 主线 | `vX.Y.Z-gpl`，3.8 起 | Android 10+ | [最新版 APK](https://arris.de5.net/get/latest.apk) · [GitHub Latest](https://github.com/yaxiaiyuting/Arris/releases/latest) |
+| Linux / Windows 桌面 | `desktop-vX.Y.Z` | Windows 10/11 x64、Win7 SP1 x64 Legacy、Linux x86-64-v3 | [桌面版 1.0.1](https://github.com/yaxiaiyuting/Arris/releases/tag/desktop-v1.0.1) · [更新接口](https://arris.de5.net/api/desktop/latest) |
+| Android LTS | `v3.7.X-gpl` | Android 7.0+ | [最新 LTS APK](https://arris.de5.net/get/lts-latest.apk) · [版本记录](https://github.com/yaxiaiyuting/Arris/releases/tag/v3.7.38-gpl) |
+| Apple | `apple-vX.Y.Z-preview.N` | iOS / iPadOS 18+、macOS 14.4+（Intel / Apple 芯片） | [1.0.1 Preview 1](https://github.com/yaxiaiyuting/Arris/releases/tag/apple-v1.0.1-preview.1) · [iOS 扫码安装和应用源](docs/ios/README.md) |
 
-规则：
+- Android 主线和 LTS 各自检查更新。LTS 侧重兼容性与正确性修复。系统声音识曲需要 Android 10 的采集接口。
+- Windows 桌面包未签名，Win7 用户请选择 Legacy。Arch 安装包在桌面发布页单独下载。Linux 的系统库要求见发布页。
+- Apple 是临时签名的实验预览版，未验证真机启动。iOS 需个人重签，试装前请阅读限制。各平台的发布与验证步骤见[发版清单](docs/RELEASE.md)。
 
-- LTS 以兼容性和正确性修复为主。3.7.36 同时回移了 Android 7 可用的每日推荐歌单。系统声音识曲依赖 Android 10 的采集接口，随主线发布。
-- 应用内检查更新按通道筛选。主线选择主线 APK，LTS 选择 3.7.x APK。
-- 各正式版有固定的 GitHub Release 和官网版本直链。官网的 LTS 滚动链接提供最新的 3.7.x APK。
-
-直链（永远指向各自通道的最新）：
+Android 的固定下载地址如下。
 
 ```
 https://arris.de5.net/get/latest.apk        主线最新（支持 Range：断点续传 / 多线程）

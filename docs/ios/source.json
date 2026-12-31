@@ -1,0 +1,45 @@
+{
+  "name": "Arris · Apple 预览版",
+  "identifier": "net.de5.arris.preview.source",
+  "sourceURL": "https://raw.githubusercontent.com/yaxiaiyuting/Arris/master/docs/ios/source.json",
+  "subtitle": "Arris 官方仓库的 iOS 试验包",
+  "description": "仅包含 Arris 的 iOS 预览版。个人重签、真机启动和后台播放仍待验证。",
+  "iconURL": "https://raw.githubusercontent.com/yaxiaiyuting/Arris/apple-v1.0.1-preview.1/desktop-cpp/packaging/apple/icons/AppIcon60%403x.png",
+  "website": "https://github.com/yaxiaiyuting/Arris/releases/tag/apple-v1.0.1-preview.1",
+  "tintColor": "256B53",
+  "apps": [
+    {
+      "name": "Arris",
+      "bundleIdentifier": "net.de5.arris.mobile",
+      "developerName": "Arris contributors",
+      "subtitle": "音乐播放器 · Apple 预览版",
+      "localizedDescription": "Qt 与 AVFoundation 构建的音乐播放器预览版。可试用本地曲库、队列、歌词和收藏。仅供个人测试，可能无法启动。请先备份曲库。",
+      "iconURL": "https://raw.githubusercontent.com/yaxiaiyuting/Arris/apple-v1.0.1-preview.1/desktop-cpp/packaging/apple/icons/AppIcon60%403x.png",
+      "tintColor": "256B53",
+      "versions": [
+        {
+          "version": "1.0.1",
+          "buildVersion": "1.0.1",
+          "marketingVersion": "1.0.1 Preview 1",
+          "date": "2026-12-31",
+          "localizedDescription": "1.0.1 Preview 1 · iOS 18 起。临时签名，需个人重签。尚未通过 Apple 官方签名与真机启动验证。",
+          "downloadURL": "https://github.com/yaxiaiyuting/Arris/releases/download/apple-v1.0.1-preview.1/Arris-1.0.1-iOS-arm64-preview.ipa",
+          "size": 9354573,
+          "minOSVersion": "18.0",
+          "sha256": "a430050a636f1ca1ee12480bcbbfa398ce91e6d761fe55fa7b4b457bf74c630a",
+          "buildNumber": "1.0.1"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      },
+      "version": "1.0.1",
+      "versionDate": "2026-12-31",
+      "versionDescription": "1.0.1 Preview 1 · iOS 18 起。临时签名，需个人重签。尚未通过 Apple 官方签名与真机启动验证。",
+      "downloadURL": "https://github.com/yaxiaiyuting/Arris/releases/download/apple-v1.0.1-preview.1/Arris-1.0.1-iOS-arm64-preview.ipa",
+      "size": 9354573
+    }
+  ],
+  "news": []
+}

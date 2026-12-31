@@ -29,9 +29,8 @@ fs.writeFileSync(path.join(dlDir, 'manifest.json'), JSON.stringify({ files }, nu
 // 别名 → (tag, 资产名)：给 Worker 的「国内 302 到 Gitee」用。
 // 之前那版在请求里现场打 GitHub/i自调 /api/releases，撞限流就**静默不跳转**（表现为"别名还是慢"）。
 // 部署时算好、运行时零 subrequest，行为才是确定的。
-// LTS 用**一个常驻 release** 承载后续所有版本：每版把 tag 换到当前版本、资产随版本替换。
-// 所以 lts-latest.apk 的跳转 tag 就等于最新 LTS 版本自己的 tag（v<版本>-gpl），
-// 不需要手工维护常量 —— 换 tag 之后重跑本脚本即自动跟上。
+// 每个版本都有固定标签。脚本只更新 latest.apk 和 lts-latest.apk 的下载映射。
+// 历史的 lts-3.7 仍可读取，后续 LTS 使用 v3.7.X-gpl。桌面与 Apple 不进入 APK 列表。
 const aliases = {};
 const pick = (file) => files.find((f) => f === file);
 const versioned = files.filter((f) => /^Arris-v\d/.test(f));
