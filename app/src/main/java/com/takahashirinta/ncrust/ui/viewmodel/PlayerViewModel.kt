@@ -35,6 +35,8 @@ import com.takahashirinta.ncrust.account.classifyPlayback
 import com.takahashirinta.ncrust.cache.OfflineAudioCache
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.cache.OfflineUrlStore
+import com.takahashirinta.ncrust.network.AppForegroundTracker
+import com.takahashirinta.ncrust.network.AppHttp
 import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.player.QualityAssessment
 import com.takahashirinta.ncrust.player.QualityLadder
@@ -75,6 +77,7 @@ import com.takahashirinta.ncrust.player.AutoSkipGuard
 import com.takahashirinta.ncrust.player.FailureKind
 import com.takahashirinta.ncrust.player.GuardAction
 import com.takahashirinta.ncrust.player.PlayOrigin
+import com.takahashirinta.ncrust.player.MediaHttp
 import com.takahashirinta.ncrust.player.PlaybackFailure
 import com.takahashirinta.ncrust.player.PlaybackService
 import com.takahashirinta.ncrust.player.QualityCeilingMemory
@@ -300,12 +303,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val recovery = com.takahashirinta.ncrust.player.PlaybackRecoveryGate(networkObserver.snapshot())
     private var bufferingWatch: Job? = null
 
+    // TLS close_notify and DNS cleanup must finish off the main thread before the retry.
+    private suspend fun refreshPlaybackNetwork(newRoute: Boolean) = withContext(Dispatchers.IO) {
+        if (newRoute) SongUrlFetcher.onNetworkRouteChanged()
+        else com.takahashirinta.ncrust.network.DnsCache.clear()
+        AppHttp.evictIdleConnections()
+        RetrofitClient.evictIdleConnections()
+        MediaHttp.evictIdleConnections()
+    }
+
     /** No retry can survive a pause or a newer selection, including a default-route change. */
     private fun recoverCurrentRequest(resetBudget: Boolean) {
         val saved = latestRetryRequest?.takeIf {
             recovery.needsRecovery(isBuffering.value) && it.track == currentTrack && playGate.isCurrent(it.revision)
         } ?: return
-        if (!NetworkAvailability.isOnline(getApplication())) return
+        if (!recovery.online || !NetworkAvailability.isOnline(getApplication())) return
         if (resetBudget) urlRetryGate.onUserAction()
         if (!urlRetryGate.requestRetry(android.os.SystemClock.elapsedRealtime())) {
             recovery.failed(true)
@@ -315,8 +327,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         val position = if (recovery.resolving || recovery.waiting) saved.positionMs else currentPosition.value
         preloadCache.remove(saved.track.id)
-        SongUrlFetcher.onNetworkRouteChanged()
-        RetrofitClient.evictConnections()
+        if (!resetBudget) RetrofitClient.evictConnections()
         playSong(saved.track.id, saved.title, saved.artist, saved.artwork, lastRequestedLevel,
             saved.track.source.key, saved.track.sourceId, saved.track.mediaId,
             position, PlayOrigin.QUALITY_RETRY, saved.privilege)
@@ -720,37 +731,26 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val STALE_NETEASE_LYRICS = NeteaseLyrics("", "", "", "", authoritative = false)
 
     init {
-        // 回到前台就刷新（v3.7.17）：离开 ≥10s 后回来先热一遍当前曲目的链路。
         viewModelScope.launch {
-            com.takahashirinta.ncrust.network.AppForegroundTracker.events.collect { idleMs ->
-                if (idleMs < com.takahashirinta.ncrust.network.AppForegroundTracker.IDLE_CLEANUP_MS) return@collect
-                SongUrlFetcher.onNetworkRouteChanged()
-                com.takahashirinta.ncrust.player.MediaHttp.evict()
-                recoverCurrentRequest(resetBudget = true)
-                if (!isBuffering.value && !isPlaying.value) {
-                    val key = currentTrack
-                    if (key != null) {
-                        val id = key.id
-                        runCatching { SongUrlFetcher.fetch(id) }
-                            .onSuccess { Log.i("PlayerViewModel", "foreground refresh songId=$id ok") }
-                            .onFailure { Log.i("PlayerViewModel", "foreground refresh songId=$id failed: ${it.javaClass.simpleName}") }
-                    }
-                }
+            AppForegroundTracker.events.collectLatest { idleMs ->
+                if (idleMs < AppForegroundTracker.IDLE_CLEANUP_MS) return@collectLatest
+                val revision = playGate.current
+                refreshPlaybackNetwork(newRoute = false)
+                // Healthy audio, a pending user selection and an explicit pause all survive resume.
+                if (playGate.isCurrent(revision) && recovery.waiting) recoverCurrentRequest(resetBudget = true)
             }
         }
         viewModelScope.launch {
             networkObserver.changes().collectLatest { route ->
-                val usableChange = recovery.networkChanged(route)
-                if (usableChange) {
-                    delay(500L) // Coalesce Wi-Fi/mobile handover callbacks, never each capabilities update.
-                    SongUrlFetcher.onNetworkRouteChanged()
-                    RetrofitClient.evictConnections()
-                    com.takahashirinta.ncrust.player.MediaHttp.evict()
-                    // 代理开关会切换 fake-ip / 真实 IP 两套解析结果，JVM 缓存不会自动失效。
-                    // 不清掉的话，关掉代理后取链仍会往假地址上连 —— 未缓存的歌直接放不出来。
-                    com.takahashirinta.ncrust.network.DnsCache.clear()
-                    recoverCurrentRequest(resetBudget = true)
-                }
+                val revision = playGate.current
+                recovery.updateRoute(route, onChange = { refreshing ->
+                    if (!refreshing && !route.online) {
+                        playbackRetries.cancel()
+                        bufferingWatch?.cancel()
+                    }
+                }, refresh = { refreshPlaybackNetwork(newRoute = true) }, onReady = {
+                    if (playGate.isCurrent(revision)) recoverCurrentRequest(resetBudget = true)
+                })
             }
         }
 
@@ -2023,12 +2023,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun fetchUrlOfflineFirst(ref: SongItem, level: String): ResolveOutcome {
         val app = getApplication<Application>()
         val songId = ref.id
+        recovery.awaitRouteRefresh()
         return com.takahashirinta.ncrust.player.resolveOfflineFirst(
-            online = NetworkAvailability.isOnline(app),
+            online = recovery.online && NetworkAvailability.isOnline(app),
             source = TrackKey.of(ref.source, ref.id).source,
             offline = { recallOfflineCache(songId, level) },
             network = {
                 val outcome = SourceRouter.resolveUrlOutcome(ref, level)
+                currentCoroutineContext().ensureActive()
                 outcome.result?.let { ResolveOutcome.ok(OfflineUrlStore.rememberResult(app, it)) } ?: outcome
             },
         )
@@ -2060,7 +2062,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         recovery.failed(networkFailure)
         isBuffering.value = false
         if (networkFailure) {
-            if (!NetworkAvailability.isOnline(getApplication())) {
+            if (!recovery.online || !NetworkAvailability.isOnline(getApplication())) {
                 stopForQualityFailure(songId, "等待网络恢复")
             } else if (urlRetryGate.requestRetry(android.os.SystemClock.elapsedRealtime())) {
                 schedulePlaybackRetry(songId, requested, UrlRetryGate.MIN_INTERVAL_MS)

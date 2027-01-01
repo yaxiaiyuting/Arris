@@ -1,5 +1,6 @@
 package com.takahashirinta.ncrust.player
 
+import android.net.NetworkCapabilities
 import com.takahashirinta.ncrust.network.PlaybackNetworkRoute
 import com.takahashirinta.ncrust.source.MusicSource
 import kotlinx.coroutines.*
@@ -74,6 +75,14 @@ class PlaybackNetworkRecoveryTest {
         assertTrue(gate.resolving)
         assertTrue(gate.needsRecovery(false))
     }
+    @Test fun pausedSelectionCanResolveWithoutArmingAutomaticRecovery() {
+        val gate = PlaybackRecoveryGate(wifi)
+        gate.begin(wanted = false)
+        assertTrue(gate.resolving)
+        assertFalse(gate.needsRecovery(true))
+        gate.resolved()
+        assertFalse(gate.needsRecovery(true))
+    }
     @Test fun copyrightOrAuthenticationFailureDoesNotAutoResumeAfterHandover() {
         val gate = PlaybackRecoveryGate(wifi)
         gate.begin(); gate.failed(false)
@@ -111,6 +120,14 @@ class PlaybackNetworkRecoveryTest {
         assertFalse(gate.networkChanged(PlaybackNetworkRoute(3L, true, 2)))
     }
 
+    @Test fun aServiceLookupDoesNotTreatValidationAloneAsAReplacementRoute() {
+        val network = wifi.copy(capabilities = 1 shl NetworkCapabilities.TRANSPORT_WIFI)
+        assertTrue(network.isSameDefaultRoute(network.copy(capabilities = network.capabilities or (1 shl 16))))
+        assertFalse(network.isSameDefaultRoute(network.copy(id = mobile.id)))
+        assertFalse(network.isSameDefaultRoute(network.copy(capabilities = 1 shl NetworkCapabilities.TRANSPORT_CELLULAR)))
+        assertFalse(network.isSameDefaultRoute(network.copy(online = false)))
+    }
+
     @Test fun newNetworkAndNewSongDoNotInheritAnOldRequestsRetryTimer() {
         val retry = UrlRetryGate()
         retry.onNewSong("A")
@@ -127,4 +144,17 @@ class PlaybackNetworkRecoveryTest {
         assertFalse(retry.requestRetry(1))
     }
 
+
+    @Test fun lookupWaitsForNetworkCleanupButAnOfflineCallbackReleasesIt() = runBlocking {
+        val gate = PlaybackRecoveryGate(wifi)
+        val refresh = launch(start = CoroutineStart.UNDISPATCHED) {
+            gate.updateRoute(mobile, onChange = {}, refresh = { awaitCancellation() }, onReady = { fail() })
+        }
+        val preload = async(start = CoroutineStart.UNDISPATCHED) { gate.awaitRouteRefresh() }
+        assertFalse(preload.isCompleted)
+        refresh.cancelAndJoin()
+        gate.updateRoute(offline, onChange = {}, refresh = { fail() }, onReady = { fail() })
+        withTimeout(1_000) { preload.await() }
+        assertFalse(gate.online)
+    }
 }
