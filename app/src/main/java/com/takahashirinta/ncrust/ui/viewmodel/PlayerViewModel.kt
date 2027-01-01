@@ -327,6 +327,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val saved = latestRetryRequest?.takeIf {
             recovery.needsRecovery(isBuffering.value) && it.track == currentTrack && playGate.isCurrent(it.revision)
         } ?: return
+        if (!recovery.resolving && !recovery.waiting) {
+            val service = PlaybackService.instance ?: return
+            if (service.playingTrackKey() != saved.track || !service.isActivelyBuffering()) return
+            if (service.shouldWaitForLoad()) return
+        }
         if (!recovery.online || !NetworkAvailability.isOnline(getApplication())) return
         if (resetBudget) urlRetryGate.onUserAction()
         if (!urlRetryGate.requestRetry(android.os.SystemClock.elapsedRealtime())) {
@@ -349,7 +354,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val epoch = playGate.current
         bufferingWatch = viewModelScope.launch {
             delay(12_000L)
-            if (playGate.isCurrent(epoch) && isBuffering.value) recoverCurrentRequest(resetBudget = false)
+            while (playGate.isCurrent(epoch) && isBuffering.value && recovery.wanted) {
+                val service = PlaybackService.instance ?: return@launch
+                if (!service.isActivelyBuffering() || service.playingTrackKey() != currentTrack) return@launch
+                // Media3 may be retrying the same byte range. Refreshing the URL here would
+                // repeatedly destroy a valid partial buffer during a short outage.
+                if (!service.shouldWaitForLoad()) {
+                    recoverCurrentRequest(resetBudget = false)
+                    return@launch
+                }
+                delay(2_000L)
+            }
         }
     }
 
@@ -752,7 +767,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
+            var previous = networkObserver.snapshot()
             networkObserver.changes().collectLatest { route ->
+                if (!previous.isSameDefaultRoute(route)) PlaybackService.instance?.networkRouteChanged()
+                previous = route
                 val revision = playGate.current
                 recovery.updateRoute(route, onChange = { refreshing ->
                     if (!refreshing && !route.online) {
@@ -927,7 +945,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         // v2.2.1 · P0：回调现在带失败描述（errorCode + cause），重试策略由
         // [QualityRetryGuard] 决定 —— 单调、去重、有上限、带音频焦点节流。
         // 回调在主线程；仅把带归属的延迟任务交给统一重试调度器。
-        PlaybackService.onPlaybackError = { sid, failure, url ->
+        PlaybackService.onPlaybackError = playbackError@{ sid, failure, url, failedTrack, positionMs ->
+            if (failedTrack != null && failedTrack != currentTrack) return@playbackError
+            if (failedTrack != null && recovery.wanted && !recovery.resolving) {
+                currentPosition.value = positionMs
+                latestRetryRequest = latestRetryRequest?.copy(positionMs = positionMs)
+            }
             // v2.5.4 · C：兜底曲目的失败计数（同样只对兜底 id 生效，内部短路去重）。
             QqProbeCounters.onPlaybackFailure(sid, currentTrack?.sourceId)
             handlePlaybackError(sid, failure, url)

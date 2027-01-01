@@ -188,4 +188,15 @@ class OfflineUrlUsabilityTest {
             )
         )
     }
+
+    @Test
+    fun transientHttpFailureDoesNotDisqualifyTheOfflineCopy() {
+        val status = failure("ERROR_CODE_IO_BAD_HTTP_STATUS")
+        listOf(408, 409, 425, 429, 500, 503).forEach {
+            assertFalse(poisonsOfflineUrl(status.copy(httpResponseCode = it)))
+        }
+        listOf(403, 404, 410).forEach {
+            assertTrue(poisonsOfflineUrl(status.copy(httpResponseCode = it)))
+        }
+    }
 }

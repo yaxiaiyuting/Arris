@@ -105,6 +105,7 @@ data class PlaybackFailure(
     val errorCodeName: String,
     val causeClass: String?,
     val causeMessage: String?,
+    val httpResponseCode: Int? = null,
 ) {
     /** media3 的 `PlaybackException.ERROR_CODE_*` 是 int，这里只做「是不是 IO 类」的粗判。 */
     val looksLikeSource: Boolean
@@ -130,6 +131,7 @@ data class PlaybackFailure(
  * 调用方据此把 SINK 挡在外面。
  */
 internal fun poisonsOfflineUrl(failure: PlaybackFailure): Boolean {
+    if (failure.httpResponseCode?.let(PlaybackLoadPolicyRules::isTransientStatus) == true) return false
     val code = failure.errorCodeName.uppercase()
     if (code.startsWith("ERROR_CODE_PARSING")) return true
     if (code in serverRejectedUrlCodes) return true

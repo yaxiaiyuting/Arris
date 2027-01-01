@@ -18,9 +18,14 @@ import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.cache.OfflineUrlStore
 import com.takahashirinta.ncrust.network.NetworkAvailability
 import com.takahashirinta.ncrust.ui.viewmodel.PlayerViewModel
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,12 +67,16 @@ class LtsPlaybackEntryTest {
     }
 
     // PCM silence, mono 16 bit at 8 kHz. The cache is populated exactly as for a fully read stream.
-    private fun seedCache() {
+    private fun silence(): ByteArray {
         val size = 40 * 8_000 * 2
-        val wav = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
+        return ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray())
             .putInt(16).putShort(1).putShort(1).putInt(8_000).putInt(16_000)
             .putShort(2).putShort(16).put("data".toByteArray()).putInt(size).array()
+    }
+
+    private fun seedCache() {
+        val wav = silence()
         val cache = OfflineAudioCache.get(context)
         val key = OfflineKeys.key(id, level)
         val hole = cache.startReadWrite(key, 0L, wav.size.toLong())
@@ -148,12 +157,81 @@ class LtsPlaybackEntryTest {
                 assertTrue(main { PlaybackService.instance?.offersPause() == false })
             }
         } finally {
-            context.stopService(PlaybackCommands.intent(context))
-            OfflineAudioCache.removeSong(context, id)
-            PlaybackStateManager.clearSongPositions(context, listOf(id, id + 1))
-            PlaybackStateManager.clearState(context)
-            // The runner can kill the process before apply() has persisted the cleanup.
-            check(context.getSharedPreferences("ncrust_playback_state", 0).edit().commit())
+            cleanUp()
         }
+    }
+
+    @Test
+    fun pausedDuringHttpRetryDoesNotStartOnLateBody() {
+        assumeFalse("Requires offline test emulator", NetworkAvailability.isOnline(context))
+        assumeFalse("Requires an empty test profile", PlaybackStateManager.hasState(context))
+        val bytes = silence()
+        val secondRequest = CountDownLatch(1)
+        val releaseBody = CountDownLatch(1)
+        val worker = Executors.newSingleThreadExecutor()
+        val server = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 15_000 }
+        val response = worker.submit<Long> {
+            var firstMs = 0L
+            var retryMs = 0L
+            repeat(2) { attempt ->
+                server.accept().use { socket ->
+                    socket.soTimeout = 5_000
+                    val reader = socket.getInputStream().bufferedReader()
+                    while (!reader.readLine().isNullOrEmpty()) { /* consume headers */ }
+                    val out = socket.getOutputStream()
+                    if (attempt == 0) {
+                        firstMs = SystemClock.elapsedRealtime()
+                        out.write("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    } else {
+                        retryMs = SystemClock.elapsedRealtime() - firstMs
+                        secondRequest.countDown()
+                        check(releaseBody.await(15, TimeUnit.SECONDS))
+                        out.write(("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\n" +
+                            "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray())
+                        out.write(bytes)
+                    }
+                }
+            }
+            retryMs
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                val local = OfflineKeys.withKey("http://127.0.0.1:${server.localPort}/stream.wav", id, level)
+                context.startService(PlaybackCommands.intent(context).apply {
+                    putExtra("songId", id)
+                    putExtra("url", local)
+                    putExtra("title", "Local retry")
+                    putExtra("playRevision", playRequestGeneration.current)
+                })
+                assertTrue("transient failure must retry", secondRequest.await(12, TimeUnit.SECONDS))
+                assertTrue(main { PlaybackService.instance?.isActivelyBuffering() == true })
+                press("暂停")
+                await("buffering paused") { PlaybackService.instance?.offersPause() == false }
+                releaseBody.countDown()
+                assertTrue("retry must be delayed", response.get(12, TimeUnit.SECONDS) >= 800)
+                await("silent body prepared") {
+                    PlaybackService.instance?.player?.playbackState == androidx.media3.common.Player.STATE_READY
+                }
+                assertFalse(main { checkNotNull(PlaybackService.instance).player.playWhenReady })
+                press("播放")
+                await("resumed by user") { PlaybackService.instance?.player?.isPlaying == true }
+                press("暂停")
+                await("end of test pause") { PlaybackService.instance?.offersPause() == false }
+            }
+        } finally {
+            releaseBody.countDown()
+            server.close()
+            worker.shutdownNow()
+            cleanUp()
+        }
+    }
+
+    private fun cleanUp() {
+        context.stopService(PlaybackCommands.intent(context))
+        OfflineAudioCache.removeSong(context, id)
+        PlaybackStateManager.clearSongPositions(context, listOf(id, id + 1))
+        PlaybackStateManager.clearState(context)
+        // The runner can kill the process before apply() has persisted the cleanup.
+        check(context.getSharedPreferences("ncrust_playback_state", 0).edit().commit())
     }
 }

@@ -52,7 +52,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import com.takahashirinta.ncrust.network.NetworkAvailability
+import java.io.IOException
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
@@ -87,6 +91,7 @@ import com.takahashirinta.ncrust.library.LibraryManager
 import com.takahashirinta.ncrust.network.CoverUrls
 import com.takahashirinta.ncrust.network.PlaylistApi
 import com.takahashirinta.ncrust.network.SongItem
+import com.takahashirinta.ncrust.source.TrackKey
 import com.takahashirinta.ncrust.source.MusicSource
 import com.takahashirinta.ncrust.source.musicSource
 import com.takahashirinta.ncrust.ui.i18n.getSavedLanguageCode
@@ -220,7 +225,7 @@ class PlaybackService : MediaLibraryService() {
         // v3.7.38：第三个参数是**实际起播的那条 URL**（离线兜底的可播状态需要它）。
         // 只报到「档位」是不够的：同一个档位上的 URL 每 20 分钟就换一条，而失败的结论
         // 只对**这一条**成立 —— 见 `OfflineUrlStore.setPlaybackUsable` 的 KDoc。
-        var onPlaybackError: ((Long, PlaybackFailure, String?) -> Unit)? = null
+        var onPlaybackError: ((Long, PlaybackFailure, String?, TrackKey?, Long) -> Unit)? = null
         /**
          * 一次曲目过渡（AUTO / 手动 setMediaItem / 系统媒体控件 / 车机 seek）完成。
          *
@@ -338,8 +343,8 @@ class PlaybackService : MediaLibraryService() {
     private var pendingNextArtworkBitmap: Bitmap? = null
     private var artworkPreloadGeneration = 0
 
-    /** 低内存档阈值：≤3.5GB 视为低配（覆盖 2GB / 3GB 机型，4GB 及以上不降级）。 */
-    private val LOW_RAM_TOTAL_BYTES = 3_500L * 1024 * 1024 * 1024
+    private val loadRetry = PlaybackLoadRetry()
+    @Volatile private var waitingForAudio = false
 
     /**
      * B3-3 / 上游 f5593a8：音频 offload（硬件直通解码，低功耗路径）能力探测。
@@ -497,37 +502,17 @@ class PlaybackService : MediaLibraryService() {
             .build()
     }
 
-    /**
-     * 按设备**物理内存**分档的缓冲策略（B3-1）。
-     *
-     * 背景：默认 LoadControl 在重缓冲后仅攒 5s 就续播，网络略慢于码率时会「播一点断一点」，
-     * 所以此前把目标缓冲拉到了 30–60s。但峰值缓冲正是播放器常驻内存的主要来源：
-     * 无损 FLAC 按 ~1000 kbps 估算约 125 KB/s，60s 峰值 ≈ 7.5 MB，30s ≈ 3.7 MB。
-     *
-     * 3 GB 机型（如三星 S6 G9209）在系统内存紧张时更早被回收，因此对低内存档把峰值缓冲
-     * 减半；重缓冲续播阈值只从 15s 降到 12s —— 仍足以跨过弱网抖动，不至于退回
-     * 「播一点断一点」。
-     *
-     * 判定用 totalMem 而非 isLowRamDevice：Android 只对 ≤1GB 机型置 low-ram 标志，
-     * 3GB 机型不会被标记，达不到本次优化目标。
-     */
+    // RAM changes the read-ahead ceiling. Both profiles keep LTS's effective 2 s / 12 s thresholds.
     private fun buildLoadControl(): LoadControl {
         val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
         val memInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-        val lowRamProfile = memInfo.totalMem in 1..LOW_RAM_TOTAL_BYTES
+        val profile = PlaybackBufferProfile.forMemory(memInfo.totalMem)
         Log.i(
             "PlaybackService",
-            "LoadControl profile=" + (if (lowRamProfile) "low" else "default") +
-                " totalMem=" + memInfo.totalMem / (1024 * 1024) + "MB"
+            "LoadControl profile=" + (if (profile == PlaybackBufferProfile.LOW) "low" else "default") +
+                " totalMem=" + memInfo.totalMem / (1024 * 1024) + "MiB"
         )
-        val builder = DefaultLoadControl.Builder()
-        return if (lowRamProfile) {
-            // 低内存档：峰值缓冲 60s → 30s（常驻大致减半），续播阈值 15s → 12s。
-            builder.setBufferDurationsMs(15_000, 30_000, 2_000, 12_000).build()
-        } else {
-            // 常规档：保持既有的弱网优化配置不变。
-            builder.setBufferDurationsMs(30_000, 60_000, 2_500, 15_000).build()
-        }
+        return PlaybackLoadControl(profile)
     }
 
     override fun onCreate() {
@@ -577,6 +562,9 @@ class PlaybackService : MediaLibraryService() {
         // 弱网/断网时不再重下（cache key 由 OfflineKeys 决定，见该文件 KDoc）。
         val mediaSourceFactory =
             DefaultMediaSourceFactory(OfflineAudioCache.dataSourceFactory(this), extractorsFactory)
+                .setLoadErrorHandlingPolicy(PlaybackLoadPolicy { startedAtMs ->
+                    waitingForAudio && (loadRetry.needsHandover(startedAtMs) || !NetworkAvailability.isOnline(this))
+                })
 
         player = ExoPlayer.Builder(this, renderersFactory, mediaSourceFactory)
             .setAudioAttributes(
@@ -652,6 +640,8 @@ class PlaybackService : MediaLibraryService() {
                 publishStreamBitrate()
             }
             override fun onPlaybackStateChanged(state: Int) {
+                waitingForAudio = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) loadRetry.reset()
                 if (state == Player.STATE_READY) publishStreamBitrate()
                 if (state == Player.STATE_ENDED) {
                     // 观测点：走到末尾时播放器里还剩几项、当前是哪一首。count==1 说明
@@ -674,7 +664,12 @@ class PlaybackService : MediaLibraryService() {
                 ) interruptPlayback()
                 publishPauseAvailability()
             }
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (waitingForAudio) onBufferingChanged?.invoke(true)
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) loadRetry.playing()
                 // 4.0.0：只在「真的在出声且需要 PCM」时采样媒体音量，暂停后立刻停表。
                 observeVisualizationVolume(isPlaying && currentPcmDemand().requiresPcm)
                 // v3.7.38：真的出声了 ⇒ 这条 URL 是能播的，解除离线兜底里的「不可播」标记。
@@ -730,6 +725,9 @@ class PlaybackService : MediaLibraryService() {
                 // UI 还显示"在播",实际既没声音也不跳歌。现在上报给 ViewModel
                 // 降档重试,最低档仍失败则由 ViewModel 跳歌。
                 val failure = failureOf(error)
+                // stop/clear resets the position. Keep both the identity and position from the failed item.
+                val failedTrack = playingTrackKey()
+                val failedPosition = player.currentPosition.coerceAtLeast(0L)
                 // 必须在 `stop()` / `clearMediaItems()` **之前**取：清空之后
                 // `currentMediaItem` 就是 null 了（上游 4.x 在这里踩过一次坑）。
                 val failedUrl = player.currentMediaItem?.localConfiguration?.uri?.toString()
@@ -752,7 +750,7 @@ class PlaybackService : MediaLibraryService() {
                     player.stop()
                     player.clearMediaItems()
                 }.onFailure { Log.w("PlaybackService", "stop after error failed", it) }
-                onPlaybackError?.invoke(mediaSongId ?: -1L, failure, failedUrl)
+                onPlaybackError?.invoke(mediaSongId ?: -1L, failure, failedUrl, failedTrack, failedPosition)
             }
             override fun onMediaItemTransition(
                 mediaItem: androidx.media3.common.MediaItem?,
@@ -766,6 +764,7 @@ class PlaybackService : MediaLibraryService() {
                 // mediaItem == null 只出现在 stop()/clearMediaItems()（播放错误清理、
                 // 停止服务）：这不是一次「起播」，不能上报给 UI —— 否则会拿上一首的
                 // identity 回查并预载下一首，等于在错误清理之后凭空恢复播放意图。
+                loadRetry.reset(playing = player.isPlaying)
                 if (mediaItem == null) return
                 val auto = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
                 // v2.1.5：起播项的音源**从 item 自己身上读**。item 是 ExoPlayer 真正播的
@@ -917,6 +916,44 @@ class PlaybackService : MediaLibraryService() {
             }
         })
         player.addAnalyticsListener(object : AnalyticsListener {
+            private fun AnalyticsListener.EventTime.isCurrentLoad(): Boolean =
+                windowIndex == currentWindowIndex && mediaPeriodId == currentMediaPeriodId
+
+            override fun onLoadError(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData,
+                error: IOException,
+                wasCanceled: Boolean,
+            ) {
+                val current = eventTime.isCurrentLoad()
+                val task = loadEventInfo.loadTaskId
+                val status = (error as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                if (wasCanceled) loadRetry.finished(task)
+                else if (current) {
+                    // Rate limits and other client errors keep their original retry policy.
+                    val canRefresh = when (status) {
+                        null -> PlaybackLoadPolicyRules.isTransient(error)
+                        else -> status in 500..599 || status == 408
+                    }
+                    loadRetry.retrying(task, SystemClock.elapsedRealtime(), loadEventInfo.bytesLoaded, canRefresh)
+                }
+                Log.w("PlaybackService", "load error task=$task current=$current retrying=${!wasCanceled} " +
+                    "type=${error.javaClass.simpleName} http=$status")
+            }
+
+            override fun onLoadCompleted(
+                eventTime: AnalyticsListener.EventTime, loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData,
+            ) {
+                loadRetry.finished(loadEventInfo.loadTaskId)
+            }
+
+            override fun onLoadCanceled(
+                eventTime: AnalyticsListener.EventTime, loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData,
+            ) {
+                loadRetry.finished(loadEventInfo.loadTaskId)
+            }
+
             // Media3 can repair a transient sink error. Only onPlayerError is terminal.
             override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
                 Log.w("PlaybackService", "AudioSink diagnostic: ${audioSinkError.javaClass.simpleName}")
@@ -1297,13 +1334,14 @@ class PlaybackService : MediaLibraryService() {
      * 只在 cause 里。少了 cause，分类函数只能给 UNKNOWN，重试策略就退化成"继续瞎试"。
      */
     private fun failureOf(error: PlaybackException): PlaybackFailure {
-        val root = generateSequence(error as Throwable) { it.cause }
-            .lastOrNull { it.cause == null } ?: error
+        val causes = generateSequence<Throwable>(error) { it.cause }
+        val root = causes.last()
         return PlaybackFailure(
             errorCode = error.errorCode,
             errorCodeName = error.errorCodeName,
             causeClass = root.javaClass.name,
             causeMessage = root.message,
+            httpResponseCode = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode,
         )
     }
 
@@ -2114,6 +2152,16 @@ class PlaybackService : MediaLibraryService() {
     internal fun isActivelyBuffering(): Boolean = activeItem() &&
         player.playbackState == Player.STATE_BUFFERING &&
         player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+
+    internal fun networkRouteChanged() {
+        loadRetry.routeChanged(SystemClock.elapsedRealtime())
+    }
+
+    internal fun shouldWaitForLoad(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        return loadRetry.shouldWait(now, waitingForAudio) &&
+            !loadRetry.canRefreshStream(now, waitingForAudio, player.totalBufferedDuration)
+    }
 
     private fun interruptPlayback() {
         pendingRevision = null
