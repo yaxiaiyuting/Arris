@@ -23,10 +23,13 @@ import com.takahashirinta.ncrust.account.FreeTrialPrivilege
 import com.takahashirinta.ncrust.account.PlaybackItem
 import com.takahashirinta.ncrust.cache.OfflineKeys
 import com.takahashirinta.ncrust.network.ClientIdentity
+import com.takahashirinta.ncrust.network.NetworkRouteHistory
 import com.takahashirinta.ncrust.network.RetrofitClient
+import com.takahashirinta.ncrust.source.MusicSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -97,6 +100,7 @@ data class SongUrlResult(
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object SongUrlFetcher {
     private const val TAG = "SongUrlFetcher"
+    internal const val ENDPOINT_404 = "endpoint_404"
     private const val SONG_URL_PATH = "/eapi/song/enhance/player/url/v1"
     private const val SONG_DETAIL_PATH = "/eapi/v3/song/detail"
 
@@ -211,11 +215,6 @@ object SongUrlFetcher {
         deniedLevels.computeIfPresent(level) { _, entry -> entry.takeUnless { it.session == session } }
     }
 
-    private val transportFailures = java.util.Collections.newSetFromMap(
-        java.util.concurrent.ConcurrentHashMap<Long, Boolean>()
-    )
-    fun lastAttemptFailedOnTransport(songId: Long): Boolean = transportFailures.contains(songId)
-
     /**
      * 传输层失败后的**全局限速**：断流类故障通常持续几秒到几十秒，这段时间里继续按次重试
      * 只会把服务端的拒流窗口拖长。冷却期内直接返回"网络失败"，不再发请求。
@@ -237,8 +236,7 @@ object SongUrlFetcher {
         private set
 
     fun onNetworkRouteChanged() {
-        transportCooldownUntil.set(0L)
-        transportFailures.clear()
+        NetworkRouteHistory.reset { transportCooldownUntil.set(0L) }
         com.takahashirinta.ncrust.network.DnsCache.clear()
     }
 
@@ -248,7 +246,11 @@ object SongUrlFetcher {
 
     // Returns null when no level yields a playable URL (e.g. VIP-only song without a
     // subscription, or no valid session). Callers must skip the song instead of playing.
-    suspend fun fetch(songId: Long, level: String = "lossless"): SongUrlResult? = withContext(Dispatchers.IO) {
+    suspend fun fetch(songId: Long, level: String = "lossless"): SongUrlResult? =
+        fetchOutcome(songId, level).result
+
+    /** Keep failure classification local to this exact lookup, even for simultaneous preloads. */
+    internal suspend fun fetchOutcome(songId: Long, level: String): ResolveOutcome = withContext(Dispatchers.IO) {
         val startedAt = android.os.SystemClock.elapsedRealtime()
         Log.i(TAG, "fetch start songId=$songId level=$level sinceForeground=${com.takahashirinta.ncrust.network.AppForegroundTracker.sinceForegroundMs()}ms")
         try {
@@ -258,14 +260,15 @@ object SongUrlFetcher {
         }
     }
 
-    private suspend fun fetchInner(songId: Long, level: String): SongUrlResult? = withContext(Dispatchers.IO) {
+    private suspend fun fetchInner(songId: Long, level: String): ResolveOutcome {
+        val route = NetworkRouteHistory.generation
+        fun networkFailure() = ResolveOutcome.failed(ResolveFailureKind.NETWORK, MusicSource.NETEASE)
         com.takahashirinta.ncrust.auth.NeteaseTokenRefresher.scheduleIfNeeded()
-        transportFailures.remove(songId)
+        lastItems.remove(songId)
         if (coolingDown()) {
             // 刚被服务端拒过流：直接按网络失败处理，别再去敲同一扇门。
             Log.w(TAG, "transport cooldown active songId=$songId — failing fast")
-            transportFailures.add(songId)
-            return@withContext null
+            return networkFailure()
         }
         // Try the requested level first, then fall back down the quality ladder.
         val fallbackLevels = when (level) {
@@ -287,7 +290,8 @@ object SongUrlFetcher {
         // 拆成函数是为了让"传输失败"和"档位不可用"走两条不同的路 —— 以前它们被同一个
         // catch 吞掉，于是连接一断就会把整条阶梯跑完，把 1 次故障放大成 6 次请求。
         val session = sessionGeneration()
-        suspend fun attempt(tryLevel: String): SongUrlResult? {
+        var track404 = false
+        suspend fun attempt(tryLevel: String): ResolveOutcome? {
             val payload = buildPayload(songId, tryLevel)
             // A1：服务端按 **Cookie 里的客户端身份** 判定音质上限。只带 MUSIC_U/__csrf 时，
             // 请求 hires 会被静默封顶成 lossless（code 仍是 200）；追加 os/appver 后同一请求
@@ -298,13 +302,14 @@ object SongUrlFetcher {
                     extraCookie = ClientIdentity.extraCookieFor(RetrofitClient.getCookie()),
                 )
             }
-            val body = response.body?.string() ?: return null
-            // 不再打印响应体：里面带签名的 URL 不该进 logcat（移植 981e9b3）。
-            Log.d(TAG, "eapi response level=$tryLevel len=${body.length}")
-            val json = JSONObject(body)
-            val data = json.optJSONArray("data") ?: return null
-            if (data.length() <= 0) return null
-            val obj = data.getJSONObject(0)
+            val body = response.use { if (it.code == 404) "" else it.body?.string().orEmpty() }
+            val json = body.takeIf { it.isNotBlank() }?.let { JSONObject(it) }
+            val obj = json?.optJSONArray("data")?.optJSONObject(0)
+            if (obj == null && (response.code == 404 || json?.optInt("code") == 404)) {
+                // Missing endpoint is independent of quality and of this song's entitlement.
+                return ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, MusicSource.NETEASE, 404, ENDPOINT_404)
+            }
+            if (obj == null) return null
             val item = parseItem(obj)
             // 最后一次响应项：全档位失败时上层靠它区分版权/会员/登录。
             if (lastItems.size > 128) lastItems.clear()
@@ -321,6 +326,7 @@ object SongUrlFetcher {
             if (code != 200 || url.isNullOrEmpty()) {
                 logAttempt(tryLevel, actualLevel, br, type, code, accepted = false)
                 // Ambiguous 404, missing links and malformed responses are per-track failures.
+                if (item.code == 404) track404 = true
                 if (item.code == 403) noteLevelRejected(tryLevel, songId, session)
                 return null
             }
@@ -334,12 +340,12 @@ object SongUrlFetcher {
             // v1.6.0 · D1：给播放 URL 挂上离线缓存的 key（query 参数是装饰，
             // CDN 只认路径里的签名，实测删改 query 仍 206）。挂上之后 CacheDataSource
             // 才能把「同一首歌 + 同一档位」的所有轮换 URL 认成同一份缓存。
-            return SongUrlResult(
+            return ResolveOutcome.ok(SongUrlResult(
                 OfflineKeys.withContentKey(url, songId, actualLevel, com.takahashirinta.ncrust.cache.OfflineContent.from(item)),
                 actualLevel, br, type, songMaxLevel,
                 playbackItem = item,
                 requestedLevel = requestedLevel,
-            )
+            ))
         }
 
         var retriedTransport = false
@@ -359,10 +365,11 @@ object SongUrlFetcher {
                     val hit = attempt(tryLevel)
                     val attemptMs = android.os.SystemClock.elapsedRealtime() - attemptStarted
                     if (hit != null) {
+                        val result = hit.result ?: return hit
                         Log.i(TAG, "level=$tryLevel ok in ${attemptMs}ms songId=$songId")
-                        runCatching { java.net.URI(hit.url).host }.getOrNull()?.let { lastAudioHost = it }
+                        runCatching { java.net.URI(result.url).host }.getOrNull()?.let { lastAudioHost = it }
                         noteLevelAccepted(tryLevel, session)
-                        return@withContext hit
+                        return hit
                     }
                     Log.i(TAG, "level=$tryLevel rejected in ${attemptMs}ms songId=$songId — next tier")
                     break // A business rejection may still permit a lower tier.
@@ -371,17 +378,18 @@ object SongUrlFetcher {
                 } catch (e: com.takahashirinta.ncrust.auth.NeteaseSessionChangedException) {
                     throw e // A different account must not be retried as a broken connection.
                 } catch (e: java.io.IOException) {
+                    coroutineContext.ensureActive()
+                    if (NetworkRouteHistory.generation != route) return networkFailure()
                     if (retriedTransport) {
                         Log.w(TAG, "transport retry exhausted songId=$songId level=$tryLevel", e)
-                        transportFailures.add(songId)
-                        startCooldown()
-                        return@withContext null
+                        NetworkRouteHistory.updateIfCurrent(route) { startCooldown() }
+                        return networkFailure()
                     }
                     retriedTransport = true
                     Log.w(TAG, "transport failure level=$tryLevel, retrying once", e)
                     // 连接池 + DNS 缓存一起清：代理开关会让同一域名的解析结果在
                     // fake-ip 与真实 IP 之间切换，只清连接池仍会连到旧地址。
-                    RetrofitClient.evictConnections()
+                    RetrofitClient.evictIdleConnections()
                     com.takahashirinta.ncrust.network.DnsCache.clear()
                     coroutineContext.ensureActive()
                 } catch (e: Exception) {
@@ -392,7 +400,8 @@ object SongUrlFetcher {
         }
 
         Log.e(TAG, "no playable url for songId=$songId at any level")
-        null
+        return if (track404) ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, MusicSource.NETEASE, 404, "track_404")
+        else ResolveOutcome.failed(ResolveFailureKind.UNKNOWN, MusicSource.NETEASE)
     }
 
     /**

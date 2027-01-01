@@ -51,5 +51,7 @@ object AddressPreference {
             order(Dns.SYSTEM.lookup(hostname))
     }
 
+    internal fun nowMs(): Long = System.nanoTime() / 1_000_000L
+
     val ipv4First: Dns = IPv4FirstDns()
 }

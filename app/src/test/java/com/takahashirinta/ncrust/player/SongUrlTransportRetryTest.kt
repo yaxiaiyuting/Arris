@@ -16,33 +16,70 @@ import org.junit.Test
 class SongUrlTransportRetryTest {
     private fun field(owner: Any, name: String) = owner.javaClass.getDeclaredField(name).apply { isAccessible = true }
     private val song = SongItem(987654321, "fixture", null, null, 200000)
-    private fun intercept(answer: (Int) -> String, block: suspend (AtomicInteger, AtomicLong) -> Unit) = runBlocking {
+    private fun intercept(
+        answer: (Int) -> String,
+        observeCall: (Call) -> Unit = {},
+        httpCode: Int = 200,
+        block: suspend (AtomicInteger, AtomicLong) -> Unit,
+    ) = runBlocking {
         val delegate = field(RetrofitClient, "plainClient\$delegate").get(RetrofitClient) as Lazy<*>
         val original = delegate.value
         val value = delegate.javaClass.getDeclaredField("_value").apply { isAccessible = true }
         val cooldown = field(SongUrlFetcher, "transportCooldownUntil").get(SongUrlFetcher) as AtomicLong
-        val failures = field(SongUrlFetcher, "transportFailures").get(SongUrlFetcher) as MutableSet<*>
         val count = AtomicInteger()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+            observeCall(chain.call())
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(httpCode).message("fixture")
                 .body(answer(count.incrementAndGet()).toResponseBody()).build()
         }.build()
-        cooldown.set(0); failures.clear(); value.set(delegate, client)
+        SongUrlFetcher.onNetworkRouteChanged(); value.set(delegate, client)
         SourceRouter.register(NeteaseSourceProvider)
         try { block(count, cooldown) }
         finally {
-            value.set(delegate, original); cooldown.set(0); failures.clear()
+            value.set(delegate, original); SongUrlFetcher.onNetworkRouteChanged()
             client.dispatcher.executorService.shutdown()
         }
     }
+    @Test fun missingEndpointStopsAfterOneRequestWithoutCooldown() =
+        intercept({ """{"code":"404","message":"接口未找到"}""" }) { count, cooldown ->
+            val failure = SourceRouter.resolveUrlOutcome(song.copy(fee = 1), "exhigh").failure
+            assertEquals(ResolveFailureKind.UNKNOWN, failure?.kind)
+            assertEquals(404, failure?.rawCode)
+            assertEquals("endpoint_404", failure?.rawMessage)
+            assertEquals(1, count.get())
+            assertEquals(0L, cooldown.get())
+        }
+
+    @Test fun nonJsonHttp404IsAnEndpointFailure() =
+        intercept({ "<html>not found</html>" }, httpCode = 404) { count, _ ->
+            val failure = SongUrlFetcher.fetchOutcome(song.id, "exhigh").failure
+            assertEquals("endpoint_404", failure?.rawMessage)
+            assertEquals(1, count.get())
+        }
+
+    @Test fun track404StillTriesTheLowerQuality() {
+        val links = AtomicInteger()
+        intercept(
+            answer = { n -> when (n) {
+                1 -> """{"code":200,"data":[{"id":987654321,"code":404}]}"""
+                2 -> """{"code":200,"data":[{"id":987654321,"code":200,"url":"https://fixture.invalid/song.mp3","br":192000,"level":"higher","type":"mp3"}]}"""
+                else -> """{"privileges":[]}"""
+            } },
+            // A downgrade can also request the song's quality limits.
+            observeCall = { if (it.request().url.encodedPath.endsWith("/player/url/v1")) links.incrementAndGet() },
+        ) { _, _ ->
+            assertTrue(SongUrlFetcher.fetchOutcome(song.id, "exhigh").isOk)
+            assertEquals(2, links.get())
+        }
+    }
+
     @Test fun `second IOException remains NETWORK and subsequent attempt is cooled down`() =
         intercept({ throw IOException("fixture offline") }) { count, cooldown ->
             val result = SourceRouter.resolveUrlOutcome(song, "standard")
             assertEquals(ResolveFailureKind.NETWORK, result.failure?.kind)
-            assertTrue(SongUrlFetcher.lastAttemptFailedOnTransport(song.id))
             assertTrue(cooldown.get() > System.nanoTime() / 1_000_000)
             assertEquals(2, count.get())
-            assertNull(SongUrlFetcher.fetch(song.id, "standard"))
+            assertEquals(ResolveFailureKind.NETWORK, SongUrlFetcher.fetchOutcome(song.id, "standard").failure?.kind)
             assertEquals(2, count.get())
         }
 
@@ -61,7 +98,7 @@ class SongUrlTransportRetryTest {
         }) { count, cooldown ->
             val result = SourceRouter.resolveUrlOutcome(song, "standard")
             assertEquals(ResolveFailureKind.UNKNOWN, result.failure?.kind)
-            assertFalse(SongUrlFetcher.lastAttemptFailedOnTransport(song.id))
+            assertEquals("track_404", result.failure?.rawMessage)
             assertEquals(0L, cooldown.get())
             assertEquals(2, count.get())
         }
@@ -81,5 +118,16 @@ class SongUrlTransportRetryTest {
                 release.countDown()
             }
         } finally { release.countDown() }
+    }
+
+    @Test fun aLateFailureCannotStartCooldownOnANewRoute() {
+        intercept({ n ->
+            if (n == 2) SongUrlFetcher.onNetworkRouteChanged()
+            throw IOException("old network")
+        }) { count, cooldown ->
+            assertEquals(ResolveFailureKind.NETWORK, SongUrlFetcher.fetchOutcome(song.id, "standard").failure?.kind)
+            assertEquals(2, count.get())
+            assertEquals(0L, cooldown.get())
+        }
     }
 }

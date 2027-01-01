@@ -82,11 +82,13 @@ object RetrofitClient {
      * 所以这里自己做线程切换，让调用方不必关心自己在哪个线程。
      */
     fun evictConnections() {
-        // 单独开一条线程：不依赖任何 OkHttp 实例的 Dispatcher 是否还在就绪状态，
-        // 也不会因为调用方在主线程而抛 NetworkOnMainThreadException。
-        runCatching {
-            Thread({ runCatching { sharedConnectionPool.evictAll() } }, "ncrust-evict-conns").start()
-        }
+        runCatching { Thread(::evictIdleConnections, "ncrust-evict-conns").start() }
+    }
+
+    /** Called on IO before the next read starts. Closing a TLS socket can block. */
+    internal fun evictIdleConnections() {
+        runCatching { sharedConnectionPool.evictAll() }
+        if (playbackHttp1Pool.isInitialized()) runCatching { playbackHttp1Pool.value.evictAll() }
     }
 
     fun updateCookie(cookie: String?) {
@@ -192,6 +194,15 @@ object RetrofitClient {
             // v2.5.6 · P1：被动计时（真 TTFB / 响应体读完）。见 HttpTimingListener 的 KDoc ——
             // 它是纯观测，不改变请求行为；不加这一行，「TTFB 花在哪」在 release 包里无从取证。
             .eventListenerFactory(HttpTimingListener.factory)
+            .build()
+    }
+
+    /** Playback read fallback only: do not reuse an h2 route rejected by the remote peer. */
+    private val playbackHttp1Pool = lazy { ConnectionPool(2, 30, TimeUnit.SECONDS) }
+    private val playbackHttp1Client: OkHttpClient by lazy {
+        plainClient.newBuilder()
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .connectionPool(playbackHttp1Pool.value)
             .build()
     }
 
@@ -346,7 +357,15 @@ object RetrofitClient {
         val call = plainClient.newCall(request).apply {
             timeout().timeout(8, TimeUnit.SECONDS)
         }
-        return call.awaitBufferedResponse()
+        // This POST only reads a URL. Never replay login or write requests.
+        if (request.url.encodedPath != "/eapi/song/enhance/player/url/v1") return call.awaitBufferedResponse()
+        val preferHttp1 = StreamResetMemo.prefersHttp1(request.url.host, AddressPreference.nowMs())
+        return call.awaitPlaybackRead(h2First = !preferHttp1) {
+            if (CookieManager.snapshot().loginGeneration != session.loginGeneration) {
+                throw com.takahashirinta.ncrust.auth.NeteaseSessionChangedException("Login changed during playback read")
+            }
+            playbackHttp1Client.newCall(request).apply { timeout().timeout(8, TimeUnit.SECONDS) }
+        }
     }
 
     /**

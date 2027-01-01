@@ -16,7 +16,6 @@ import com.takahashirinta.ncrust.source.*
 import com.takahashirinta.ncrust.testsupport.MemoryPrefs
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -68,8 +67,7 @@ class LibraryBoundaryRegressionTest {
         restorers.asReversed().forEach { it() }
         resetLibrary()
         field(CookieManager, "app").set(CookieManager, null)
-        (field(SongUrlFetcher, "transportCooldownUntil").get(SongUrlFetcher) as AtomicLong).set(0)
-        (field(SongUrlFetcher, "transportFailures").get(SongUrlFetcher) as MutableSet<*>).clear()
+        SongUrlFetcher.onNetworkRouteChanged()
     }
     private fun intercept(owner: Any, lazyName: String, answer: (Request) -> String) {
         val delegate = field(owner, lazyName + "$" + "delegate").get(owner) as Lazy<*>
