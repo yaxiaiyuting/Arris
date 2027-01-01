@@ -38,6 +38,7 @@ import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -323,19 +324,21 @@ object UpdateService {
         requireCurrent()
         val fileName = fileNameOf(info)
         val dest = File(directory, fileName)
-        val probe = if (!dest.isFile && info.assetSize > 4L * 1024 * 1024) {
-            SegmentedDownload.probe(info.assetUrl, batch)
-        } else null
+        val mirrors = UpdateMirrors.forAsset(info)
+        val ranked = if (dest.isFile) emptyList() else {
+            SegmentedDownload.probeAll(mirrors.sources, info.assetSize, batch)
+        }
+        val segments = mirrors.segments(ranked)
         requireCurrent()
-        if (probe != null && probe.total == info.assetSize && !dest.isFile) {
+        if (segments.isNotEmpty() && !dest.isFile) {
             val temp = File(directory, "$fileName.seg.$generation")
             try {
-                SegmentedDownload.download(info.assetUrl, temp, probe, batch, onProgress)
+                SegmentedDownload.download(segments, temp, batch, onProgress)
                 synchronized(this) {
                     requireCurrent()
                     if (temp.renameTo(dest)) return dest
                 }
-            } catch (e: Exception) {
+            } catch (e: IOException) {
                 requireCurrent()
                 if (e is DownloadCancelledException) throw e
                 android.util.Log.w("UpdateService", "segmented failed, using single stream", e)
@@ -344,7 +347,20 @@ object UpdateService {
             }
         }
         requireCurrent()
-        return downloader.download(info.assetUrl, fileName, target, info.assetSize, onProgress)
+        val resumeUrl = downloader.resumeUrl(fileName, info.assetId, info.assetSize)
+        var lastError: IOException? = null
+        for (url in mirrors.fallback(ranked, resumeUrl)) {
+            requireCurrent()
+            try {
+                return downloader.download(url, fileName, info.assetId ?: url, info.assetSize, onProgress)
+            } catch (e: DownloadCancelledException) {
+                throw e
+            } catch (e: IOException) {
+                requireCurrent()
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("没有可用的更新源")
     }
 
     @Synchronized
@@ -437,10 +453,11 @@ object UpdateService {
 
     /** 「安装未知应用」授权页；返回后由界面重新尝试安装。 */
     fun unknownSourcesIntent(context: Context): Intent =
-        Intent(
-            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-            Uri.parse("package:${context.packageName}")
-        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+        } else {
+            Intent(Settings.ACTION_SECURITY_SETTINGS)
+        }
 
     /** 交给系统安装器。签名 / 版本校验已由 [verify] 通过，这里只负责调起。 */
     fun installApk(context: Context, file: File): Boolean {
@@ -461,7 +478,7 @@ object UpdateService {
         if (installed == null || archive == null) {
             return DownloadState.Failed(FailureReason.ARCHIVE_UNREADABLE, info.targetKey)
         }
-        return when (ApkVerification.check(archive, installed)) {
+        return when (ApkVerification.check(archive, installed, info.version)) {
             ApkCheck.OK -> DownloadState.Ready(file, info)
             ApkCheck.PACKAGE_MISMATCH -> DownloadState.Failed(FailureReason.PACKAGE_MISMATCH, info.targetKey)
             ApkCheck.VERSION_NOT_HIGHER -> DownloadState.Failed(FailureReason.VERSION_NOT_HIGHER, info.targetKey)

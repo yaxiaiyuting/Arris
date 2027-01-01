@@ -9,7 +9,6 @@
 
 package com.takahashirinta.ncrust.update
 
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
@@ -107,7 +106,7 @@ class UpdateDownloader(private val directory: File) {
     // 独立 client：绝不能复用 RetrofitClient 的（那个会往请求里塞网易云 cookie，
     // 把登录态发给 GitHub 是不可接受的）。
     private val client = com.takahashirinta.ncrust.network.AppHttp.builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
         .build()
@@ -137,6 +136,13 @@ class UpdateDownloader(private val directory: File) {
         LATEST_ATTEMPT[key] = attempt
         reservation = key to attempt
     }
+
+    internal fun resumeUrl(fileName: String, identity: String?, expectedSize: Long): String? =
+        synchronized(LATEST_ATTEMPT) {
+            if (File(directory, fileName).length() <= 0L) return@synchronized null
+            val marker = readMarker(File(directory, markerNameFor(fileName))) ?: return@synchronized null
+            marker.url.takeIf { marker.matches(it, identity ?: it, expectedSize) }
+        }
 
     fun cancel() {
         synchronized(LATEST_ATTEMPT) { cancelled = true }
@@ -222,7 +228,8 @@ class UpdateDownloader(private val directory: File) {
                 if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                 val body = response.body ?: throw IOException("响应没有正文")
 
-                val append = response.code == 206 && resumeFrom > 0L
+                if (response.code == 206 && resumeFrom == 0L) throw IOException("意外的分段响应")
+                val append = response.code == 206
                 val range = if (append) parseContentRange(response.header("Content-Range")) else null
                 if (append) {
                     val totalOk = expectedSize <= 0L ||
@@ -230,7 +237,10 @@ class UpdateDownloader(private val directory: File) {
                         range.total <= 0L ||
                         range.total == expectedSize
                     // 206 的起点必须正是请求的续传点；总量若双方都知道也要吻合。
-                    if (range == null || range.start != resumeFrom || !totalOk) {
+                    if (range == null || range.start != resumeFrom || !totalOk ||
+                        (range.total > 0 && range.end != range.total - 1) ||
+                        (ifRange != null && response.header("ETag")?.let { it != ifRange } == true)
+                    ) {
                         part.delete()
                         resumeFrom = 0L
                         ifRange = null
@@ -278,6 +288,9 @@ class UpdateDownloader(private val directory: File) {
                     else -> 0L
                 }
 
+                if (expectedSize > 0L && total > 0L && total != expectedSize) {
+                    throw IOException("安装包大小与发布记录不符")
+                }
                 var downloaded = if (append) resumeFrom else 0L
                 onProgress(downloaded, total)
                 FileOutputStream(part, append).use { out ->
@@ -287,6 +300,9 @@ class UpdateDownloader(private val directory: File) {
                             if (cancelled) throw DownloadCancelledException()
                             val read = input.read(buffer)
                             if (read < 0) break
+                            if (expectedSize > 0L && read > expectedSize - downloaded) {
+                                throw IOException("安装包超出预期长度")
+                            }
                             out.write(buffer, 0, read)
                             downloaded += read
                             onProgress(downloaded, total)
@@ -295,7 +311,7 @@ class UpdateDownloader(private val directory: File) {
                     out.flush()
                 }
                 // 服务器给了总长却没收满 → 传输被截断，别把半截 APK 当成功。
-                if (total > 0L && downloaded != total) {
+                if ((total > 0L && downloaded != total) || (expectedSize > 0L && downloaded != expectedSize)) {
                     throw IOException("下载不完整：$downloaded/$total")
                 }
                 if (cancelled) throw DownloadCancelledException()
@@ -340,6 +356,10 @@ class UpdateDownloader(private val directory: File) {
         }
         val call = client.newCall(builder.build())
         currentCall = call
+        if (cancelled) {
+            call.cancel()
+            throw DownloadCancelledException()
+        }
         return call.execute()
     }
 

@@ -23,7 +23,7 @@ enum class ApkCheck {
 }
 
 /**
- * 一个 APK 的身份三元组：包名、versionCode、签名证书摘要。
+ * 安装包身份与发布版本。旧调用方可只验证包名、versionCode 和签名。
  *
  * 纯数据，Android 侧由 [ApkArchive] 从 `PackageManager` 读出来，
  * 规则本身留在 [ApkVerification] 里以便单测。
@@ -31,7 +31,8 @@ enum class ApkCheck {
 data class ApkIdentity(
     val packageName: String?,
     val versionCode: Long,
-    val signatureDigests: List<String>
+    val signatureDigests: List<String>,
+    val version: AppVersion? = null
 )
 
 /**
@@ -46,10 +47,11 @@ data class ApkIdentity(
  */
 object ApkVerification {
 
-    fun check(archive: ApkIdentity, installed: ApkIdentity): ApkCheck {
+    fun check(archive: ApkIdentity, installed: ApkIdentity, expected: AppVersion? = null): ApkCheck {
         if (archive.packageName == null ||
             installed.packageName == null ||
-            archive.packageName != installed.packageName
+            archive.packageName != installed.packageName ||
+            (expected != null && archive.version != expected)
         ) {
             return ApkCheck.PACKAGE_MISMATCH
         }

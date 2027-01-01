@@ -6,14 +6,15 @@
 package com.takahashirinta.ncrust.update
 
 import android.util.Log
-import com.takahashirinta.ncrust.network.AddressPreference
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /**
@@ -57,7 +58,7 @@ internal object SegmentedDownload {
             .build()
     }
 
-    data class Probe(val total: Long, val etag: String?)
+    data class Probe(val url: String, val total: Long, val etag: String, val rateBps: Long)
 
     class Batch {
         private val calls = mutableSetOf<okhttp3.Call>()
@@ -88,28 +89,73 @@ internal object SegmentedDownload {
     private fun strongEtag(value: String?): String? =
         value?.trim()?.takeIf { it.length >= 2 && it.first() == '"' && it.last() == '"' }
 
-    /** 探测服务端是否支持 Range；不支持返回 null。 */
-    fun probe(url: String, batch: Batch): Probe? {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", UpdateService.USER_AGENT)
-            .header("Range", "bytes=0-0")
-            .build()
-        return runCatching {
-            batch.execute(client.newCall(request)) { resp ->
-                if (resp.code != 206) {
-                    Log.i(TAG, "probe: code=${resp.code} → 不走分段")
-                    return@execute null
-                }
-                val range = parseContentRange(resp.header("Content-Range"))
-                if (range == null || range.start != 0L || range.end != 0L || range.total <= 0L) {
-                    Log.i(TAG, "probe: 没有 Content-Range 总长 → 不走分段")
-                    return@execute null
-                }
-                val etag = strongEtag(resp.header("ETag")) ?: return@execute null
-                Probe(range.total, etag)
+    // A bounded first block also measures throughput. Never buffer an arbitrary mirror body.
+    internal const val PROBE_BYTES = 128 * 1024
+    private const val PROBE_TIMEOUT_MS = 2_500L
+    private const val GRACE_MS = 450L
+
+    /**
+     * Stop at two valid mirrors or shortly after the first one. Cancel only the
+     * outstanding probe calls, leaving the same user-cancellable batch for transfer.
+     */
+    fun probeAll(sources: List<String>, total: Long, batch: Batch): List<Probe> {
+        if (sources.isEmpty() || total <= MIN_SIZE) return emptyList()
+        if (batch.cancelled) throw DownloadCancelledException()
+        val workers = Executors.newFixedThreadPool(minOf(3, sources.size)) { task ->
+            Thread(task, "update-probe").apply { isDaemon = true }
+        }
+        val completed = ExecutorCompletionService<Probe?>(workers)
+        val calls = sources.map { url ->
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", UpdateService.USER_AGENT)
+                .header("Range", "bytes=0-${PROBE_BYTES - 1}")
+                .build()
+            client.newCall(request).apply { timeout().timeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+        }
+        val results = mutableListOf<Probe>()
+        try {
+            var deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PROBE_TIMEOUT_MS)
+            for (call in calls) {
+                completed.submit(Callable {
+                    try {
+                        batch.execute(call) { readProbe(it, call.request().url.toString(), total) }
+                    } catch (_: IOException) {
+                        null
+                    }
+                })
             }
-        }.getOrNull()
+            for (i in calls.indices) {
+                if (batch.cancelled) throw DownloadCancelledException()
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0) break
+                val finished = completed.poll(remaining, TimeUnit.NANOSECONDS) ?: break
+                val result = finished.get() ?: continue
+                results += result
+                if (results.size == 2) break
+                deadline = minOf(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(GRACE_MS))
+            }
+        } finally {
+            calls.forEach { it.cancel() }
+            workers.shutdownNow()
+        }
+        if (batch.cancelled) throw DownloadCancelledException()
+        return results.sortedByDescending { it.rateBps }
+    }
+
+    private fun readProbe(response: okhttp3.Response, url: String, total: Long): Probe? {
+        if (response.code != 206) return null
+        val range = parseContentRange(response.header("Content-Range"))
+        if (range != ContentRange(0, PROBE_BYTES - 1L, total)) return null
+        val etag = strongEtag(response.header("ETag")) ?: return null
+        val body = response.body ?: return null
+        if (body.contentLength() !in listOf(-1L, PROBE_BYTES.toLong())) return null
+        val start = System.nanoTime()
+        val source = body.source()
+        source.skip(PROBE_BYTES.toLong())
+        if (!source.exhausted()) return null
+        val elapsed = (System.nanoTime() - start).coerceAtLeast(1_000_000L)
+        return Probe(url, total, etag, PROBE_BYTES * 1_000_000_000L / elapsed)
     }
 
     /**
@@ -117,36 +163,55 @@ internal object SegmentedDownload {
      * 失败抛 [IOException]，调用方回落单流。
      */
     fun download(
-        url: String,
+        probes: List<Probe>,
         target: File,
-        probe: Probe,
         batch: Batch,
         onProgress: (Long, Long) -> Unit,
     ) {
         if (batch.cancelled) throw DownloadCancelledException()
-        val total = probe.total
+        val first = probes.first()
+        val total = first.total
+        require(total > 0 && probes.all { it.total == total && it.etag == first.etag })
         val startedAt = android.os.SystemClock.elapsedRealtime()
-        Log.i(TAG, "start total=$total segments=$SEGMENTS url=${url.takeLast(40)}")
+        Log.i(TAG, "start total=$total segments=$SEGMENTS sources=${probes.size}")
 
         target.parentFile?.mkdirs()
         if (target.isFile) target.delete()
         RandomAccessFile(target, "rw").use { it.setLength(total) }
 
-        val done = AtomicLong(0L)
-        val span = maxOf(MIN_SEGMENT, (total + SEGMENTS - 1) / SEGMENTS)
+        val span = maxOf(MIN_SEGMENT, (total - 1) / SEGMENTS + 1)
         val ranges = mutableListOf<Pair<Long, Long>>()
         var from = 0L
         while (from <= total - 1) {
-            val to = minOf(from + span - 1, total - 1)
+            val to = from + minOf(span, total - from) - 1
             ranges += from to to
             from = to + 1
         }
 
+        // Keep the high-water mark for each segment. Retrying a prefix cannot
+        // double-count bytes or make the externally published progress go backwards.
+        val written = LongArray(ranges.size)
         val errors = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
         val threads = ranges.mapIndexed { index, (s, e) ->
             thread(name = "seg-dl-$index") {
                 try {
-                    fetchSegment(url, target, s, e, probe.etag, batch, done, total, onProgress)
+                    for (attempt in probes.indices) {
+                        if (batch.cancelled) throw DownloadCancelledException()
+                        val probe = probes[(index + attempt) % probes.size]
+                        try {
+                            fetchSegment(probe.url, target, s, e, probe.etag, batch, total) { bytes ->
+                                synchronized(written) {
+                                    if (bytes > written[index]) {
+                                        written[index] = bytes
+                                        onProgress(written.sum(), total)
+                                    }
+                                }
+                            }
+                            break
+                        } catch (e: IOException) {
+                            if (attempt == probes.lastIndex || e is DownloadCancelledException) throw e
+                        }
+                    }
                 } catch (t: Throwable) {
                     errors += t
                     batch.cancel()
@@ -161,7 +226,7 @@ internal object SegmentedDownload {
             throw IOException("分段下载失败", first)
         }
         if (batch.cancelled) throw DownloadCancelledException()
-        if (target.length() != total) throw IOException("长度不符 ${target.length()} != $total")
+        if (written.sum() != total || target.length() != total) throw IOException("长度不符 ${target.length()} != $total")
         Log.i(TAG, "done total=$total elapsed=${android.os.SystemClock.elapsedRealtime() - startedAt}ms")
     }
 
@@ -172,9 +237,8 @@ internal object SegmentedDownload {
         endInclusive: Long,
         etag: String?,
         batch: Batch,
-        done: AtomicLong,
         total: Long,
-        onProgress: (Long, Long) -> Unit,
+        onProgress: (Long) -> Unit,
     ) {
         val request = Request.Builder()
             .url(url)
@@ -212,8 +276,7 @@ internal object SegmentedDownload {
                     if (read.toLong() > endInclusive + 1 - offset) throw IOException("段 $start 正文越界")
                     raf.write(buffer, 0, read)
                     offset += read
-                    val now = done.addAndGet(read.toLong())
-                    onProgress(now, total)
+                    onProgress(offset - start)
                 }
             }
             if (offset != endInclusive + 1) throw IOException("段 $start 长度不足 ${offset - start}")

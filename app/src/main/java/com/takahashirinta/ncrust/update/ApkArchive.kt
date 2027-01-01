@@ -47,7 +47,8 @@ object ApkArchive {
         return ApkIdentity(
             packageName = info.packageName,
             versionCode = versionCodeOf(info),
-            signatureDigests = signatureDigestsOf(info)
+            signatureDigests = signatureDigestsOf(info),
+            version = ForkRelease.parseVersionName(info.versionName)
         )
     }
 
