@@ -399,6 +399,7 @@ object SettingsRegistry {
             )
         )
         add(action("action.background_activity", SettingsGroup.GENERAL, "batteryTitle"))
+        add(action("action.background_guide", SettingsGroup.GENERAL, "settings.backgroundGuide.pageTitle", "settings.backgroundGuide.entryHint"))
         // v3.1.0 · B：**B 站音源的独立开关**（铁律 24：用户可选择是否启用）。
         //
         // 放在「通用」而不是「账号与登录」：它不是一个账号（B 站本轮没有登录接入），

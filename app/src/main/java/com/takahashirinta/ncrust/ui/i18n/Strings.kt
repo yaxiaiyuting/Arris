@@ -1771,6 +1771,7 @@ data class SettingsStrings(
     // 生成合成构造器，StringsMigrationTest 会直接判红（它保证八种语言都真的填过每一条）。
     val equalizerTitle: String,
     val equalizerSubtitle: String,
+    val backgroundGuide: BackgroundGuideStrings,
     /**
      * v3.3.0 · 用户反馈第 1 条的第四个缺陷：**「清除缓存」会把离线音频一起删掉，而确认框不说**。
      *
@@ -2371,4 +2372,53 @@ data class UpdateStrings(
     val signatureMismatch: String,
     val installBlockedHint: String,
     val installLaunchFailed: String,
+)
+
+data class BackgroundGuideStrings(
+    /** 引导页标题，同时也是设置页那一行的标题。 */
+    val pageTitle: String,
+    /** 设置页那一行的副标题（说明这一行能解决什么）。 */
+    val entryHint: String,
+    /** 「后台运行状态」小节标题。 */
+    val statusSection: String,
+    /** 未关闭电池优化时的按钮文案。 */
+    val requestOptimize: String,
+    /** 「厂商保活设置」小节标题，参数是识别到的档位显示名（如 `HyperOS / MIUI`）。 */
+    val oemSection: (String) -> String,
+    /** 厂商引导卡片底部「去设置」按钮文案。 */
+    val openSettings: String,
+    /** 「锁定最近任务」小节标题。 */
+    val recentsSection: String,
+    /** 为什么要锁最近任务（与机型无关的通用说明）。 */
+    val recentsIntro: String,
+    /** ColorOS / OPPO / OnePlus / realme：三行设置步骤。 */
+    val stepAutoStart: String,
+    val stepBattery: String,
+    val stepsColorOs: String,
+    /** HyperOS / MIUI：三行设置步骤。 */
+    val stepsMiui: String,
+    /** OriginOS / FuntouchOS：三行设置步骤。 */
+    val stepsOriginOs: String,
+    /** HarmonyOS / EMUI / MagicOS：三行设置步骤。 */
+    val stepsEmui: String,
+    /** Flyme：三行设置步骤。 */
+    val stepsFlyme: String,
+    /** One UI：三行设置步骤。 */
+    val stepsOneUi: String,
+    /** 未识别到厂商定制系统时的通用三行步骤。 */
+    val stepsOther: String,
+    /** ColorOS 系：最近任务卡片怎么锁。 */
+    val recentsColorOs: String,
+    /** MIUI / HyperOS：最近任务卡片怎么锁。 */
+    val recentsMiui: String,
+    /** OriginOS 系：最近任务卡片怎么锁。 */
+    val recentsOriginOs: String,
+    /** HarmonyOS / EMUI：最近任务卡片怎么锁。 */
+    val recentsEmui: String,
+    /** Flyme：最近任务卡片怎么锁。 */
+    val recentsFlyme: String,
+    /** One UI：最近任务卡片怎么锁。 */
+    val recentsOneUi: String,
+    /** 其他系统：最近任务卡片怎么锁（通用表述）。 */
+    val recentsOther: String,
 )

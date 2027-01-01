@@ -66,6 +66,7 @@ enum class SettingsRowKind {
 
     /** 无 key 的跳转行（跳系统「允许后台活动」）。 */
     ACTION_JUMP,
+    BACKGROUND_GUIDE,
 
     /** 缓存占用三项 + 「清除缓存」（二次确认弹窗）。 */
     CLEAR_CACHE,
@@ -162,6 +163,7 @@ object SettingsRenderPlan {
             // 通用
             "language_code" -> SettingsRowKind.LANGUAGE_DROPDOWN
             "action.background_activity" -> SettingsRowKind.ACTION_JUMP
+            "action.background_guide" -> SettingsRowKind.BACKGROUND_GUIDE
             // 3.7.37：均衡器是独立面板（Dialog），不是跳页 —— 单独一种行类型，
             // 免得落进 ACTION_JUMP 那条「电池白名单」专属分支里。
             "action.equalizer" -> SettingsRowKind.EQUALIZER_OPEN

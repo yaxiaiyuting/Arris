@@ -780,6 +780,7 @@ class SettingsRegistryTest {
             "action.equalizer",
             "action.account_netease", "action.account_qq", "action.account_bili",
             "action.background_activity",
+            "action.background_guide",
             "action.storage_clear_cache", "action.storage_offline_manage", "action.about_open",
         )
 

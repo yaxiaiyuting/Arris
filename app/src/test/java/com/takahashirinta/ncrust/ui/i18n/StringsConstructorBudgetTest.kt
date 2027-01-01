@@ -99,6 +99,7 @@ class StringsConstructorBudgetTest {
         "com.takahashirinta.ncrust.ui.i18n.QueueStrings",
         "com.takahashirinta.ncrust.ui.i18n.MotionStrings",
         "com.takahashirinta.ncrust.ui.i18n.SettingsStrings",
+        "com.takahashirinta.ncrust.ui.i18n.BackgroundGuideStrings",
         "com.takahashirinta.ncrust.ui.i18n.AboutStrings",
         "com.takahashirinta.ncrust.ui.i18n.CelebrationStrings",
         "com.takahashirinta.ncrust.ui.i18n.PlayerUiStrings",
@@ -359,7 +360,8 @@ class StringsConstructorBudgetTest {
             // AboutStrings / PlayerUiStrings 本版一条都没加。
             // v3.4.8：86 → 87（+1 条 `lyricsTranslationHint`：把「译文开关作用于哪些音源」
             // 写出来 —— 那是「所有音源的字幕语言都在同一处」这句承诺的可见部分）。
-            "com.takahashirinta.ncrust.ui.i18n.SettingsStrings" to 90,   // 3.7.37：+2（均衡器标题/副标题）
+            "com.takahashirinta.ncrust.ui.i18n.SettingsStrings" to 91,   // 后台播放保护子组
+            "com.takahashirinta.ncrust.ui.i18n.BackgroundGuideStrings" to 24,
             "com.takahashirinta.ncrust.ui.i18n.AboutStrings" to 26,
             "com.takahashirinta.ncrust.ui.i18n.PlayerUiStrings" to 32,   // 播放进度的读屏名称
         )
@@ -591,7 +593,7 @@ class StringsConstructorBudgetTest {
         assertEquals(
             "SettingsStrings 的参数数变了 —— 若是有意加文案，请同步改这条断言" +
                 "（v3.4.8：86 → 87，+lyricsTranslationHint）",
-            90,   // 3.7.37：+2（equalizerTitle / equalizerSubtitle）
+            91,   // + backgroundGuide
             primaryParams(Class.forName("com.takahashirinta.ncrust.ui.i18n.SettingsStrings")),
         )
         // 组没有默认参数 ⇒ 既没有默认值 mask、也没有 DefaultConstructorMarker：槽位 = this + N。

@@ -321,6 +321,7 @@ private fun SettingsPreferenceGroupPage(
     var showOfflineCacheManager by remember { mutableStateOf(false) }
     // 3.7.37：均衡器独立面板（Dialog）。开/关只影响这一层，不改变本页的导航栈。
     var showEqualizer by remember { mutableStateOf(false) }
+    var showBackgroundGuide by remember { mutableStateOf(false) }
 
     // 缓存占用要递归遍历 cacheDir，放 IO 线程算；只在存储页需要，其他页面不付这份开销。
     if (group == SettingsGroup.STORAGE) {
@@ -881,6 +882,13 @@ private fun SettingsPreferenceGroupPage(
                         )
                     }
 
+                    SettingsRowKind.BACKGROUND_GUIDE -> item(key = entry.id) {
+                        SettingActionRow(
+                            label = rowTitle(strings, entry, updateStrings),
+                            subtitle = rowSubtitle(strings, entry, updateStrings),
+                            onClick = { showBackgroundGuide = true },
+                        )
+                    }
                     SettingsRowKind.ACTION_JUMP -> item(key = entry.id) {
                         // ── v3.3.0 · 用户反馈第 5 条「后台播放明明有一个可以打开的图标但是点不动」──
                         //
@@ -1035,6 +1043,10 @@ private fun SettingsPreferenceGroupPage(
             onDismiss = { showClearCacheConfirm = false }
         )
 
+        if (showBackgroundGuide) {
+            BackgroundGuideOverlay { showBackgroundGuide = false }
+        }
+
         if (showOfflineCacheManager) {
             OfflineCacheManagerDialog(
                 onDismiss = { showOfflineCacheManager = false },
@@ -1140,6 +1152,7 @@ private fun rowTitle(strings: Strings, entry: SettingsEntry, updateStrings: Upda
     "custom_bg_enabled" -> strings.bgSectionTitle
     "offline_cache_mb" -> strings.offlineCacheLimitLabel
     "action.background_activity" -> strings.batteryTitle
+    "action.background_guide" -> strings.settings.backgroundGuide.pageTitle
     "action.about_open" -> strings.aboutButton
     // 6 个波形项的文案住在 `Strings.waveform`（i18n 侧 v2.8.0 新增的组），
     // registry 里 titleKey 为 null 是**刻意**的（见 SettingsRenderPlanTest 的断言）。
@@ -1154,6 +1167,7 @@ private fun rowTitle(strings: Strings, entry: SettingsEntry, updateStrings: Upda
 
 /** 行描述（= `entry.subtitleKey` 指的那个属性；没有副标题的项返回 null）。 */
 private fun rowSubtitle(strings: Strings, entry: SettingsEntry, updateStrings: UpdateStrings): String? = when (entry.id) {
+    "action.background_guide" -> strings.settings.backgroundGuide.entryHint
     "gapless_playback" -> strings.gaplessDescription
     "keep_screen_on" -> strings.keepScreenOnHint
     "audio_visualizer" -> strings.audioVisualizerDescription

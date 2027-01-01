@@ -256,7 +256,8 @@ internal fun SettingActionRow(
     label: String,
     onClick: () -> Unit,
     accent: Boolean = false,
-    trailing: String? = null
+    trailing: String? = null,
+    subtitle: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -265,13 +266,22 @@ internal fun SettingActionRow(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        MetroText(
-            label,
-            color = if (accent) LocalMetroColors.current.primary
-            else LocalMetroColors.current.onBackground,
-            style = TextStyle(fontSize = 15.sp),
-            modifier = Modifier.weight(1f)
-        )
+        Column(Modifier.weight(1f)) {
+            MetroText(
+                label,
+                color = if (accent) LocalMetroColors.current.primary
+                else LocalMetroColors.current.onBackground,
+                style = TextStyle(fontSize = 15.sp),
+            )
+            if (subtitle != null) {
+                MetroText(
+                    subtitle,
+                    color = LocalMetroColors.current.onSurfaceVariant,
+                    style = TextStyle(fontSize = 13.sp, lineHeight = 18.sp),
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
         if (trailing != null) {
             MetroText(
                 trailing,

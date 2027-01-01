@@ -233,7 +233,8 @@ class StringsMigrationTest {
         val expectedSizes = mapOf(
             // about now contains CelebrationStrings, preserving the 148-slot root constructor.
             // 3.7.37：settings 88 → 90（+equalizerTitle / equalizerSubtitle）。
-            "settings" to 90, "about" to 60, "playerUi" to 32, "waveform" to 40, "bili" to 17,
+            // 后台播放保护增加 1 个分组 getter 和 24 个字段。
+            "settings" to 115, "about" to 60, "playerUi" to 32, "waveform" to 40, "bili" to 17,
         )
         languagePresets.forEach { preset ->
             val captured = StringsSnapshot.capture(preset.strings)

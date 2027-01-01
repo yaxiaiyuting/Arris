@@ -1,9 +1,11 @@
 package com.takahashirinta.ncrust.power
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 
@@ -20,16 +22,26 @@ import android.provider.Settings
  */
 object BackgroundActivity {
 
-    /** 是否已在电池优化白名单内（无法读取 PowerManager 时按已授权处理，避免误弹）。 */
-    fun isUnrestricted(context: Context): Boolean {
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
-        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    internal enum class Access { RESTRICTED, OPTIMIZED, UNRESTRICTED }
+
+    /** 系统明确限制后台活动时，单独申请电池优化豁免无法准确反映播放服务的状态。 */
+    internal fun access(context: Context): Access {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            context.getSystemService(ActivityManager::class.java)?.isBackgroundRestricted == true
+        ) {
+            return Access.RESTRICTED
+        }
+        val pm = context.getSystemService(PowerManager::class.java) ?: return Access.UNRESTRICTED
+        return if (pm.isIgnoringBatteryOptimizations(context.packageName)) Access.UNRESTRICTED else Access.OPTIMIZED
     }
 
-    /** 跳转"允许后台活动 / 忽略电池优化"的系统弹窗。 */
+    fun isUnrestricted(context: Context): Boolean = access(context) == Access.UNRESTRICTED
+
+    /** 明确的后台限制需在应用详情里调整，普通电池优化仍走原授权弹窗。 */
     @SuppressLint("BatteryLife")
     fun requestIntent(context: Context): Intent =
-        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+        if (access(context) == Access.RESTRICTED) appDetailsIntent(context)
+        else Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
             .setData(Uri.parse("package:${context.packageName}"))
 
     /** 部分 ROM 不认直达弹窗时，退回到应用详情页。 */
