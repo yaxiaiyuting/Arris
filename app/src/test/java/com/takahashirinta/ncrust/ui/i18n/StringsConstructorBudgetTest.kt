@@ -361,7 +361,7 @@ class StringsConstructorBudgetTest {
             // 写出来 —— 那是「所有音源的字幕语言都在同一处」这句承诺的可见部分）。
             "com.takahashirinta.ncrust.ui.i18n.SettingsStrings" to 90,   // 3.7.37：+2（均衡器标题/副标题）
             "com.takahashirinta.ncrust.ui.i18n.AboutStrings" to 26,
-            "com.takahashirinta.ncrust.ui.i18n.PlayerUiStrings" to 31,
+            "com.takahashirinta.ncrust.ui.i18n.PlayerUiStrings" to 32,   // 播放进度的读屏名称
         )
         expected.forEach { (name, n) ->
             assertEquals("$name 的参数数变了", n, primaryParams(Class.forName(name)))

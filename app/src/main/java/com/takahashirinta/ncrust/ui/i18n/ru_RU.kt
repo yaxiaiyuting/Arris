@@ -221,6 +221,7 @@ val ruRU = Strings(
         prevButton = "Предыдущий",
         playButton = "Воспроизвести",
         pauseButton = "Пауза",
+        playbackPosition = "Позиция воспроизведения",
         nextButton = "Следующий",
         lyricsButton = "Текст",
         queueButton = "Очередь",

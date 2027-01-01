@@ -220,6 +220,7 @@ val jpMY = Strings(
         prevButton = "前",
         playButton = "奏",
         pauseButton = "休止",
+        playbackPosition = "再生位置",
         nextButton = "次",
         lyricsButton = "歌詞",
         queueButton = "列",

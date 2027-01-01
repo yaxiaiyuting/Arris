@@ -220,6 +220,7 @@ val zhCN = Strings(
         prevButton = "上一首",
         playButton = "播放",
         pauseButton = "暂停",
+        playbackPosition = "播放进度",
         nextButton = "下一首",
         lyricsButton = "歌词",
         queueButton = "队列",

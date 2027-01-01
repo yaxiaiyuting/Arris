@@ -220,6 +220,7 @@ val jpJP = Strings(
         prevButton = "前へ",
         playButton = "再生",
         pauseButton = "一時停止",
+        playbackPosition = "再生位置",
         nextButton = "次へ",
         lyricsButton = "歌詞",
         queueButton = "キュー",

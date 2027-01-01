@@ -221,6 +221,7 @@ val deDE = Strings(
         prevButton = "Vorheriger",
         playButton = "Abspielen",
         pauseButton = "Pause",
+        playbackPosition = "Wiedergabeposition",
         nextButton = "Nächster",
         lyricsButton = "Liedtext",
         queueButton = "Warteschlange",

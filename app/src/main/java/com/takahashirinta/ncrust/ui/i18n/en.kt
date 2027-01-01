@@ -221,6 +221,7 @@ val en = Strings(
         prevButton = "Previous",
         playButton = "Play",
         pauseButton = "Pause",
+        playbackPosition = "Playback position",
         nextButton = "Next",
         lyricsButton = "Lyrics",
         queueButton = "Queue",

@@ -2035,6 +2035,7 @@ data class PlayerUiStrings(
     val prevButton: String,
     val playButton: String,
     val pauseButton: String,
+    val playbackPosition: String,
     val nextButton: String,
     val lyricsButton: String,
     val queueButton: String,

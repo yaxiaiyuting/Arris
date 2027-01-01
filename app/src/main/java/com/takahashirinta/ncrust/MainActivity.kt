@@ -3308,7 +3308,7 @@ fun MainScreen(
                             // 会话失效横幅点击 → 现有登录流程。
                             onRelogin = onRelogin,
                             // v3.3.0 · 用户建议：离线 tab 要知道哪一首在播（那一行锁删除）。
-                            currentSongId = playerViewModel.currentSongId.value ?: -1L,
+                            currentSongId = playerViewModel.currentSongId,
                             onAlbumClick = { albumId -> navController.navigate(NavRoutes.album(albumId)) },
                             // ▶ 立即播放：本地收藏单曲里有就直接播（秒开），否则提示后走网络。
                             onPlayAlbum = { albumId -> playAlbumNow(albumId) },

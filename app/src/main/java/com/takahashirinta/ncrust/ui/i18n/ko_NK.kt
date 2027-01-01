@@ -220,6 +220,7 @@ val koNK = Strings(
         prevButton = "이전곡",
         playButton = "재생",
         pauseButton = "일시멈춤",
+        playbackPosition = "재생 위치",
         nextButton = "다음곡",
         lyricsButton = "가사",
         queueButton = "재생 목록",

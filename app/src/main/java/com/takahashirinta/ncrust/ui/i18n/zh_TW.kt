@@ -220,6 +220,7 @@ val zhTW = Strings(
         prevButton = "前章",
         playButton = "奏",
         pauseButton = "憩",
+        playbackPosition = "播放進度",
         nextButton = "後章",
         lyricsButton = "詞",
         queueButton = "列",
