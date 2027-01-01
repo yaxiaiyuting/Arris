@@ -1175,7 +1175,7 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
             scope.launch {
-                val children = runCatching { loadChildren(parentId) }.getOrDefault(emptyList())
+                val children = runCatching { loadChildren(parentId, page, pageSize) }.getOrDefault(emptyList())
                 future.set(LibraryResult.ofItemList(ImmutableList.copyOf(children), params))
             }
             return future
@@ -1223,17 +1223,17 @@ class PlaybackService : MediaLibraryService() {
         )
         .build()
 
-    private suspend fun loadChildren(parentId: String): List<MediaItem> {
+    private suspend fun loadChildren(parentId: String, page: Int, pageSize: Int): List<MediaItem> {
         val s = stringsForCode(getSavedLanguageCode(this))
         return when (parentId) {
             ROOT_ID -> listOf(
                 folderItem(DAILY_ID, s.dailySongsTitle),
                 folderItem(FM_ID, s.fmRadioTitleGeneric),
                 folderItem(LIKED_ID, s.tabLibrary)
-            )
-            DAILY_ID -> PlaylistApi.getDailyRecommendSongs().map { songItem(it) }
-            FM_ID -> PlaylistApi.getPersonalFm().map { songItem(it) }
-            LIKED_ID -> LibraryManager.getSavedSongs(this).map { songItem(it) }
+            ).mediaBrowsePage(page, pageSize)
+            DAILY_ID -> PlaylistApi.getDailyRecommendSongs().mediaBrowsePage(page, pageSize).map(::songItem)
+            FM_ID -> PlaylistApi.getPersonalFm().mediaBrowsePage(page, pageSize).map(::songItem)
+            LIKED_ID -> LibraryManager.getSavedSongs(this).mediaBrowsePage(page, pageSize).map(::songItem)
             else -> emptyList()
         }
     }
