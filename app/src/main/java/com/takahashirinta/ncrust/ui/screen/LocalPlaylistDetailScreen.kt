@@ -12,6 +12,7 @@ package com.takahashirinta.ncrust.ui.screen
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -133,15 +134,25 @@ fun LocalPlaylistDetailScreen(
     // 多选：与云端歌单详情同一套交互（长按进入、点行切换、返回键先退出）。
     // 这里按 trackKey.tag 记账而不是 songId：本地歌单的行可能还没有对应曲目（song == null），
     // tag 才是这一行的稳定身份。
-    var selecting by remember { mutableStateOf(false) }
-    var selectedTags by remember { mutableStateOf(emptySet<String>()) }
+    var selecting by remember(playlistKey) { mutableStateOf(false) }
+    var selectedTags by remember(playlistKey) { mutableStateOf(emptySet<String>()) }
     val listState = rememberLazyListState()
 
     fun reload() {
         val (m, t) = LocalPlaylistRepository.read(context, playlistKey)
         meta = m
-        tracks = t
+        tracks = t.filter { it.selectable }
+        if (selectedTags.isNotEmpty()) {
+            selectedTags = selectedTags.intersect(tracks.map { it.trackKey.tag }.toSet())
+        }
     }
+
+    fun leaveSelection() {
+        selectedTags = emptySet()
+        selecting = false
+    }
+
+    BackHandler(enabled = selecting) { leaveSelection() }
 
     /** 行尾「⋯」的单条菜单（内容与旧的长按菜单逐项一致，只是换了入口）。 */
     fun openRowMenu(song: SongItem, tag: String) {
@@ -168,20 +179,15 @@ fun LocalPlaylistDetailScreen(
     /** 批量从本地歌单移除选中行（逐条 tombstone，失败即停并保留选中集）。 */
     fun removeSelected() {
         if (selectedTags.isEmpty()) return
-        var failed = false
-        selectedTags.forEach { tag ->
-            val key = tracks.firstOrNull { it.trackKey.tag == tag }?.trackKey ?: return@forEach
-            if (LocalPlaylistRepository.removeTrack(context, playlistKey, key) == null) failed = true
-        }
+        val keys = tracks.filter { it.trackKey.tag in selectedTags }.mapTo(mutableSetOf()) { it.trackKey }
+        val saved = LocalPlaylistRepository.removeSelection(context, playlistKey, keys)
         reload()
-        if (!failed) {
-            Toast.makeText(context, strings.localPlaylistRemoved, Toast.LENGTH_SHORT).show()
-            selecting = false
-            selectedTags = emptySet()
-        } else {
-            Toast.makeText(context, strings.localPlaylist.syncFailed, Toast.LENGTH_SHORT).show()
-            selectedTags = selectedTags.filterTo(mutableSetOf()) { tag -> tracks.any { it.trackKey.tag == tag } }
-        }
+        if (saved) leaveSelection()
+        Toast.makeText(
+            context,
+            if (saved) strings.localPlaylistRemoved else strings.localPlaylist.syncFailed,
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     fun runSync(force: Boolean) {
@@ -267,12 +273,11 @@ fun LocalPlaylistDetailScreen(
         )
     }
 
-    val visible = tracks.filter { it.isVisible }
-    val playable = visible.mapNotNull { it.song }
+    val playable = remember(tracks) { tracks.mapNotNull { it.song } }
 
     DetailScaffold(
         title = "",
-        onBack = onBack,
+        onBack = { if (selecting) leaveSelection() else onBack() },
         isLoading = false,
         hasCachedContent = true,
         // 右上角：同步 + 更多（清空 / 删除）。**必须在顶部 scrim** ——
@@ -293,7 +298,7 @@ fun LocalPlaylistDetailScreen(
                     LocalSelectionBar(
                         count = selectedTags.size,
                         allSelected = selectedTags.size == tracks.size && tracks.isNotEmpty(),
-                        onExit = { selecting = false; selectedTags = emptySet() },
+                        onExit = ::leaveSelection,
                         onToggleAll = {
                             val all = tracks.map { it.trackKey.tag }.toSet()
                             selectedTags = if (selectedTags == all) emptySet() else all
@@ -334,7 +339,7 @@ fun LocalPlaylistDetailScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             MetroText(
-                                strings.playlistTrackCount(visible.size),
+                                strings.playlistTrackCount(tracks.size),
                                 color = colors.onSurfaceVariant,
                                 style = typography.bodySmall,
                             )
@@ -382,7 +387,7 @@ fun LocalPlaylistDetailScreen(
             }
         },
     ) {
-        if (visible.isEmpty()) {
+        if (tracks.isEmpty()) {
             item(key = "empty") {
                 Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                     MetroText(
@@ -393,8 +398,8 @@ fun LocalPlaylistDetailScreen(
                 }
             }
         }
-        items(visible.size, key = { i -> "t-" + visible[i].trackKey.tag }) { i ->
-            val row = visible[i]
+        items(tracks.size, key = { i -> "t-" + tracks[i].trackKey.tag }) { i ->
+            val row = tracks[i]
             val song = row.song
             if (song != null) {
                 SongCard(

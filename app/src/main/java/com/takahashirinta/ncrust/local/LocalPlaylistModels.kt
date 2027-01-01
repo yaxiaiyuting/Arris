@@ -99,6 +99,7 @@ data class LocalPlaylistTrack(
 ) {
     /** 可渲染的曲目（tombstone 的条目不上屏）。 */
     val isVisible: Boolean get() = !tombstoned
+    val selectable: Boolean get() = isVisible && song != null
 }
 
 /**
@@ -194,6 +195,13 @@ object LocalPlaylistSync {
             added++
         }
         return Result(out, added, skipped)
+    }
+
+    /** A hidden row or an unresolved placeholder was never selectable in the UI. */
+    internal fun removeSelection(
+        tracks: List<LocalPlaylistTrack>, selected: Set<TrackKey>,
+    ): List<LocalPlaylistTrack> = tracks.map { row ->
+        if (row.selectable && row.trackKey in selected) row.copy(tombstoned = true) else row
     }
 
     /**

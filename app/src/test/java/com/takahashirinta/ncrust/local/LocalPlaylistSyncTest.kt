@@ -348,4 +348,18 @@ class LocalPlaylistSyncTest {
         assertNull(null as String?)
         assertEquals("anonymous", PlaylistKey.OWNER_ANONYMOUS)
     }
+
+    @Test
+    fun bulkRemovalNeverTouchesHiddenMissingOrUnselectedRows() {
+        val one = track(1).copy(song = song(1, "visible"))
+        val deleted = track(2).copy(song = song(2, "deleted"), tombstoned = true)
+        val missing = track(3).copy(song = null)
+        val other = track(4).copy(song = song(4, "other"))
+        val list = listOf(one, deleted, missing, other)
+        assertEquals(listOf(one, other), list.filter { it.selectable })
+        val selected = setOf(one.trackKey, deleted.trackKey, missing.trackKey)
+        val result = LocalPlaylistSync.removeSelection(list, selected)
+        assertEquals(listOf(one.copy(tombstoned = true), deleted, missing, other), result)
+        assertEquals(listOf(one, deleted, missing, other), list)
+    }
 }

@@ -315,6 +315,14 @@ object LocalPlaylistRepository {
         return next.takeIf { persist(context, key, next, now) }
     }
 
+    /** Read the latest rows once and commit the whole selection in one store transaction. */
+    internal fun removeSelection(context: Context, key: PlaylistKey, selected: Set<TrackKey>): Boolean {
+        if (selected.isEmpty()) return true
+        val tracks = LocalPlaylistStore.readTracks(context, key)
+        val next = LocalPlaylistSync.removeSelection(tracks, selected)
+        return persist(context, key, next, System.currentTimeMillis())
+    }
+
     /** 规则 5 / 7：手动加一首歌（已存在则清除 tombstone）。 */
     fun addTrack(
         context: Context,
