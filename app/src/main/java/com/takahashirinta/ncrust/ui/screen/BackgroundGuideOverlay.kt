@@ -141,7 +141,11 @@ internal fun BackgroundGuideOverlay(onDismiss: () -> Unit) {
                 SectionTitle(texts.statusSection)
                 GuideCard {
                     MetroText(
-                        if (unrestricted) strings.batteryStatusAllowed else strings.batteryStatusDenied,
+                        when (access) {
+                            BackgroundActivity.Access.RESTRICTED -> texts.statusRestricted
+                            BackgroundActivity.Access.OPTIMIZED -> texts.statusOptimized
+                            BackgroundActivity.Access.UNRESTRICTED -> strings.batteryStatusAllowed
+                        },
                         color = if (unrestricted) metro.primary else metro.onSurfaceVariant,
                         style = TextStyle(fontSize = 15.sp, lineHeight = 22.sp),
                     )
@@ -193,12 +197,14 @@ internal fun BackgroundGuideOverlay(onDismiss: () -> Unit) {
 
                 SectionTitle(texts.recentsSection)
                 GuideCard {
-                    MetroText(
-                        texts.recentsIntro,
-                        color = metro.onSurfaceVariant,
-                        style = TextStyle(fontSize = 13.sp, lineHeight = 20.sp),
-                    )
-                    Spacer(Modifier.height(8.dp))
+                    if (profile != OemProfile.OTHER) {
+                        MetroText(
+                            texts.recentsIntro,
+                            color = metro.onSurfaceVariant,
+                            style = TextStyle(fontSize = 13.sp, lineHeight = 20.sp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                     MetroText(
                         guide.recents,
                         color = metro.onBackground,

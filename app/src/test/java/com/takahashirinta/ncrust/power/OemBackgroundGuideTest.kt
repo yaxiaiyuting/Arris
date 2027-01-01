@@ -244,6 +244,10 @@ class OemBackgroundGuideTest {
     private fun assertThreeSteps(presets: List<LanguagePreset>) {
         presets.forEach { preset ->
             val texts = preset.strings.settings.backgroundGuide
+            assertTrue(texts.statusOptimized.isNotBlank())
+            assertTrue(texts.statusRestricted.isNotBlank())
+            assertFalse(texts.statusOptimized == texts.statusRestricted)
+            assertTrue(texts.recentsOther.isNotBlank())
             OemProfile.entries.forEach { profile ->
                 val guide = OemBackgroundGuide.guideOf(profile, texts)
                 assertEquals(

@@ -361,7 +361,7 @@ class StringsConstructorBudgetTest {
             // v3.4.8：86 → 87（+1 条 `lyricsTranslationHint`：把「译文开关作用于哪些音源」
             // 写出来 —— 那是「所有音源的字幕语言都在同一处」这句承诺的可见部分）。
             "com.takahashirinta.ncrust.ui.i18n.SettingsStrings" to 91,   // 后台播放保护子组
-            "com.takahashirinta.ncrust.ui.i18n.BackgroundGuideStrings" to 24,
+            "com.takahashirinta.ncrust.ui.i18n.BackgroundGuideStrings" to 26,
             "com.takahashirinta.ncrust.ui.i18n.AboutStrings" to 26,
             "com.takahashirinta.ncrust.ui.i18n.PlayerUiStrings" to 32,   // 播放进度的读屏名称
         )

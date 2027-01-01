@@ -2381,6 +2381,8 @@ data class BackgroundGuideStrings(
     val entryHint: String,
     /** 「后台运行状态」小节标题。 */
     val statusSection: String,
+    val statusOptimized: String,
+    val statusRestricted: String,
     /** 未关闭电池优化时的按钮文案。 */
     val requestOptimize: String,
     /** 「厂商保活设置」小节标题，参数是识别到的档位显示名（如 `HyperOS / MIUI`）。 */
