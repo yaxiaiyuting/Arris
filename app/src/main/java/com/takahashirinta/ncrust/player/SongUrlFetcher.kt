@@ -94,6 +94,7 @@ data class SongUrlResult(
     val cachedContent: com.takahashirinta.ncrust.cache.OfflineContent? = null,
 )
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 object SongUrlFetcher {
     private const val TAG = "SongUrlFetcher"
     private const val SONG_URL_PATH = "/eapi/song/enhance/player/url/v1"

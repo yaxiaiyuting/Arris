@@ -16,6 +16,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import androidx.annotation.RequiresApi
 import com.takahashirinta.ncrust.MainActivity
 import com.takahashirinta.ncrust.R
 
@@ -68,6 +69,7 @@ object LiveUpdateNotifier {
         return canPost(context)
     }
 
+    @RequiresApi(36)
     private fun canPost(context: Context): Boolean = runCatching {
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
             ?.canPostPromotedNotifications() == true
@@ -129,6 +131,7 @@ object LiveUpdateNotifier {
         }
     }
 
+    @RequiresApi(26)
     private fun ensureChannel(nm: NotificationManager) {
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
         nm.createNotificationChannel(
