@@ -119,7 +119,7 @@ object VisualizerSetting {
  * v1.8.0 · T3：音频柱状数据的**进程内单例**（音频线程写 / UI 线程读的唯一交汇点）。
  *
  * 数据来源：[com.takahashirinta.ncrust.player.VisualizerRenderersFactory] 注入的
- * `TeeAudioProcessor` + [com.takahashirinta.ncrust.player.TransparentWaveformSink]
+ * `WaveformAudioSink` + [com.takahashirinta.ncrust.player.TransparentWaveformSink]
  * （**不需要任何权限**，也绕开了 `android.media.audiofx.Visualizer` 那条要 RECORD_AUDIO 的路）。
  *
  * v2.8.0 · P1-A：这里原先写的是「media3 官方 API `WaveformAudioBufferSink`」—— 那句话从
@@ -246,18 +246,18 @@ object WaveformStore {
     // （`FloatState` 的读发生在 draw 阶段，写来自 `PlaybackService` 的采样协程。）
     internal var displayGain by mutableFloatStateOf(1f)
 
-    /**
-     * 4.0.0：可视化采样闸。
-     *
-     * 主线由 `MainActivity.onStart/onStop` 置位（前台 true / 后台 false）。**LTS 侧
-     * `MainActivity` 不在本次回移范围**，所以这里取默认 **true** —— 闸门保持打开，
-     * 行为等价于「应用在前台」：采样只是每 180ms 在 IO 线程上几次 `AudioManager` 读，
-     * 暂停 / 不需要 PCM 时 `PlaybackService` 会停表，代价可忽略。
-     *
-     * 若后续在 `MainActivity` 补上 `onStart/onStop` 钩子（两行），把默认值改回 `false`
-     * 即与主线逐字一致。
-     */
+    // UI 侧的音量采样观察 Compose 状态，音频线程只读 volatile。
     internal var visualizationVisible by mutableStateOf(false)
+        private set
+
+    @Volatile
+    internal var analyzeWhileVisible = false
+        private set
+
+    internal fun setVisualizationVisible(visible: Boolean) {
+        analyzeWhileVisible = visible
+        visualizationVisible = visible
+    }
 
     /**
      * **音频线程**调用：零分配、零锁。

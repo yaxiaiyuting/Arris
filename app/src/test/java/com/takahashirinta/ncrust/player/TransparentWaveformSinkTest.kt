@@ -350,4 +350,38 @@ class TransparentWaveformSinkTest {
         assertEquals("必须明确标记为不可用", false, lastAvailable)
         assertEquals("降级时中频恒为 0（如实表达「测不到」）", 0.0, lastMid, 0.0)
     }
+
+    @Test
+    fun `hidden playback skips analysis and resuming uses a clean read only view`() {
+        var visible = true
+        var gateReads = 0
+        val history = mutableListOf<Double>()
+        val readOnly = mutableListOf<Boolean>()
+        val input = pcm16(1, 2, 3, 4)
+        input.position(2)
+        val sink = TransparentWaveformSink(
+            isVisible = { visible },
+            enabled = { gateReads++; true },
+            featuresEnabled = { false },
+            onBar = { _, _, _, _ -> },
+            fallbackAnalyze = { view, _, _, _, state ->
+                history += state[0][0]
+                state[0][0] = 1.0
+                readOnly += view.isReadOnly && view.order() == input.order()
+                view.position(view.limit())
+                0L
+            },
+        )
+        sink.flush(0, 1, C.ENCODING_PCM_16BIT)
+        repeat(2) { sink.handleBuffer(input) }
+        visible = false
+        repeat(3) { sink.handleBuffer(input) }
+        visible = true
+        sink.handleBuffer(input)
+        assertEquals(3, gateReads)
+        assertEquals(listOf(0.0, 1.0, 0.0), history)
+        assertEquals(listOf(true, true, true), readOnly)
+        assertEquals(2, input.position())
+        assertEquals(0L, sink.droppedBarCount)
+    }
 }

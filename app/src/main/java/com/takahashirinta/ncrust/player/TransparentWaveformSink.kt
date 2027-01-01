@@ -85,7 +85,6 @@ package com.takahashirinta.ncrust.player
 
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import com.takahashirinta.ncrust.ui.player.WaveformStore
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -96,20 +95,12 @@ import kotlin.math.sqrt
 /**
  * 声道数无关的波形旁路 sink。
  *
- * 实现 [TeeAudioProcessor.AudioBufferSink]（**不是** AudioProcessor）：它只是 tee 的下游消费者，
- * 读一份 PCM 副本算 RMS，然后把结果丢给 [WaveformStore.onBar] —— 不返回任何数据给播放链，
- * 因此不可能改变输出格式，也不可能参与声道矩阵。
- *
- * ## 三个构造参数是**单测注入点**，不是配置项
- *
- * 生产路径（`VisualizerRenderersFactory`）永远用默认值；默认值是三个**无捕获**的函数引用，
- * 在对象方法引用的情况下 Kotlin 编译成单例，连构造时都不分配。留着这三条缝的理由是
- * 「异常隔离」与「开关前置」这两条契约**只能在单测里被证伪**：
- * 真机上没有办法让 `WaveformStore.onBar` 抛异常，也没有办法观测 RMS 有没有跑。
+ * 由 [WaveformAudioSink] 同步调用。可见且有消费者时才创建只读视图，
+ * 在该次回调内完成分析。绝不修改或保留解码器交给 AudioSink 的缓冲区。
  *
  * @param enabled 开关的进程内镜像（**不读盘**：音频线程上禁止 IO）。默认读 [WaveformStore.enabled]。
  * @param onBar 柱值消费端。默认 [WaveformStore.onBar]。
- * @param analyze PCM 分析（全带 RMS + 低频能量，打包成一个 `Long`，见 [PcmRms.pack]）。
+ * @param fallbackAnalyze PCM 分析（全带 RMS + 低频能量，打包成一个 `Long`，见 [PcmRms.pack]）。
  *   默认走内置的一次遍历实现（[PcmRms.analyze]）。传 `null` 之外的值可以替换它 ——
  *   单测用它来**证伪异常隔离**（让分析抛异常，断言播放链不受影响）。
  */
@@ -123,7 +114,9 @@ class TransparentWaveformSink(
     private val onTransient: (Int, Float) -> Unit = WaveformStore::onTransient,
     private val extractor: AudioFeatureExtractor = AudioFeatureExtractor(),
     private val fallbackAnalyze: (ByteBuffer, Int, Int, Int, Array<DoubleArray>) -> Long = PcmRms::analyze,
-) : TeeAudioProcessor.AudioBufferSink {
+    private val isVisible: () -> Boolean = { true },
+) {
+    private var analysisSuspended = false
 
     private var channelCount = 0
     private var encoding = C.ENCODING_INVALID
@@ -152,7 +145,7 @@ class TransparentWaveformSink(
         private set
 
     /** 只更新格式，**不做任何可能抛异常的推导**（旧实现在这里建矩阵，就是崩在这）。 */
-    override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
+    fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
         this.channelCount = if (channelCount > 0) channelCount else 0
         this.encoding = encoding
         this.bytesPerSample = bytesPerSampleOf(encoding)
@@ -165,10 +158,11 @@ class TransparentWaveformSink(
         // v3.0.0：特征提取器的系数跟着采样率走；采样率未知时它自己置 available=false，
         // 调用方据此走高一段的降级路径（RMS-only）。
         extractor.configure(this.sampleRateHz, this.channelCount)
+        analysisSuspended = false
     }
 
     /**
-     * **音频线程**。零分配、零锁、零异常（任务书对可视化的性能契约）。
+     * 音频线程同步采样。后台无视图分配，不复制 PCM。
      *
      * 四件事按顺序发生，顺序本身就是契约：
      *  1. 未知编码（24bit / 32bit 整数等）与声道数 0 直接返回：宁可没有可视化，也不能让播放失败；
@@ -180,13 +174,19 @@ class TransparentWaveformSink(
      *
      * 失败时的行为是**丢弃这一根柱**，不是补一个 0：补 0 会在画面上画出一个假的静音凹陷。
      */
-    override fun handleBuffer(buffer: ByteBuffer) {
+    fun handleBuffer(input: ByteBuffer) {
         val bps = bytesPerSample
         if (bps == 0 || channelCount == 0) return
-        val wantBars = enabled()
-        val wantFeatures = featuresEnabled()
-        if (!wantBars && !wantFeatures) return
         try {
+            if (!isVisible()) {
+                analysisSuspended = true
+                return
+            }
+            val wantBars = enabled()
+            val wantFeatures = featuresEnabled()
+            if (!wantBars && !wantFeatures) return
+            if (analysisSuspended) flush(sampleRateHz, channelCount, encoding)
+            val buffer = input.asReadOnlyBuffer().order(input.order())
             // v3.0.0：**一次遍历同时算全带 / 低频 / 中频 / 高频 / 质心 / 瞬态**（不是多遍）。
             // 多出来的只有每样本两次乘加 —— 与"每加一个特征再走一遍全部样本"差一个数量级。
             if (extractor.process(buffer, encoding)) {

@@ -514,7 +514,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // 3.7.37：波形/律动是「界面上看得见才算」的东西 —— 退到后台就不该继续吃采样。
         // 与主线一致：置位只在这两个点，AudioVisualizer 侧默认 false。
-        com.takahashirinta.ncrust.ui.player.WaveformStore.visualizationVisible = true
+        com.takahashirinta.ncrust.ui.player.WaveformStore.setVisualizationVisible(true)
         com.takahashirinta.ncrust.network.AppForegroundTracker.onForeground()
         // 回前台且距上次判定 ≥ 30 分钟才复核（登录失效最常见的时间窗就是"隔天再打开"）。
         SessionMonitor.onResume(this)
@@ -558,7 +558,7 @@ class MainActivity : ComponentActivity() {
      * 而旋转在本应用里是高频动作；`onStop` 只覆盖「真的到后台了」。
      */
     override fun onStop() {
-        com.takahashirinta.ncrust.ui.player.WaveformStore.visualizationVisible = false
+        com.takahashirinta.ncrust.ui.player.WaveformStore.setVisualizationVisible(false)
         runCatching { com.takahashirinta.ncrust.qq.QqProbeStore.snapshotAndFlush(this) }
         // v2.5.5 · B：跨源上报闸门的拦截计数（本地私有目录，绝不上报）。
         // 与 QQ 兜底统计同一时机、同一条纪律：埋点点位只做内存自增，落盘只在
