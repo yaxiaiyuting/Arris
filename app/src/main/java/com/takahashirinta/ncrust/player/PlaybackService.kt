@@ -2175,6 +2175,12 @@ class PlaybackService : MediaLibraryService() {
         publishPauseAvailability()
     }
 
+    internal fun keepCurrentStream(revision: Int) {
+        if (pendingRevision != revision || !playRequestGeneration.isCurrent(revision)) return
+        pendingRevision = null
+        publishPauseAvailability()
+    }
+
     /** Internal failure and user pause must not have the same cancellation semantics. */
     internal fun finishLookup(revision: Int, waitingForNetwork: Boolean) {
         if (!playRequestGeneration.isCurrent(revision)) return

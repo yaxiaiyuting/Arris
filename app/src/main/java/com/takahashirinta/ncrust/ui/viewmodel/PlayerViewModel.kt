@@ -38,6 +38,7 @@ import com.takahashirinta.ncrust.cache.OfflineUrlStore
 import com.takahashirinta.ncrust.network.AppForegroundTracker
 import com.takahashirinta.ncrust.network.AppHttp
 import com.takahashirinta.ncrust.network.NetworkAvailability
+import com.takahashirinta.ncrust.player.NetworkWaitBackoff
 import com.takahashirinta.ncrust.player.QualityAssessment
 import com.takahashirinta.ncrust.player.QualityLadder
 import com.takahashirinta.ncrust.player.QualityStatus
@@ -294,6 +295,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 currentSongArtist.value.orEmpty(), currentSongArtwork.value.orEmpty(), currentPosition.value, lastSongPrivilege)
             else return
         playbackRetries.schedule(request, delayMs) { saved ->
+            if (networkWait.expired(android.os.SystemClock.elapsedRealtime())) {
+                networkWaitExpired(saved.track)
+                return@schedule
+            }
             if (qualityRetry) qualityRetryGuard.onRetryStarted(System.currentTimeMillis())
             playSong(saved.track.id, saved.title, saved.artist, saved.artwork, level,
                 saved.track.source.key, saved.track.sourceId, saved.track.mediaId,
@@ -332,7 +337,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (service.playingTrackKey() != saved.track || !service.isActivelyBuffering()) return
             if (service.shouldWaitForLoad()) return
         }
-        if (!recovery.online || !NetworkAvailability.isOnline(getApplication())) return
+        if (networkWait.expired(android.os.SystemClock.elapsedRealtime())) {
+            networkWaitExpired(saved.track)
+            return
+        }
+        if (!canResolveOnline()) return
         if (resetBudget) urlRetryGate.onUserAction()
         if (!urlRetryGate.requestRetry(android.os.SystemClock.elapsedRealtime())) {
             recovery.failed(true)
@@ -370,6 +379,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun invalidatePlaybackIntent() {
         recovery.cancel()
+        clearNetworkWait()
         showPause.value = false
         bufferingWatch?.cancel()
         isBuffering.value = false
@@ -545,14 +555,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         runCatching { Toast.makeText(app, text, Toast.LENGTH_LONG).show() }
     }
 
-    /**
-     * v2.2.1 · P0：本会话内**已经证明播不出来**的 URL（离线缓存 key）。
-     *
-     * 存在的理由：离线兜底会「退化成这首歌的任意档位」，于是把一条坏链反复喂回播放器
-     * （实测固定点：请求 exhigh → 兜底给 lossless 的旧链 → 失败 → 又请求 exhigh → 又是同一条）。
-     * 一个 URL 失败过就不再进第二次，是这条环路的最后一道闸。
-     */
-    private val failedUrlKeys = mutableSetOf<String>()
+    // A short-lived exclusion for this request, not a session-wide ban on a quality level.
+    // The main thread replaces the set. A resolver receives its own immutable snapshot.
+    private var retryExclusions: Set<String> = emptySet()
+    private val networkWait = NetworkWaitBackoff()
+
+    private fun clearNetworkWait() {
+        networkWait.reset()
+        retryExclusions = emptySet()
+    }
 
     /** v2.2.1 · P0：本次开播请求的来源。决定失败时是「重试 / 停下」还是「跳歌」。 */
     private var lastPlayOrigin: PlayOrigin = PlayOrigin.USER
@@ -774,7 +785,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 val revision = playGate.current
                 recovery.updateRoute(route, onChange = { refreshing ->
                     if (!refreshing && !route.online) {
-                        playbackRetries.cancel()
+                        // Keep the one bounded deadline even when the route disappears.
                         bufferingWatch?.cancel()
                     }
                 }, refresh = { refreshPlaybackNetwork(newRoute = true) }, onReady = {
@@ -912,7 +923,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             isPlaying.value = playing
             // 兜底：车机 / 媒体键等不经过 playUrl 的起播路径也补一次 startplay。
             // 同曲去重由 reportStartplay 负责，playUrl 已经报过时这里是空操作。
-            if (playing) reportStartplay(currentSongId.value ?: -1L)
+            if (playing) {
+                clearNetworkWait()
+                reportStartplay(currentSongId.value ?: -1L)
+            }
         }
         PlaybackService.onTrackStarted = { sid ->
             beginListening(sid)
@@ -1681,14 +1695,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             listeningClock.restartOnNextBegin(songId)
         }
         playbackRetries.cancel()
+        if (origin != PlayOrigin.QUALITY_RETRY) clearNetworkWait()
         val fetchVersion = playGate.next()
         playJob?.cancel()
         invalidatePreload()
         latestPlaySongId = songId
         lastPlayOrigin = origin
-        // 切歌即复位试听标记；真正的判定在拿到 URL 之后。
-        currentIsTrial.value = false
-        currentContentKnown = false
+        val replacingAudibleQuality = origin == PlayOrigin.QUALITY_SWITCH &&
+            PlaybackService.instance?.player?.isPlaying == true
+        if (!replacingAudibleQuality) {
+            currentIsTrial.value = false
+            currentContentKnown = false
+        }
         // 队列里的 SongItem 带 privilege，但降档重试 / 预载接管只带 id —— 用小表桥接。
         val effectivePrivilege = privilege ?: privilegeBySongId[songId]
         lastSongPrivilege = effectivePrivilege
@@ -1717,7 +1735,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (origin != PlayOrigin.QUALITY_RETRY) urlRetryGate.onNewSong(TrackKey.of(sourceKey, songId, sourceId, mediaId).toString())
         // 换歌（含用户手点）时忘掉上一首的「最后成功档位」。
-        if (origin != PlayOrigin.QUALITY_RETRY) lastGoodLevel = ""
+        if (origin != PlayOrigin.QUALITY_RETRY && !replacingAudibleQuality) lastGoodLevel = ""
         // v2.1.0 · C：记住当前歌的音源身份 —— 取链、歌词、媒体通知都要用它路由。
         // v2.1.5：只此一处写 [currentTrack]，三个音源字段都是它的只读派生值。
         val track = TrackKey.of(sourceKey, songId, sourceId, mediaId)
@@ -1772,7 +1790,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         // 会把 CancellationException 一起吞掉（v2.5.2 点名的形状）。
         // 把歌词挂在 playJob 上会让「快速连点两首歌」把第一首的取词变成一次
         // 静默的半途而废。它们必须是兄弟，不是父子。
-        startAuxiliaryLoad(track, artworkUrl)
+        if (replacesSelection) startAuxiliaryLoad(track, artworkUrl)
         needsPreload.value = false
         refreshGaplessSetting()
 
@@ -1900,12 +1918,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         playJob?.cancel()
+        val excluded = retryExclusions
         playJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 // v2.0.0 · T3：离线优先取链（见 fetchUrlOfflineFirst）。
                 // 旧顺序是「先把 5~6 档 eapi 全试一遍（每档都要等 connectTimeout）才回落缓存」，
                 // 断网首播要干等数秒；现在明确离线时先离线兜底，命中就一个字节都不发。
-                val outcome = fetchUrlOfflineFirst(ref, selectedQuality)
+                val outcome = fetchUrlOfflineFirst(ref, selectedQuality, excluded)
                 val result = outcome.result
                 if (result == null) {
                     // ★ 移植 981e9b3：**过期的取链结果不能盖新歌**。
@@ -2028,6 +2047,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun canResolveOnline(): Boolean =
+        (recovery.online || !networkObserver.observing) && NetworkAvailability.isOnline(getApplication())
+
+    private fun networkWaitExpired(track: TrackKey) {
+        if (currentTrack != track || !recovery.wanted) return
+        showResolveFailureHint(ResolveFailure(ResolveFailureKind.NETWORK, track.source))
+        stopForQualityFailure(track.id, "网络等待超时")
+    }
+
     /**
      * v1.6.0 · D1：离线兜底取链。
      *
@@ -2038,11 +2066,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
      * 档位不严格要求一致（[OfflineUrlStore.recall] 会退化成「这首歌的任意档位」）：
      * 离线时能把这歌放出来，比死守用户选的档位重要得多。
      */
-    private fun recallOfflineCache(songId: Long, level: String): SongUrlResult? {
+    private fun recallOfflineCache(songId: Long, level: String, excluded: Set<String>): SongUrlResult? {
         val app = getApplication<Application>()
-        val hit = OfflineUrlStore.recallRecord(app, songId, listOf(level)) { key ->
-            key !in failedUrlKeys && OfflineKeys.key(songId, OfflineKeys.levelOf(key) ?: level) !in failedUrlKeys &&
-                OfflineAudioCache.coversStart(app, key)
+        val hit = OfflineUrlStore.recallRecord(app, songId, listOf(level), excluded) { key ->
+            OfflineAudioCache.coversStart(app, key)
         } ?: return null
         Log.i("PlayerViewModel", "offline cache hit songId=$songId key=" + hit.first)
         // v2.2.1 · P0：离线兜底拿到的档位**不一定等于请求档位**（recall 会退化成任意档位）。
@@ -2073,14 +2100,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
      * 只读一次系统网络状态、不开线程也不注册监听器；[NetworkAvailability] 的异常一律返回
      * true（按在线处理），与本仓库其它调用方（HomeScreen / AppWarmup）同一个判据。
      */
-    private suspend fun fetchUrlOfflineFirst(ref: SongItem, level: String): ResolveOutcome {
+    private suspend fun fetchUrlOfflineFirst(
+        ref: SongItem, level: String, excluded: Set<String> = emptySet(),
+    ): ResolveOutcome {
         val app = getApplication<Application>()
         val songId = ref.id
         recovery.awaitRouteRefresh()
         return com.takahashirinta.ncrust.player.resolveOfflineFirst(
-            online = recovery.online && NetworkAvailability.isOnline(app),
+            online = canResolveOnline(),
             source = TrackKey.of(ref.source, ref.id).source,
-            offline = { recallOfflineCache(songId, level) },
+            offline = { recallOfflineCache(songId, level, excluded) },
             network = {
                 val outcome = SourceRouter.resolveUrlOutcome(ref, level)
                 currentCoroutineContext().ensureActive()
@@ -2106,6 +2135,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
          * 按 [ResolveFailureKind.UNKNOWN] 处理 —— 保守的那一侧（不跳歌）。
          */
         failure: ResolveFailure? = null,
+        allowNetworkWait: Boolean = true,
     ) {
         val effective = failure ?: ResolveFailure(
             ResolveFailureKind.UNKNOWN,
@@ -2115,15 +2145,33 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         recovery.failed(networkFailure)
         isBuffering.value = false
         if (networkFailure) {
-            showPause.value = true
-            if (!recovery.online || !NetworkAvailability.isOnline(getApplication())) {
-                PlaybackService.instance?.finishLookup(playGate.current, waitingForNetwork = true)
-            } else if (urlRetryGate.requestRetry(android.os.SystemClock.elapsedRealtime())) {
-                PlaybackService.instance?.finishLookup(playGate.current, waitingForNetwork = true)
-                schedulePlaybackRetry(songId, requested, UrlRetryGate.MIN_INTERVAL_MS)
-            } else {
+            val service = PlaybackService.instance
+            if (origin == PlayOrigin.QUALITY_SWITCH && service?.player?.isPlaying == true &&
+                service.playingTrackKey() == currentTrack
+            ) {
+                // A failed replacement must not interrupt the already audible copy.
+                recovery.resolved(wanted = true)
+                service.keepCurrentStream(playGate.current)
+                lastRequestedLevel = lastPlayedLevel
+                currentQualityIndex.value = qualityApiLevels.indexOf(lastPlayedLevel).coerceAtLeast(0)
+                qualityStatus.value = QualityStatus.DOWNGRADED
                 showResolveFailureHint(effective)
-                stopForQualityFailure(songId, "取链网络失败且重试额度已用尽")
+                return
+            }
+            showPause.value = true
+            service?.finishLookup(playGate.current, waitingForNetwork = true)
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (!allowNetworkWait && canResolveOnline()) {
+                if (urlRetryGate.requestRetry(now)) {
+                    schedulePlaybackRetry(songId, requested, UrlRetryGate.MIN_INTERVAL_MS)
+                } else {
+                    showResolveFailureHint(effective)
+                    stopForQualityFailure(songId, "流地址失效且重试额度已用尽")
+                }
+            } else {
+                val delayMs = networkWait.retryDelay(now, canResolveOnline(), networkObserver.observing)
+                if (delayMs == null) currentTrack?.let(::networkWaitExpired)
+                else schedulePlaybackRetry(songId, requested, delayMs)
             }
             return
         }
@@ -2231,11 +2279,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         // v3.7.38：**这条 URL 播不出来**才把它从离线兜底里摘掉，判据见 [poisonsOfflineUrl]。
         //
         // 为什么必须带 URL 而不是档位：离线兜底会退化成同一首歌的任意档位，而同一个档位上
-        // 的 URL 每 20 分钟就换一条。本分支原来的 `failedUrlKeys` 记的是「本会话失败的
-        // 档位」（`song:42:exhigh`），粒度比 URL 粗：换个档位同样被禁，换条新 URL 也解不开。
-        // 现在标记跟着「实际起播的那条 URL」走，重新解析出新 URL 即自动恢复
-        // （`OfflineUrlIndex.put` 里「URL 变了就解除」那条），真的播出声了也会恢复
-        // （`PlaybackService.onIsPlayingChanged`）。
+        // 的 URL 可能更新。只在本次自动重试中排除具体失败的链接，保留其他档位和新鲜地址。
+        if (url != null) retryExclusions = (retryExclusions.toList().takeLast(15) + url).toSet()
         if (url != null && poisonsOfflineUrl(failure)) {
             OfflineUrlStore.setPlaybackUsable(url, false)
             // 只打 key（`song:42:lossless`），**不打 URL** —— 播放 URL 带签名与 authSecret。
@@ -2245,11 +2290,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         if (failure.looksLikeSource) {
-            if (lastPlayedLevel.isNotEmpty()) failedUrlKeys.add(OfflineKeys.key(songId, lastPlayedLevel))
             preloadCache.remove(songId)
             latestRetryRequest = latestRetryRequest?.copy(positionMs = currentPosition.value)
             onUrlUnavailable(songId, lastRequestedLevel, lastPlayOrigin,
-                ResolveFailure(ResolveFailureKind.NETWORK, currentTrack!!.source))
+                ResolveFailure(ResolveFailureKind.NETWORK, currentTrack!!.source),
+                allowNetworkWait = !poisonsOfflineUrl(failure))
             return
         }
         val kind = classifyFailure(failure)
@@ -2265,13 +2310,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (dedupeKey == lastErrorKey && now - lastErrorHandledAt < 1_500L) return
         lastErrorKey = dedupeKey
         lastErrorHandledAt = now
-
-        // 本会话内不再重放这条链：离线兜底会「退化成这首歌的任意档位」，
-        // 不记住失败的话，坏链会被反复喂回播放器（实测的固定点就是这么来的）。
-        if (songId > 0 && lastPlayedLevel.isNotEmpty()) {
-            failedUrlKeys.add(OfflineKeys.key(songId, lastPlayedLevel))
-            if (failedUrlKeys.size > 128) failedUrlKeys.clear()
-        }
 
         // 输出链故障：本档已经被证明会打坏 AudioSink，本首歌内不要再碰它。
         // 实测触发者是 QQ 的「臻品音质」档（Q001 = 6 声道 FLAC）：media3 的
@@ -2340,6 +2378,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun stopForQualityFailure(songId: Long, reason: String) {
         playbackRetries.cancel()
+        clearNetworkWait()
         Log.w(
             "PlayerViewModel",
             "quality pipeline gave up for songId=$songId: $reason — pausing for user action",

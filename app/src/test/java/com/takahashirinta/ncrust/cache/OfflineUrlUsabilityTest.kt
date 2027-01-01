@@ -192,11 +192,33 @@ class OfflineUrlUsabilityTest {
     @Test
     fun transientHttpFailureDoesNotDisqualifyTheOfflineCopy() {
         val status = failure("ERROR_CODE_IO_BAD_HTTP_STATUS")
-        listOf(408, 409, 425, 429, 500, 503).forEach {
+        listOf(408, 409, 416, 425, 429, 500, 503).forEach {
             assertFalse(poisonsOfflineUrl(status.copy(httpResponseCode = it)))
         }
         listOf(403, 404, 410).forEach {
             assertTrue(poisonsOfflineUrl(status.copy(httpResponseCode = it)))
         }
+    }
+
+    @Test
+    fun specificStatusWinsOverGenericFailureAndFallbackText() {
+        val status = failure("ERROR_CODE_IO_BAD_HTTP_STATUS", causeMessage = "Response code: 429")
+        assertFalse(poisonsOfflineUrl(status))
+        assertFalse(poisonsOfflineUrl(status.copy(causeMessage = "response code: 503")))
+        assertTrue(poisonsOfflineUrl(status.copy(httpResponseCode = 403)))
+    }
+
+    @Test
+    fun retryOnlyExcludesTheFailedUrlAndNeverPoisonsItsReplacement() {
+        val idx = index()
+        val alternative = OfflineKeys.key(songId, "standard")
+        idx.put(key, url)
+        idx.put(alternative, "other")
+        val retry = setOf(url)
+        assertEquals(alternative, idx.recallRecord(listOf(key), songId, retry) { true }?.first)
+        assertEquals(key, idx.recallRecord(listOf(key), songId) { true }?.first)
+        idx.put(key, "new")
+        assertEquals(key, idx.recallRecord(listOf(key), songId, retry) { true }?.first)
+        assertEquals(0, idx.failureCount())
     }
 }

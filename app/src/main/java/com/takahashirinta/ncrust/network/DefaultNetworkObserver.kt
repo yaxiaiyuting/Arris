@@ -19,6 +19,8 @@ internal data class PlaybackNetworkRoute(val id: Long?, val online: Boolean, val
 
 /** Observe the default route only. An old Wi-Fi onLost must not erase the new mobile route. */
 internal class DefaultNetworkObserver(context: Context) {
+    @Volatile var observing = false
+        private set
     private val cm = context.getSystemService(ConnectivityManager::class.java)
 
     fun snapshot(): PlaybackNetworkRoute = try {
@@ -67,8 +69,12 @@ internal class DefaultNetworkObserver(context: Context) {
         }
         val registered = try { cm?.registerDefaultNetworkCallback(callback); cm != null }
             catch (_: Exception) { false }
+        observing = registered
         val initial = snapshot()
         synchronized(state) { publish(state.initial(initial)) }
-        awaitClose { if (registered) runCatching { cm?.unregisterNetworkCallback(callback) } }
+        awaitClose {
+            observing = false
+            if (registered) runCatching { cm?.unregisterNetworkCallback(callback) }
+        }
     }.distinctUntilChanged()
 }

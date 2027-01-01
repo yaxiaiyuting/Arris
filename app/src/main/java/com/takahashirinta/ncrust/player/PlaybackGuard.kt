@@ -123,7 +123,7 @@ data class PlaybackFailure(
  * |---|---|
  * | `ERROR_CODE_PARSING_*` | 服务端把 HTML/错误页当音频返回了 —— 同一条 URL 再试也一样 |
  * | 四类「服务端说了不」的 IO 码 | 403 过期 / 404 / 无权限 / content-type 不对，都是**这条 URL** 的属性 |
- * | cause 里出现 `response code: 4` | media3 把 HTTP 状态塞在 cause 消息里（实测路径） |
+ * | HTTP 状态优先于通用 IO 码 | 保留服务端临时故障、超时、限流与范围错误对应的缓存 |
  * | cause 是 `FileNotFoundException` | 本地缓存文件真的没了 |
  *
  * 反过来，**输出链故障（[FailureKind.SINK]）绝不算**：那条 URL 是好的，坏的是解码/声道
@@ -131,13 +131,18 @@ data class PlaybackFailure(
  * 调用方据此把 SINK 挡在外面。
  */
 internal fun poisonsOfflineUrl(failure: PlaybackFailure): Boolean {
-    if (failure.httpResponseCode?.let(PlaybackLoadPolicyRules::isTransientStatus) == true) return false
+    val status = failure.httpResponseCode
+        ?: httpFailureStatus.find(failure.causeMessage.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+    if (status != null) return status in 400..499 && status != 416 &&
+        !PlaybackLoadPolicyRules.isTransientStatus(status)
     val code = failure.errorCodeName.uppercase()
     if (code.startsWith("ERROR_CODE_PARSING")) return true
     if (code in serverRejectedUrlCodes) return true
     val cause = ((failure.causeClass ?: "") + " " + (failure.causeMessage ?: "")).lowercase()
-    return cause.contains("response code: 4") || cause.contains("filenotfoundexception")
+    return cause.contains("filenotfoundexception")
 }
+
+private val httpFailureStatus = Regex("""\bresponse code:\s*(\d{3})\b""", RegexOption.IGNORE_CASE)
 
 /** 服务端对这条 URL 说了「不」的四类 media3 错误码（详见 [poisonsOfflineUrl] 的表）。 */
 private val serverRejectedUrlCodes = setOf(

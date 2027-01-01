@@ -133,7 +133,9 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
     fun recall(preferredKeys: List<String>, songId: Long): Pair<String, String>? =
         recallRecord(preferredKeys, songId) { true }?.let { it.first to it.second.url }
 
-    fun recallRecord(preferredKeys: List<String>, songId: Long, usable: (String) -> Boolean): Pair<String, OfflineUrlRecord>? {
+    fun recallRecord(
+        preferredKeys: List<String>, songId: Long, excludedUrls: Set<String> = emptySet(), usable: (String) -> Boolean,
+    ): Pair<String, OfflineUrlRecord>? {
         val levels = preferredKeys.mapNotNull(OfflineKeys::levelOf)
         val candidates = map.entries.filter { OfflineKeys.songIdOf(it.key) == songId }
             .sortedWith(compareBy<Map.Entry<String, OfflineUrlRecord>> { e ->
@@ -141,7 +143,7 @@ internal class OfflineUrlIndex(private val maxEntries: Int = MAX_ENTRIES) {
             }.thenBy { if (!it.value.content.known) 2 else when(it.value.content.kind) { OfflineContent.FULL -> 0; OfflineContent.TRIAL -> 1; else -> 2 } })
         // `k !in failedKeys` 与 `usable(k)`（缓存里有没有开头的字节）是两道独立的闸：
         // 前者是「这条 URL 已经试过播不出来」，后者是「这份字节根本不在盘上」。
-        for ((k, v) in candidates) if (k !in failedKeys && usable(k)) return k to v
+        for ((k, v) in candidates) if (k !in failedKeys && v.url !in excludedUrls && usable(k)) return k to v
         return null
     }
 
@@ -282,8 +284,12 @@ object OfflineUrlStore {
         val key = OfflineKeys.keyOf(url) ?: return@synchronized null
         index(context).record(key)?.takeIf { it.url == url }?.content
     }
-    fun recallRecord(context: Context, songId: Long, levels: List<String>, usable: (String) -> Boolean): Pair<String, OfflineUrlRecord>? =
-        synchronized(this) { index(context).recallRecord(levels.map { OfflineKeys.key(songId, it) }, songId, usable) }
+    fun recallRecord(
+        context: Context, songId: Long, levels: List<String>, excludedUrls: Set<String> = emptySet(),
+        usable: (String) -> Boolean,
+    ): Pair<String, OfflineUrlRecord>? = synchronized(this) {
+        index(context).recallRecord(levels.map { OfflineKeys.key(songId, it) }, songId, excludedUrls, usable)
+    }
 
     fun clear(context: Context) {
         mutate(context) { it.clear() }
