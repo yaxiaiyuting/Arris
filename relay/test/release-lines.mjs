@@ -95,6 +95,35 @@ try {
     assert.equal(response.status, 302);
     assert.equal(response.headers.get('location'), base + target.tag + '/' + target.f);
   }
+
+  // Apple preview mirror-accelerated routes and /ios/source.json
+  const appleBase = base + 'apple-v1.0.1-preview.1/';
+  const appleRoutes = [
+    ['/get/Arris-1.0.1-iOS-arm64-preview.ipa?m=direct', appleBase + 'Arris-1.0.1-iOS-arm64-preview.ipa'],
+    ['/get/Arris-1.0.1-iOS-arm64-preview.ipa?geo=CN', 'https://github.chenc.dev/' + appleBase + 'Arris-1.0.1-iOS-arm64-preview.ipa'],
+    ['/get/Arris-1.0.1-macOS-arm64-preview.zip?m=net', 'https://ghproxy.net/' + appleBase + 'Arris-1.0.1-macOS-arm64-preview.zip'],
+    ['/get/Arris-1.0.1-macOS-x86_64-preview.zip?geo=CN', 'https://github.chenc.dev/' + appleBase + 'Arris-1.0.1-macOS-x86_64-preview.zip'],
+  ];
+  for (const [reqPath, expectedLocation] of appleRoutes) {
+    const response = await get(reqPath);
+    assert.equal(response.status, 302, reqPath);
+    assert.equal(response.headers.get('location'), expectedLocation, reqPath);
+  }
+
+  for (const [reqPath, suffix] of [['/ios/source.json', ''], ['/ios/source.json?m=net', '?m=net']]) {
+    const response = await get(reqPath);
+    assert.equal(response.status, 200, reqPath);
+    assert.match(response.headers.get('content-type') || '', /application\/json/i);
+    const src = await response.json();
+    assert.equal(src.sourceURL, 'https://test.invalid/ios/source.json' + suffix);
+    const app = src.apps[0];
+    assert.equal(app.bundleIdentifier, 'net.de5.arris.mobile');
+    assert.equal(app.size, 9354573);
+    assert.equal(app.downloadURL, 'https://test.invalid/get/Arris-1.0.1-iOS-arm64-preview.ipa' + suffix);
+    assert.equal(app.versions[0].sha256, 'a430050a636f1ca1ee12480bcbbfa398ce91e6d761fe55fa7b4b457bf74c630a');
+    assert.equal(app.versions[0].downloadURL, app.downloadURL);
+  }
+
   console.log('Android main/LTS, desktop and Apple release selection passed.');
 } finally {
   globalThis.fetch = originalFetch;

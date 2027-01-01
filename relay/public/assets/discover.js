@@ -22,8 +22,37 @@ const applyMirrorToLink=(a)=>{
   u.searchParams.set('m',m);
   a.href=u.pathname+u.search+u.hash;
 };
-const syncAllMirrors=()=>{mirrorLinks.forEach(applyMirrorToLink)};
+const iosSourceCode=document.getElementById('ios-source-url');
+const iosSchemeLinks=[...document.querySelectorAll('[data-ios-scheme]')];
+const syncIosSource=()=>{
+  const m=mirrorSelect?mirrorSelect.value:'auto';
+  const base='https://arris.de5.net/ios/source.json';
+  const srcUrl=m&&m!=='auto'?`${base}?m=${encodeURIComponent(m)}`:base;
+  if(iosSourceCode)iosSourceCode.textContent=srcUrl;
+  iosSchemeLinks.forEach(a=>{
+    const scheme=a.dataset.iosScheme;
+    if(scheme)a.href=`${scheme}://source?url=${encodeURIComponent(srcUrl)}`;
+  });
+};
+const syncAllMirrors=()=>{mirrorLinks.forEach(applyMirrorToLink);syncIosSource()};
 if(mirrorSelect)mirrorSelect.addEventListener('change',syncAllMirrors);
+document.querySelectorAll('[data-copy-target]').forEach(btn=>{
+  const orig=btn.textContent;
+  let timer=null;
+  btn.addEventListener('click',async()=>{
+    const el=document.getElementById(btn.dataset.copyTarget);
+    const text=el?el.textContent.trim():'';
+    if(!text)return;
+    try{
+      await navigator.clipboard.writeText(text);
+      btn.textContent='已复制';
+    }catch{
+      btn.textContent='请手动复制';
+    }
+    clearTimeout(timer);
+    timer=setTimeout(()=>{btn.textContent=orig},2000);
+  });
+});
 const probeBtn=document.getElementById('probe-mirrors'),probeStatus=document.getElementById('mirror-probe-status');
 const mirrorHosts={kr:'github.chenc.dev',net:'ghproxy.net',glowp:'hub.glowp.xyz',eo:'ghproxy.monkeyray.net',cf:'gh-proxy.org',dpik:'gh.dpik.top'};
 const probeTarget='https://raw.githubusercontent.com/yaxiaiyuting/Arris/master/relay/public/dl/manifest.json';
@@ -78,6 +107,9 @@ const versionOptions={
   'linux-deb':{advice:'提供 Debian / Ubuntu 预编译 .deb 包（sudo apt install ./arris-desktop_1.0.1-1_amd64.deb），国内自动走加速通道，上方可切换备用线路。',text:'下载 Debian / Ubuntu .deb ↗',href:'/get/arris-desktop_1.0.1-1_amd64.deb'},
   'linux-rpm':{advice:'提供 Fedora / RPM 预编译 .rpm 包（sudo dnf install ./arris-desktop-1.0.1-1.x86_64.rpm），国内自动走加速通道，上方可切换备用线路。',text:'下载 Fedora / RPM .rpm ↗',href:'/get/arris-desktop-1.0.1-1.x86_64.rpm'},
   'linux-arch':{advice:'Arch / Manjaro 请使用下方 Linux 卡片中的 PKGBUILD 命令一键构建安装（makepkg -sfi）。',text:'查看 Arch 安装命令 ↓',href:'#linux-install'},
+  ios:{advice:'iOS / iPadOS 18+ 实验预览版（ARM64），需通过 LiveContainer + SideStore 或 iloader 个人侧载；下载走国内加速通道，下方提供完整侧载流程与加速应用源。',text:'下载 iOS 测试版 IPA ↗',href:'/get/Arris-1.0.1-iOS-arm64-preview.ipa'},
+  'macos-arm64':{advice:'macOS 14.4+ Apple 芯片（M1–M4）实验预览版；解压拖入应用程序后需执行 xattr -cr /Applications/Arris.app 解除隔离属性，下载走国内加速通道。',text:'下载 macOS ARM64 测试版 ↗',href:'/get/Arris-1.0.1-macOS-arm64-preview.zip'},
+  'macos-x64':{advice:'macOS 14.4+ Intel / x64 黑苹果实验预览版；解压拖入应用程序后需执行 xattr -cr /Applications/Arris.app 解除隔离属性，下载走国内加速通道。',text:'下载 macOS Intel 测试版 ↗',href:'/get/Arris-1.0.1-macOS-x86_64-preview.zip'},
   older:{advice:'当前版本最低支持 Android 7，暂不提供适配此系统的安装包。',hidden:true},
 };
 select.addEventListener('change',()=>{const opt=versionOptions[select.value]||versionOptions.modern;advice.textContent=opt.advice;if(opt.hidden){link.hidden=true;return}link.hidden=false;link.textContent=opt.text;link.dataset.baseHref=opt.href;if(opt.href.startsWith('/get/'))applyMirrorToLink(link);else link.href=opt.href});

@@ -386,6 +386,28 @@ body{
 .version .install-hint { font-size:11px; line-height:1.65; margin:0 0 2px; color:var(--muted); }
 .version .install-hint code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; color:var(--green); }
 
+/* 复制按钮与 Apple（macOS / iOS）试装流程 */
+.cmd-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.cmd-bar > span { font-size:10px; font-weight:600; letter-spacing:.4px; color:var(--muted); }
+.copy-btn { font:600 10px/1 var(--sans); color:var(--green); background:var(--quiet); border:1px solid var(--border); border-radius:6px; padding:4px 9px; cursor:pointer; white-space:nowrap; }
+.copy-btn:hover { background:var(--raised); border-color:var(--green); }
+.apple-guide { max-width:860px; margin:28px auto 0; }
+.apple-guide-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:10px; margin-bottom:14px; }
+.apple-guide-head h3 { font-size:16px; letter-spacing:-.4px; color:var(--ink); margin:0; }
+.apple-guide-head p { font-size:11px; color:var(--muted); margin:0; }
+.apple-guide-grid { display:grid; grid-template-columns:1fr 1fr; gap:22px; }
+.apple-guide-card { background:var(--surface); border:1px solid var(--border); border-radius:15px; padding:24px 26px; box-shadow:var(--shadow-long); min-width:0; }
+.apple-guide-card h4 { font-size:15px; font-weight:650; margin:12px 0 8px; letter-spacing:-.3px; color:var(--ink); }
+.apple-warn { font-size:11px; line-height:1.65; color:var(--muted); background:var(--raised); border:1px solid var(--border); border-radius:8px; padding:8px 11px; margin:0 0 14px; }
+.apple-steps { margin:0; padding-left:18px; display:grid; gap:10px; font-size:11.5px; line-height:1.75; color:var(--muted); }
+.apple-steps strong { color:var(--ink); }
+.apple-steps code { display:inline-block; font:10.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; background:var(--raised); border:1px solid var(--border); border-radius:5px; padding:1px 6px; color:var(--green); overflow-wrap:anywhere; }
+.apple-steps a { color:var(--green); text-decoration:underline; text-underline-offset:3px; }
+@media(max-width:760px) {
+  .apple-guide-grid { grid-template-columns:1fr; gap:15px; }
+  .apple-guide-card { padding:22px; }
+}
+
 /* 跟唱页版式示意（4.0.10）：用 DOM 复刻结构，不用截图/渲染图。
    字号按面板真实比例折算（当前句 32sp → 这里的 clamp），左侧竖条是当前句的高亮位。 */
 .karaoke-figure { margin: 0; }
