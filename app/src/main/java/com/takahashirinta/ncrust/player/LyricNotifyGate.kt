@@ -42,13 +42,17 @@ package com.takahashirinta.ncrust.player
 internal object LyricNotifyGate {
 
     /**
-     * 两次重 post 之间的最小间隔（毫秒）。
+     * 两次跨歌词行重 post 之间的最小间隔（毫秒）。
      *
-     * 只用来**错峰**，不用来丢内容：被限流的那一次会由调用方按剩余时间延迟重试。
-     * 正常人声段落一行 2–4 秒，这个下限根本不会触发；它只在说唱等密集段落起作用。
+     * 旧值 `250L` 贴着 AOSP 5 次/秒的通知入队上限，在低端机 / 自定义 ROM
+     * （如 SM-G9200）的密集歌词或状态抖动下会触发每秒 4–5 次 `notification_enqueue`，
+     * 持续驱动 SystemUI `MediaCarouselController.onMediaDataLoaded` 并引发
+     * `NotificationShade` ANR。改为 `2_000L`（≤ 0.5 次/秒）兜底限流；
+     * 被限流的更新仍按剩余时间延迟重试（不丢弃），确保最终停在最新歌词行。
+     * （在 `PlaybackService` 内还有 [NotifyPace] / [PlaybackNotificationGate] 的 5 秒节流。）
      * （v1.8.0 起本常量一直叫 `LYRIC_NOTIFY_MIN_INTERVAL_MS`，v2.0.2 收敛进本对象。）
      */
-    const val MIN_INTERVAL_MS = 250L
+    const val MIN_INTERVAL_MS = 2_000L
 
     /**
      * 「还没有 post 过任何歌词行」的哨兵。

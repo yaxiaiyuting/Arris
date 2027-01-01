@@ -99,7 +99,7 @@ class LyricNotifyGateTest {
 
     @Test
     fun `同一行不因时间流逝而重发——限流不参与去重判定`() {
-        // line == lastPostedLine 必须优先于限流分支返回，否则"同一行等够 250ms 又发一次"
+        // line == lastPostedLine 必须优先于限流分支返回，否则"同一行等够 MIN_INTERVAL_MS 又发一次"
         assertEquals(
             Decision.SkipSameLine,
             LyricNotifyGate.decide("A", "A", T0 + 60_000L, T0, serviceStarted = true)
@@ -109,7 +109,7 @@ class LyricNotifyGateTest {
     @Test
     fun `距上次 post 不足最小间隔——延后重试而不是丢弃`() {
         val d = LyricNotifyGate.decide("B", "A", T0 + 100L, T0, serviceStarted = true)
-        assertEquals(Decision.Defer(150L), d)
+        assertEquals(Decision.Defer(LyricNotifyGate.MIN_INTERVAL_MS - 100L), d)
     }
 
     @Test
@@ -126,8 +126,9 @@ class LyricNotifyGateTest {
     }
 
     @Test
-    fun `最小间隔是 250ms（对齐 AOSP 每秒 5 次的通知入队上限）`() {
-        assertEquals(250L, LyricNotifyGate.MIN_INTERVAL_MS)
+    fun `最小间隔为 2000ms（避免每秒 5 次通知入队拖垮 SystemUI）`() {
+        assertEquals(2_000L, LyricNotifyGate.MIN_INTERVAL_MS)
+        assertTrue(LyricNotifyGate.MIN_INTERVAL_MS >= 1_500L)
     }
 
     @Test
@@ -212,7 +213,7 @@ class LyricNotifyGateTest {
         svc.pendingRetryAtMs?.let { at -> svc.onLine("END", at) }
 
         assertEquals("最后一行必须出现在通知里", "END", svc.lastPosted)
-        assertTrue("至少要发出若干次（不是一次都不发）", svc.postedLines.size >= 2)
+        assertEquals("1.2s 的密集突发只发首行和末尾补发，禁止 5Hz 刷屏", listOf("L1", "END"), svc.postedLines)
     }
 
     @Test
@@ -225,9 +226,9 @@ class LyricNotifyGateTest {
         // t=100 来 L2：太近，延后（不是丢弃）
         svc.onLine("L2", T0 + 100L)
         assertEquals("被限流时通知仍停在 L1", "L1", svc.lastPosted)
-        assertEquals("并且挂了一次重试", T0 + 250L, svc.pendingRetryAtMs)
+        assertEquals("并且挂了一次重试", T0 + LyricNotifyGate.MIN_INTERVAL_MS, svc.pendingRetryAtMs)
 
-        // t=250 重试：此时最新行是 L2 —— 必须补上
+        // t=MIN_INTERVAL_MS 重试：此时最新行是 L2 —— 必须补上
         svc.onLine("L2", svc.pendingRetryAtMs!!)
         assertEquals("重试到点后 L2 必须补上", "L2", svc.lastPosted)
     }

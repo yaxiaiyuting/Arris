@@ -126,6 +126,7 @@ class NcrustWidgetProvider : AppWidgetProvider() {
             durationMs: Long,
             artwork: Bitmap?,
             accent: Int,
+            showPause: Boolean = isPlaying,
         ) {
             val app = context.applicationContext
             val now = nowSec()
@@ -142,6 +143,7 @@ class NcrustWidgetProvider : AppWidgetProvider() {
                 title = title,
                 artist = artist,
                 isPlaying = isPlaying,
+                showPause = showPause,
                 positionMs = positionMs.coerceAtLeast(0L),
                 durationMs = durationMs.coerceAtLeast(0L),
                 artwork = artwork,

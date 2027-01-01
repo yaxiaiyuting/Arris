@@ -175,6 +175,7 @@ internal fun ColumnScope.PlayerCardExpanded(
     playerViewModel: PlayerViewModel,
     callbacks: PlayerCardCallbacks,
     isPlaying: Boolean,
+    showPause: Boolean,
     haptic: HapticFeedback,
     gestureNavLiftDp: Dp,
     lyrics: List<LrcLine>,
@@ -238,6 +239,7 @@ internal fun ColumnScope.PlayerCardExpanded(
                     positionFlow = positionFlow,
                     seekRequests = playerViewModel.lyricSeeks,
                     isPlaying = isPlaying,
+                    showPause = showPause,
                     isBufferingFlow = playerViewModel.isBuffering,
                     isVisible = true,
                     onSeekToMs = playerViewModel::seekTo,
@@ -333,7 +335,7 @@ internal fun ColumnScope.PlayerCardExpanded(
                     }
                 ) {
                 FullPlayerControls(
-                    isPlaying = isPlaying,
+                    isPlaying = showPause,
                     showLyrics = ui.showLyrics,
                     showQueue = ui.showQueue,
                     progressFlow = progressFlow,
@@ -447,6 +449,7 @@ internal fun ColumnScope.PlayerCardExpanded(
                                 positionFlow = positionFlow,
                                 seekRequests = playerViewModel.lyricSeeks,
                                 isPlaying = isPlaying,
+                                showPause = showPause,
                                 isBufferingFlow = playerViewModel.isBuffering,
                                 isVisible = ui.showLyrics,
                                 forcedLocateTrigger = ui.lyricLocateTrigger,
@@ -601,7 +604,7 @@ internal fun ColumnScope.PlayerCardExpanded(
                     ui = ui,
                     strings = strings,
                     progress = progress,
-                    isPlaying = isPlaying,
+                    isPlaying = showPause,
                     tiny = tinyPlayer,
                     panelToggles = panelToggles,
                     haptic = haptic,

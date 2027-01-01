@@ -521,7 +521,7 @@ internal fun ColumnScope.PlayerCardNarrowLayout(
             ) {
                 MetroIcon(
                     imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = null,
+                    contentDescription = if (isPlaying) strings.pauseButton else strings.playButton,
                     tint = LocalMetroColors.current.onBackground,
                     sizeDp = 30.dp
                 )

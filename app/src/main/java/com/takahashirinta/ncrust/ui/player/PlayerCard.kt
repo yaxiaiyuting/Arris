@@ -187,6 +187,7 @@ internal fun PlayerCard(
 
     val strings = LocalStrings.current
     val playerViewModel: PlayerViewModel = viewModel()
+    val showPause by playerViewModel.showPause.collectAsStateWithLifecycle()
     val lyrics by playerViewModel.lyrics.collectAsStateWithLifecycle()
     val translatedLyrics by playerViewModel.translatedLyrics.collectAsStateWithLifecycle()
     val lyricsLoading by playerViewModel.lyricsLoading.collectAsStateWithLifecycle()
@@ -592,6 +593,7 @@ internal fun PlayerCard(
                     playerViewModel = playerViewModel,
                     callbacks = callbacks,
                     isPlaying = isPlaying,
+                    showPause = showPause,
                     haptic = haptic,
                     gestureNavLiftDp = gestureNavLiftDp,
                     lyrics = lyrics,
@@ -627,7 +629,7 @@ internal fun PlayerCard(
         PlayerCardOverlayLayers(
             song = song,
             hasSong = hasSong,
-            isPlaying = isPlaying,
+            isPlaying = showPause,
             progress = progress,
             motion = motion,
             strings = strings,

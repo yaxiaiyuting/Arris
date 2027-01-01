@@ -21,6 +21,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WidgetPushGateTest {
+    @Test
+    fun pendingSelectionChangesButtonEvenWhileClockIsStopped() {
+        val paused = key(isPlaying = false)
+        val waiting = paused.copy(showPause = true)
+        assertTrue(WidgetPushGate.shouldPush(paused, waiting))
+        assertTrue(WidgetPushGate.shouldPush(waiting, paused))
+        assertFalse(WidgetPushGate.shouldPush(waiting, waiting))
+    }
+
 
     private fun key(
         songId: Long = 1L,

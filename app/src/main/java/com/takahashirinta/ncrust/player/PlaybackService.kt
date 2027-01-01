@@ -29,6 +29,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.view.KeyEvent
+import androidx.core.content.IntentCompat
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
@@ -132,6 +135,8 @@ class PlaybackService : MediaLibraryService() {
     private val visualizationVolume by lazy { PlaybackVisualVolume(this) }
     private var visualizationVolumeJob: Job? = null
     private var isServiceStarted = false
+    private var stopping = false
+    private var pendingRevision: Int? = null
     private var currentArtworkUrl: String? = null
     /** v2.1.0 · C：当前媒体项的音源身份（车机/通知路径按它路由取链）。 */
     private var mediaSourceKey: String? = null
@@ -200,6 +205,7 @@ class PlaybackService : MediaLibraryService() {
         var onPlaybackNext: (() -> Unit)? = null
         var onPlaybackInterrupted: (() -> Unit)? = null
         var onPlaybackResumeRequested: (() -> Boolean)? = null
+        var onPauseAvailable: ((Boolean) -> Unit)? = null
         var onIsPlayingChanged: ((Boolean) -> Unit)? = null
         // Fired on the main thread when ExoPlayer reports a playback error (decode/source
         // failure). Carries the song id ExoPlayer was on; the ViewModel downgrades quality
@@ -624,7 +630,7 @@ class PlaybackService : MediaLibraryService() {
         // | 声明「本应用是媒体应用」 | 清单里的 `androidx.media3.session.MediaButtonReceiver` |
         mediaSession = MediaLibrarySession.Builder(this,
             QueueSessionPlayer(player, { onPlaybackNext?.invoke() }, { onPlaybackPrevious?.invoke() },
-                { onPlaybackInterrupted?.invoke() }, { resumePlayback(); true }),
+                { interruptPlayback() }, { resumePlayback(); true }),
             libraryCallback()).build()
 
         player.addListener(object : Player.Listener {
@@ -659,6 +665,14 @@ class PlaybackService : MediaLibraryService() {
                 }
                 onBufferingChanged?.invoke(state == Player.STATE_BUFFERING)
                 updatePlaybackState()
+                publishPauseAvailability()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+                ) interruptPlayback()
+                publishPauseAvailability()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 // 4.0.0：只在「真的在出声且需要 PCM」时采样媒体音量，暂停后立刻停表。
@@ -902,21 +916,10 @@ class PlaybackService : MediaLibraryService() {
                 onSongTransitioned?.invoke(auto)
             }
         })
-        // 音频输出层故障（听感"哒哒哒"爆鸣，严重时 AudioTrack 死掉、进度照跑但没声）
-        // 不会走 onPlayerError, 这里单独接住并交给 ViewModel 的降档重试处理。
         player.addAnalyticsListener(object : AnalyticsListener {
-            override fun onAudioSinkError(
-                eventTime: AnalyticsListener.EventTime,
-                audioSinkError: Exception
-            ) {
-                val failedUrl = player.currentMediaItem?.localConfiguration?.uri?.toString()
-                Log.e("PlaybackService", "AudioSink error: ${audioSinkError.message}", audioSinkError)
-                // v2.2.1 · P0：输出链故障同样先 stop（reset sink + 释放音频焦点）再上报。
-                runCatching {
-                    player.stop()
-                    player.clearMediaItems()
-                }
-                onPlaybackError?.invoke(mediaSongId ?: -1L, failureOf(audioSinkError), failedUrl)
+            // Media3 can repair a transient sink error. Only onPlayerError is terminal.
+            override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
+                Log.w("PlaybackService", "AudioSink diagnostic: ${audioSinkError.javaClass.simpleName}")
             }
         })
         createNotificationChannel()
@@ -1003,21 +1006,18 @@ class PlaybackService : MediaLibraryService() {
                 return START_NOT_STICKY
             }
             "wait_for_url" -> {
-                if (!playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1))) return START_NOT_STICKY
-                clearPendingNext()
-                player.stop()
-                player.clearMediaItems()
+                waitForSelection(intent)
+                if (!isServiceStarted && !hasPlayableItem()) stopSelfResult(startId)
                 return START_NOT_STICKY
             }
-            "pause_failed" -> {
-                if (!playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1))) return START_NOT_STICKY
-                player.pause()
-                return START_NOT_STICKY
-            }
-            "pause" -> { onPlaybackInterrupted?.invoke(); player.pause() }
+            "pause" -> pauseByUser()
             "resume" -> { resumePlayback() }
             "stop" -> {
-                onPlaybackInterrupted?.invoke()
+                stopping = true
+                interruptPlayback()
+                player.stop()
+                player.clearMediaItems()
+                isServiceStarted = false
                 PlaybackStateManager.clearState(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 // v1.6.0 · D3：撤掉实时更新通知，别在状态栏留一条不动的进度条。
@@ -1045,7 +1045,11 @@ class PlaybackService : MediaLibraryService() {
 
         val url = intent?.getStringExtra("url")
         if (url != null && intent.hasExtra("playRevision") &&
-            !playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1))) return START_NOT_STICKY
+            !playRequestGeneration.isCurrent(intent.getIntExtra("playRevision", -1))
+        ) {
+            if (!isServiceStarted && !hasPlayableItem()) stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         val title = intent?.getStringExtra("title")
         val artist = intent?.getStringExtra("artist")
         val artwork = intent?.getStringExtra("artwork")
@@ -1063,6 +1067,8 @@ class PlaybackService : MediaLibraryService() {
         if (title != null) mediaTitle = title
         if (artist != null) mediaArtist = artist
         if (identity != null) {
+            stopping = false
+            pendingRevision = intent?.getIntExtra("playRevision", -1)
             mediaSongId = identity.id
             mediaSourceKey = identity.source.key
             mediaSourceId = identity.sourceId
@@ -1093,7 +1099,10 @@ class PlaybackService : MediaLibraryService() {
                 sourceId = mediaSourceId,
                 mediaId = mediaMediaId,
             )
+            ensurePlaybackForeground()
             playUrl(url, startPositionMs)
+            pendingRevision = null
+            publishPauseAvailability()
         } else if (!isServiceStarted && mediaTitle != "Arris") {
             updateNotify()
         }
@@ -1110,6 +1119,26 @@ class PlaybackService : MediaLibraryService() {
      * 车机点播时经 [onAddMediaItems] 把 song:<id> 解析成可播放 URL。
      */
     private fun libraryCallback() = object : MediaLibrarySession.Callback {
+        override fun onMediaButtonEvent(
+            session: M3MediaSession,
+            controllerInfo: M3MediaSession.ControllerInfo,
+            intent: Intent,
+        ): Boolean {
+            // Media3 treats an empty timeline as Play, even while a link is pending.
+            // Leave normal playback and navigation to Media3.
+            if (hasPlayableItem() || !waitingForUrl()) return false
+            val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                ?: return false
+            if (key.keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE && key.keyCode != KeyEvent.KEYCODE_HEADSETHOOK &&
+                key.keyCode != KeyEvent.KEYCODE_MEDIA_PAUSE
+            ) {
+                return false
+            }
+            if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) pauseByUser()
+            return true
+        }
+
+
         /**
          * v2.1.6 · 会话合并的**承重点**：上一首 / 下一首的语义必须由应用回答。
          *
@@ -1273,18 +1302,6 @@ class PlaybackService : MediaLibraryService() {
         return PlaybackFailure(
             errorCode = error.errorCode,
             errorCodeName = error.errorCodeName,
-            causeClass = root.javaClass.name,
-            causeMessage = root.message,
-        )
-    }
-
-    /** 同上，用于 `onAudioSinkError` 那条路径（拿到的是裸 Exception）。 */
-    private fun failureOf(error: Exception): PlaybackFailure {
-        val root = generateSequence(error as Throwable) { it.cause }
-            .lastOrNull { it.cause == null } ?: error
-        return PlaybackFailure(
-            errorCode = PlaybackException.ERROR_CODE_UNSPECIFIED,
-            errorCodeName = "AUDIO_SINK_ERROR",
             causeClass = root.javaClass.name,
             causeMessage = root.message,
         )
@@ -1938,8 +1955,10 @@ class PlaybackService : MediaLibraryService() {
      */
     internal fun hasPlayableItem(): Boolean = player.currentMediaItem != null
 
-    private fun resumePlayback() {
+    internal fun resumePlayback() {
+        if (waitingForUrl()) return
         if (onPlaybackResumeRequested?.invoke() == true) return
+        if (!hasPlayableItem()) return
         if (PlaybackQueueLogic.needsRestartBeforePlay(
                 player.playbackState, player.currentMediaItem != null,
             )
@@ -1968,6 +1987,7 @@ class PlaybackService : MediaLibraryService() {
                 // 500 ms tick：歌词滚动/进度条精度感知不到差异，但把 UI 层 4Hz
                 // 广播降到 2Hz，PlayerViewModel 的三个 StateFlow / SlimProgressBar
                 // 每秒重绘次数直接减半，低端机主线程 snapshot 广播压力显著下降。
+                updateLiveProgress()
                 delay(500)
             }
         }
@@ -2030,6 +2050,8 @@ class PlaybackService : MediaLibraryService() {
      * 旧实现直接丢弃，会让通知永远停在被丢掉的那一行上。
      */
     private fun onMediaLyricLineChanged(line: String?) {
+        // Session metadata must also catch up when the user changes preferences while paused.
+        if (isServiceStarted) runCatching { updatePlaybackState() }
         val decision = LyricNotifyGate.decide(
             line = line,
             lastPostedLine = lastPostedLyricLine,
@@ -2042,7 +2064,6 @@ class PlaybackService : MediaLibraryService() {
                 probeGatePost++
                 lyricNotifyHandler.removeCallbacks(lyricNotifyRetry)
                 // Paused playback has no ticker: refresh session metadata with the same frame now.
-                runCatching { updatePlaybackState() }
                 updateNotify()
                 if (BuildConfig.DEBUG) {
                     Log.d(TAG_LYRIC_NOTIFY, "re-post on lyric line change: $line")
@@ -2082,45 +2103,174 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
-    private fun updateNotify() {
-        // v1.6.0 · D3：API 36 的实时更新（Live Updates）。与媒体通知并行、互不依赖，
-        // 失败只打日志（见 LiveUpdateNotifier）。
-        runCatching {
-            val songId = player.currentMediaItem?.mediaId
-            if (songId != null) {
-                val display = currentMediaDisplay()
-                LiveUpdateNotifier.update(
-                    this,
-                    title = display.title,
-                    artist = display.subtitle,
-                    trackInfo = display.trackInfo,
-                    positionMs = player.currentPosition.coerceAtLeast(0L),
-                    durationMs = player.duration.takeIf { it > 0L } ?: 0L,
-                    isPlaying = player.isPlaying,
-                )
+    private fun activeItem(): Boolean = hasActivePlaybackIntent(
+        player.playWhenReady, player.playbackState, hasPlayableItem(),
+    )
+
+    private fun waitingForUrl(): Boolean = pendingRevision?.let(playRequestGeneration::isCurrent) == true
+
+    internal fun offersPause(): Boolean = activeItem() || waitingForUrl()
+
+    internal fun isActivelyBuffering(): Boolean = activeItem() &&
+        player.playbackState == Player.STATE_BUFFERING &&
+        player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+
+    private fun interruptPlayback() {
+        pendingRevision = null
+        onPlaybackInterrupted?.invoke() ?: playRequestGeneration.next()
+        publishPauseAvailability()
+    }
+
+    internal fun pauseByUser() {
+        interruptPlayback()
+        player.pause()
+        publishPauseAvailability()
+    }
+
+    /** Internal failure and user pause must not have the same cancellation semantics. */
+    internal fun finishLookup(revision: Int, waitingForNetwork: Boolean) {
+        if (!playRequestGeneration.isCurrent(revision)) return
+        pendingRevision = revision.takeIf { waitingForNetwork }
+        player.pause()
+        publishPauseAvailability()
+    }
+
+    internal fun waitForSelection(intent: Intent) {
+        val revision = intent.getIntExtra("playRevision", -1)
+        if (!playRequestGeneration.isCurrent(revision)) return
+        stopping = false
+        pendingRevision = revision
+        if (intent.getBooleanExtra("replaceItem", true) || !hasPlayableItem()) {
+            clearPendingNext()
+            player.stop()
+            player.clearMediaItems()
+            val id = intent.getLongExtra("songId", -1L)
+            mediaSongId = id.takeIf { it > 0L }
+            mediaSourceKey = intent.getStringExtra("sourceKey")
+            mediaSourceId = intent.getStringExtra("sourceId")
+            mediaMediaId = intent.getStringExtra("mediaId")
+            mediaTitle = intent.getStringExtra("title").orEmpty()
+            mediaArtist = intent.getStringExtra("artist").orEmpty()
+            clearCurrentArtwork()
+            mediaLyricFrame = MediaLyricFrame()
+            updatePlaybackState()
+        }
+        ensurePlaybackForeground()
+        updateNotify()
+    }
+
+    /** The Activity owns URL resolution. Do not keep a foreground service for an abandoned job. */
+    internal fun releasePendingLookup() {
+        pendingRevision = null
+        if (!hasPlayableItem() && !stopping) {
+            stopping = true
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            isServiceStarted = false
+            stopSelf()
+        }
+    }
+
+    private var postedPause: Boolean? = null
+    private var postedToggle: PendingIntent? = null
+
+    private fun publishPauseAvailability() {
+        val available = offersPause()
+        onPauseAvailable?.invoke(available)
+        if (isServiceStarted && postedPause != available) updateNotify()
+    }
+
+    internal fun onUiBackgrounding() {
+        if (!offersPause()) return
+        ensurePlaybackForeground(verifyNotification = true)
+        val track = playingTrackKey() ?: return
+        if (player.duration > 0L) {
+            PlaybackStateManager.saveSongPosition(this, track.id, player.currentPosition, player.duration)
+        }
+    }
+
+    private fun ensurePlaybackForeground(verifyNotification: Boolean = false) {
+        if (stopping) return
+        if (isServiceStarted && Build.VERSION.SDK_INT >= 29 &&
+            foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK == 0
+        ) isServiceStarted = false
+        if (verifyNotification && isServiceStarted) {
+            val active = runCatching { getSystemService(NotificationManager::class.java)?.activeNotifications }.getOrNull()
+            if (active != null) {
+                val primary = active.firstOrNull { it.id == 1 }?.notification
+                if (primary == null || primary.flags and Notification.FLAG_FOREGROUND_SERVICE == 0) {
+                    isServiceStarted = false
+                } else if (postedPause != offersPause() ||
+                    primary.actions?.getOrNull(1)?.actionIntent != postedToggle
+                ) {
+                    updateNotify(restore = true)
+                }
             }
         }
+        if (!isServiceStarted) updateNotify()
+    }
+
+    private val notificationGate = PlaybackNotificationGate()
+    private val liveUpdatePace = NotifyPace()
+    private val retryCard = Runnable {
+        if (instance === this && isServiceStarted) updateNotify()
+    }
+
+    private fun updateNotify(restore: Boolean = false) {
+        if (stopping || instance !== this) return
+        onPauseAvailable?.invoke(offersPause())
+        pushWidgetUpdate()
         try {
+            val card = PlaybackNotificationGate.Card(
+                mediaSongId, mediaSourceKey, pause = offersPause(), ongoing = offersPause(),
+                sessionAttached = mediaSession != null, lines = currentMediaDisplay(),
+                artwork = currentArtworkBitmap?.generationId, color = currentDominantColor,
+            )
+            lyricNotifyHandler.removeCallbacks(retryCard)
+            when (val decision = notificationGate.decide(
+                card, SystemClock.elapsedRealtime(), restore || !isServiceStarted,
+            )) {
+                PlaybackNotificationGate.Decision.Skip -> return
+                is PlaybackNotificationGate.Decision.Defer -> {
+                    lyricNotifyHandler.postDelayed(retryCard, decision.delayMs)
+                    return
+                }
+                PlaybackNotificationGate.Decision.Post -> Unit
+            }
             probeNotifyBuilds++
-            val n = buildNotification()
+            val n = buildNotification(card)
             if (!isServiceStarted) {
                 startForeground(1, n)
                 isServiceStarted = true
             } else {
-                getSystemService(NotificationManager::class.java)?.notify(1, n)
+                val manager = getSystemService(NotificationManager::class.java) ?: return
+                manager.notify(1, n)
             }
-            // v2.0.2：记下「通知里现在到底是哪两行 / 什么时候发的」——这是
-            // [LyricNotifyGate] 的两个输入。必须放在真的发出去之后（buildNotification
-            // 抛异常时不能记账，否则会被误判成"已经显示了这一行"而永久跳过）。
-            lastPostedLyricLine = mediaLyricFrame.notificationKey
             lastLyricNotifyAt = SystemClock.elapsedRealtime()
+            notificationGate.didPost(card, lastLyricNotifyAt)
+            lastPostedLyricLine = mediaLyricFrame.notificationKey
+            postedPause = card.pause
+            postedToggle = n.actions?.getOrNull(1)?.actionIntent
+            if (Build.VERSION.SDK_INT >= 36) {
+                liveUpdatePace.reset()
+                updateLiveProgress()
+            }
         } catch (e: Exception) {
             Log.e("PlaybackService", "Failed to update notification", e)
         }
-        // v3.3.0 · 桌面播放卡片：与通知并列的一条推送通路。
-        // 放在 try/catch **之外**：通知发不出去（渠道被关、RemoteServiceException）
-        // 不该连带桌面卡片一起不更新 —— 两者是同一份数据的两个消费者，不互为前提。
-        pushWidgetUpdate()
+    }
+
+    private fun updateLiveProgress() {
+        if (Build.VERSION.SDK_INT < 36 || !isServiceStarted || stopping) return
+        if (!hasPlayableItem()) {
+            LiveUpdateNotifier.cancel(this)
+            return
+        }
+        if (liveUpdatePace.decide(SystemClock.elapsedRealtime(), NotifyReason.CONTENT) != NotifyPace.Decision.Post) return
+        val display = currentMediaDisplay()
+        LiveUpdateNotifier.update(
+            this, display.title, display.subtitle, player.currentPosition.coerceAtLeast(0L),
+            player.duration.coerceAtLeast(0L), player.isPlaying, display.trackInfo,
+        )
     }
 
     /**
@@ -2157,6 +2307,7 @@ class PlaybackService : MediaLibraryService() {
                 title = mediaTitle,
                 artist = mediaArtist,
                 isPlaying = player.isPlaying,
+                showPause = offersPause(),
                 positionMs = player.currentPosition.coerceAtLeast(0L),
                 // player.duration 在时长未知时是 C.TIME_UNSET（Long.MIN_VALUE）⇒ 一律夹到 0，
                 // 由 WidgetProgressSpec 判成「这一档不画进度条」。
@@ -2167,18 +2318,15 @@ class PlaybackService : MediaLibraryService() {
         }.onFailure { Log.w("PlaybackService", "widget push failed", it) }
     }
 
-    private fun buildNotification(): Notification {
-        val isPlaying = player.isPlaying
-        // v1.6.0（用户反馈修正）：通知与系统媒体面板共用同一份两行文案 —— 否则会出现
-        // 「面板第一行是歌词、通知第一行是歌名」的不一致。规则见 MediaDisplayLines。
-        val display = currentMediaDisplay()
-
+    private fun buildNotification(card: PlaybackNotificationGate.Card): Notification {
+        val showPause = card.pause
+        val display = card.lines
         val builder = NotificationCompat.Builder(this, "ncrust_playback")
             .setContentTitle(display.title)
             .setContentText(display.subtitle)
             .setSubText(display.trackInfo)
             .setSmallIcon(com.takahashirinta.ncrust.R.drawable.ic_tux_notification)
-            .setOngoing(false)
+            .setOngoing(card.ongoing)
             // v1.8.0 · T5：逐行重 post 时不要再次提醒。媒体通知本身在 S6 上
             // defaults/sound/vibrate 全为空，但其它 ROM 未必 —— 显式声明，
             // 保证"刷新歌词"不会被用户感知成"又弹了一条通知"。
@@ -2192,9 +2340,9 @@ class PlaybackService : MediaLibraryService() {
             )
             .addAction(android.R.drawable.ic_media_previous, "上一首", buildPI("previous"))
             .addAction(
-                if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                if (isPlaying) "暂停" else "播放",
-                buildPI(if (isPlaying) "pause" else "resume")
+                if (showPause) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (showPause) "暂停" else "播放",
+                buildPI(if (showPause) "pause" else "resume")
             )
             .addAction(android.R.drawable.ic_media_next, "下一首", buildPI("next"))
             .setStyle(
@@ -2211,7 +2359,8 @@ class PlaybackService : MediaLibraryService() {
                         }
                     )
                     .setShowActionsInCompactView(0, 1, 2)
-            )            .setColor(currentDominantColor)
+            )
+            .setColor(card.color)
             .setColorized(true)
 
         if (currentArtworkBitmap != null) {
@@ -2286,8 +2435,8 @@ class PlaybackService : MediaLibraryService() {
         session: androidx.media3.session.MediaSession,
         startInForegroundRequired: Boolean,
     ) {
-        // 刻意留空：不调用 super，media3 就不再 post 它自己那条通知。
-        // 需要显式覆盖**双参**版本（单参版只置位 defaultMethodCalled，覆盖它挡不住）。
+        // Keep one media notification, including when only a controller started playback.
+        if (startInForegroundRequired && !isServiceStarted) ensurePlaybackForeground()
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -2295,15 +2444,22 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        stopping = true
+        pendingRevision = null
         observeVisualizationVolume(false)
         com.takahashirinta.ncrust.audio.EqualizerController.release()
         Log.d("PlaybackService", "onDestroy")
         LiveUpdateNotifier.cancel(this)
         instance = null
+        onIsPlayingChanged?.invoke(false)
+        onBufferingChanged?.invoke(false)
+        onPauseAvailable?.invoke(false)
+        PlaybackStateManager.updatePlayingState(this, false)
         isServiceStarted = false
         progressJob?.cancel()
         // v2.0.2：丢掉挂着的歌词重试，别让一个已销毁的服务再收到回调
         lyricNotifyHandler.removeCallbacks(lyricNotifyRetry)
+        lyricNotifyHandler.removeCallbacks(retryCard)
         cancelArtworkIdleRelease()
         // Do NOT null the companion callbacks here — the ViewModel registers them once and
         // they must survive a service stop/restart cycle (e.g. stopSelf then play again).
@@ -2326,6 +2482,13 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (offersPause()) {
+            onUiBackgrounding()
+            if (isServiceStarted) return
+        }
+        stopping = true
+        pendingRevision = null
+        isServiceStarted = false
         Log.d("PlaybackService", "onTaskRemoved")
         stopForeground(STOP_FOREGROUND_REMOVE)
         LiveUpdateNotifier.cancel(this)

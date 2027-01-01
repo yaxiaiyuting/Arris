@@ -33,12 +33,14 @@ data class WidgetSnapshot(
     val artwork: Bitmap?,
     /** 封面主色（`PlaybackService.currentDominantColor`）。 */
     val accent: Int,
+    val showPause: Boolean = isPlaying,
 ) {
     /** 这个快照在某个档位下的推送指纹。 */
     fun pushKey(size: WidgetSize): WidgetPushKey = WidgetPushKey(
         hasContent = hasContent,
         songId = songId,
         isPlaying = isPlaying,
+        showPause = showPause,
         positionSec = (positionMs / 1000L).toInt(),
         size = size,
         hasArtwork = artwork != null,

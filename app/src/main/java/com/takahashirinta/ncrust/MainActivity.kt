@@ -505,6 +505,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        com.takahashirinta.ncrust.player.PlaybackService.instance?.onUiBackgrounding()
         super.onPause()
         com.takahashirinta.ncrust.network.AppForegroundTracker.onBackground()
     }
@@ -1867,7 +1868,11 @@ fun MainScreen(
         }
         // v2.2.1 · P0：这条回调是「这首歌确实取不到链」的自动跳歌入口，
         // 必须带 AUTO_NEXT，否则 5 次上限永远数不到（用户报的「一直切」）。
-        playerViewModel.setOnUnplayableCallback { playNext(PlayOrigin.AUTO_NEXT) }
+        playerViewModel.setOnUnplayableCallback {
+            // Seeking an unprepared item cannot restart a single-track loop.
+            if (playbackQueue.isEmpty() || playMode == QueueModes.SINGLE) playerViewModel.pausePlayback()
+            else playNext(PlayOrigin.AUTO_NEXT)
+        }
     }
 
     // Editing a queue does not re-emit needsPreload=true, and consuming the flag once per song

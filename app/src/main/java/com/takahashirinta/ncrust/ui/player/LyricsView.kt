@@ -97,6 +97,7 @@ internal fun LyricsView(
     positionFlow: StateFlow<Long>,
     seekRequests: Flow<Pair<TrackKey, Long>>,
     isPlaying: Boolean,
+    showPause: Boolean = isPlaying,
     // v3.6.5：音频还在缓冲 / 尚未真正出声时，歌词外推必须停住。
     // 传 StateFlow 引用而不是 Boolean：订阅发生在 LyricsView 内部，
     // 缓冲状态翻转不会让整棵播放器子树重组。
@@ -423,7 +424,7 @@ internal fun LyricsView(
                 cue = cue,
                 position = { displayPosition.longValue },
                 onSeek = seek,
-                playing = isPlaying,
+                playing = showPause,
                 loading = isLoading,
                 wordsEnabled = wordByWordEnabled,
                 animationMode = wordAnimationMode,
