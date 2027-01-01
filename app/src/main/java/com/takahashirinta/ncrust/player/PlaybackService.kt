@@ -1343,8 +1343,10 @@ class PlaybackService : MediaLibraryService() {
     fun playingTrackKey(): com.takahashirinta.ncrust.source.TrackKey? =
         com.takahashirinta.ncrust.source.TrackKey.fromMediaId(player.currentMediaItem?.mediaId)
 
+    internal fun currentStreamUrl(): String? = player.currentMediaItem?.localConfiguration?.uri?.toString()
+
     fun currentOfflineContent(): com.takahashirinta.ncrust.cache.OfflineContent? =
-        player.currentMediaItem?.localConfiguration?.uri?.toString()?.let { OfflineUrlStore.contentForUrl(this, it) }
+        currentStreamUrl()?.let { OfflineUrlStore.contentForUrl(this, it) }
 
     private fun playUrl(url: String, startPositionMs: Long = 0L) {
         // 只记 songId/标题：取链 URL 带签名参数与 authSecret，不能进 logcat（release 也会打）。
@@ -2147,6 +2149,16 @@ class PlaybackService : MediaLibraryService() {
     internal fun isActivelyBuffering(): Boolean = activeItem() &&
         player.playbackState == Player.STATE_BUFFERING &&
         player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+
+    internal fun transientFocusLoss(): Boolean =
+        player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+
+    /** Same item, same active service. Avoid a queued start command racing a pause or a refill. */
+    internal fun replaceBufferingStream(url: String): Boolean {
+        if (!isActivelyBuffering() || shouldWaitForLoad()) return false
+        playUrl(url, player.currentPosition.coerceAtLeast(0L))
+        return true
+    }
 
     internal fun networkRouteChanged() {
         loadRetry.routeChanged(SystemClock.elapsedRealtime())

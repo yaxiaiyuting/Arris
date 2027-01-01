@@ -38,6 +38,7 @@ import com.takahashirinta.ncrust.cache.OfflineUrlStore
 import com.takahashirinta.ncrust.network.AppForegroundTracker
 import com.takahashirinta.ncrust.network.AppHttp
 import com.takahashirinta.ncrust.network.NetworkAvailability
+import com.takahashirinta.ncrust.player.BufferingRepair
 import com.takahashirinta.ncrust.player.NetworkWaitBackoff
 import com.takahashirinta.ncrust.player.QualityAssessment
 import com.takahashirinta.ncrust.player.QualityLadder
@@ -309,6 +310,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val networkObserver = com.takahashirinta.ncrust.network.DefaultNetworkObserver(application)
     private val recovery = com.takahashirinta.ncrust.player.PlaybackRecoveryGate(networkObserver.snapshot())
     private var bufferingWatch: Job? = null
+    private val bufferingRepair = BufferingRepair()
 
     // TLS close_notify and DNS cleanup must finish off the main thread before the retry.
     private suspend fun refreshPlaybackNetwork(newRoute: Boolean) = withContext(Dispatchers.IO) {
@@ -332,10 +334,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val saved = latestRetryRequest?.takeIf {
             recovery.needsRecovery(isBuffering.value) && it.track == currentTrack && playGate.isCurrent(it.revision)
         } ?: return
-        if (!recovery.resolving && !recovery.waiting) {
-            val service = PlaybackService.instance ?: return
-            if (service.playingTrackKey() != saved.track || !service.isActivelyBuffering()) return
-            if (service.shouldWaitForLoad()) return
+        val buffering = !recovery.resolving && !recovery.waiting
+        val service = PlaybackService.instance
+        if (buffering) {
+            if (service == null || service.playingTrackKey() != saved.track || !service.isActivelyBuffering()) return
+            if (service.shouldWaitForLoad() || bufferingRepair.active) return
         }
         if (networkWait.expired(android.os.SystemClock.elapsedRealtime())) {
             networkWaitExpired(saved.track)
@@ -344,25 +347,73 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (!canResolveOnline()) return
         if (resetBudget) urlRetryGate.onUserAction()
         if (!urlRetryGate.requestRetry(android.os.SystemClock.elapsedRealtime())) {
+            // Exhausting speculative attempts must not kill a still-running Media3 load.
+            if (buffering) return
             recovery.failed(true)
             isBuffering.value = false
             stopForQualityFailure(saved.track.id, "缓冲恢复次数已用尽")
             return
         }
-        val position = if (recovery.resolving || recovery.waiting) saved.positionMs else playbackPosition()
         preloadCache.remove(saved.track.id)
         if (!resetBudget) RetrofitClient.evictConnections()
+        if (buffering && service != null) {
+            repairBufferingStream(saved, service)
+            return
+        }
         playSong(saved.track.id, saved.title, saved.artist, saved.artwork, lastRequestedLevel,
             saved.track.source.key, saved.track.sourceId, saved.track.mediaId,
-            position, PlayOrigin.QUALITY_RETRY, saved.privilege)
+            saved.positionMs, PlayOrigin.QUALITY_RETRY, saved.privilege)
+    }
+
+    // While the loader is still alive, leave its media item, metadata and playback intent alone.
+    // In particular a failed speculative lookup must not pause the loader or skip the song.
+    private fun repairBufferingStream(saved: RetryRequest, service: PlaybackService) {
+        val track = saved.track
+        val level = lastRequestedLevel.ifEmpty { lastPlayedLevel }
+        val ref = songRefOf(track.source, track.id, track.sourceId, track.mediaId)
+        // A partially cached prefix of this very stream cannot repair a gap at the read position.
+        val excluded = service.currentStreamUrl()?.let { retryExclusions + it } ?: retryExclusions
+        bufferingRepair.start(
+            scope = viewModelScope,
+            lookup = {
+                try {
+                    withContext(Dispatchers.IO) { fetchUrlOfflineFirst(ref, level, excluded).result }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w(TAG_TRACK, "Stream refresh failed: ${failure.javaClass.simpleName}")
+                    null
+                }
+            },
+            stillNeeded = {
+                playGate.isCurrent(saved.revision) && recovery.wanted && currentTrack == track &&
+                    PlaybackService.instance === service && service.playingTrackKey() == track &&
+                    service.isActivelyBuffering() && !service.shouldWaitForLoad()
+            },
+        ) { result ->
+            val entitlement = classifyEntitlement(track.source, result, level, saved.privilege)
+            if (entitlement != null && actionFor(entitlement) != EntitlementAction.PLAY) return@start
+            if (entitlement is PlaybackEntitlement.Trial && !currentIsTrial.value) return@start
+            invalidatePreload()
+            if (service.replaceBufferingStream(result.url)) {
+                currentContentKnown = false
+                currentIsTrial.value = false
+                applyQualityVerdict(level, result)
+                entitlement?.let { applyPlayableEntitlement(track.id, it, result.actualLevel) }
+                // Replacing one buffering item with another can leave playbackState unchanged.
+                if (service.isActivelyBuffering()) watchBuffering(true)
+            }
+        }
     }
 
     private fun watchBuffering(buffering: Boolean) {
         bufferingWatch?.cancel()
+        if (!buffering) bufferingRepair.cancel()
+        bufferingRepair.setTransientFocusLoss(buffering && PlaybackService.instance?.transientFocusLoss() == true)
         if (!buffering || !recovery.wanted || recovery.resolving) return
         val epoch = playGate.current
         bufferingWatch = viewModelScope.launch {
-            delay(12_000L)
+            if (!bufferingRepair.expiredDuringFocusLoss) delay(12_000L)
             while (playGate.isCurrent(epoch) && isBuffering.value && recovery.wanted) {
                 val service = PlaybackService.instance ?: return@launch
                 if (!service.isActivelyBuffering() || service.playingTrackKey() != currentTrack) return@launch
@@ -382,6 +433,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         clearNetworkWait()
         showPause.value = false
         bufferingWatch?.cancel()
+        bufferingRepair.cancel()
         isBuffering.value = false
         playbackRetries.cancel()
         playGate.next()
@@ -787,6 +839,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     if (!refreshing && !route.online) {
                         // Keep the one bounded deadline even when the route disappears.
                         bufferingWatch?.cancel()
+                        bufferingRepair.cancel()
                     }
                 }, refresh = { refreshPlaybackNetwork(newRoute = true) }, onReady = {
                     if (playGate.isCurrent(revision)) recoverCurrentRequest(resetBudget = true)
@@ -1743,6 +1796,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         recovery.begin()
         showPause.value = true
         bufferingWatch?.cancel()
+        bufferingRepair.cancel()
         val replacesSelection = origin != PlayOrigin.QUALITY_SWITCH && origin != PlayOrigin.QUALITY_RETRY
         val app = getApplication<Application>()
         val pending = com.takahashirinta.ncrust.player.PlaybackCommands.intent(app).apply {
@@ -2384,6 +2438,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             "quality pipeline gave up for songId=$songId: $reason — pausing for user action",
         )
         bufferingWatch?.cancel()
+        bufferingRepair.cancel()
         isBuffering.value = false
         recovery.failed(false)
         showPause.value = false
