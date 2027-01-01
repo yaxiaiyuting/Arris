@@ -3,12 +3,15 @@ package com.takahashirinta.ncrust.player
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.media.MediaCodecList
 import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.ContentMetadataMutations
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -26,6 +29,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -75,23 +79,71 @@ class LtsPlaybackEntryTest {
             .putShort(2).putShort(16).put("data".toByteArray()).putInt(size).array()
     }
 
-    private fun seedCache() {
-        val wav = silence()
+    private fun seedCache(data: ByteArray = silence(), link: String = url) {
         val cache = OfflineAudioCache.get(context)
-        val key = OfflineKeys.key(id, level)
-        val hole = cache.startReadWrite(key, 0L, wav.size.toLong())
+        val key = checkNotNull(OfflineKeys.keyOf(link))
+        val hole = cache.startReadWrite(key, 0L, data.size.toLong())
         check(hole.isHoleSpan)
         try {
-            val file = cache.startFile(key, 0L, wav.size.toLong())
-            file.writeBytes(wav)
+            val file = cache.startFile(key, 0L, data.size.toLong())
+            file.writeBytes(data)
             cache.commitFile(file, file.length())
             val metadata = ContentMetadataMutations()
-            ContentMetadataMutations.setContentLength(metadata, wav.size.toLong())
+            ContentMetadataMutations.setContentLength(metadata, data.size.toLong())
             cache.applyContentMetadataMutations(key, metadata)
         } finally {
             cache.releaseHoleSpan(hole)
         }
-        OfflineUrlStore.rememberFromUrl(context, url)
+        OfflineUrlStore.rememberFromUrl(context, link)
+    }
+
+    @Test
+    fun flacUsesExtensionWhenThereIsNoPlatformDecoder() {
+        assumeFalse("Requires offline test emulator", NetworkAvailability.isOnline(context))
+        assumeFalse("Requires an empty test profile", PlaybackStateManager.hasState(context))
+        val platform = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+            !info.isEncoder && info.supportedTypes.any { it.equals("audio/flac", ignoreCase = true) }
+        }
+        // 30 seconds of generated 44.1 kHz mono 16-bit zero PCM, encoded with flac --no-padding.
+        val bytes = instrumentation.context.assets.open("lts-silence.flac").use { it.readBytes() }
+        seedCache(bytes, OfflineKeys.withKey("https://example.invalid/silence.flac", id, "lossless"))
+        val decoder = AtomicReference<String>()
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var vm: PlayerViewModel
+                scenario.onActivity { vm = ViewModelProvider(it)[PlayerViewModel::class.java] }
+                context.startService(PlaybackCommands.intent(context).apply {
+                    putExtra("action", "wait_for_url")
+                    putExtra("playRevision", playRequestGeneration.current)
+                })
+                await("service") { PlaybackService.instance != null }
+                main {
+                    checkNotNull(PlaybackService.instance).player.addAnalyticsListener(object : AnalyticsListener {
+                        override fun onAudioDecoderInitialized(
+                            eventTime: AnalyticsListener.EventTime, decoderName: String,
+                            initializedTimestampMs: Long, initializationDurationMs: Long,
+                        ) {
+                            decoder.set(decoderName)
+                        }
+                    })
+                    vm.playSong(id, "Silent FLAC", quality = "lossless")
+                }
+                await("decoded FLAC advancing") {
+                    val player = PlaybackService.instance?.player
+                    decoder.get() != null && player?.isPlaying == true && player.currentPosition > 500L &&
+                        player.audioFormat?.sampleMimeType == "audio/flac"
+                }
+                val position = main { checkNotNull(PlaybackService.instance).player.currentPosition }
+                val name = checkNotNull(decoder.get())
+                Log.i("ArrisLtsEntry", "FLAC platform=$platform decoder=$name positionMs=$position")
+                if (!platform) {
+                    assertTrue("Expected FFmpeg, got $name", name.contains("ffmpeg", ignoreCase = true))
+                }
+                main { vm.pausePlayback() }
+            }
+        } finally {
+            cleanUp()
+        }
     }
 
     @Test

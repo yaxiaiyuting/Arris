@@ -954,6 +954,14 @@ class PlaybackService : MediaLibraryService() {
                 loadRetry.finished(loadEventInfo.loadTaskId)
             }
 
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime, decoderName: String,
+                initializedTimestampMs: Long, initializationDurationMs: Long,
+            ) {
+                // A loaded extension alone does not establish which renderer decoded the file.
+                Log.i("PlaybackService", "Audio decoder initialized: $decoderName")
+            }
+
             // Media3 can repair a transient sink error. Only onPlayerError is terminal.
             override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
                 Log.w("PlaybackService", "AudioSink diagnostic: ${audioSinkError.javaClass.simpleName}")
