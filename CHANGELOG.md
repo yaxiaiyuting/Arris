@@ -3,6 +3,35 @@
 > 本 fork（**Arris**，上游为 [GuitaristRin/Ncrust](https://github.com/GuitaristRin/Ncrust)）的完整版本历史。
 > [README](README.md) 的「版本历史」只列一句话亮点，**逐版本详解在这里**。
 >
+## desktop-v1.0.1-preview.1 — 桌面歌词锁定穿透修复、右上角解锁图标与更新器加固（2027-01-02）
+
+桌面端 · Windows 10/11、Windows 7 SP1 x64 Legacy & Linux (Arch / Debian / RPM) · 预发布测试包（内部版本沿用 `1.0.1`，供手动覆盖安装）
+
+- **桌面歌词锁定 / 解锁修复**：
+  - 移除每次锁定切换时销毁窗口 / `QWaylandLayerSurface` 的 `QWidget::setWindowFlags()` 调用，改为通过 `windowHandle()->setFlag(Qt::WindowTransparentForInput, locked)` 原地切换穿透；
+  - Windows 下显式增删 `WS_EX_TRANSPARENT` 并调用 `SetWindowPos(..., SWP_FRAMECHANGED)`，未锁定时铺 `alpha=1` 透明底保证 DWM 命中稳定，并使用手动拖拽替代 `startSystemMove()`；
+  - Linux Wayland 下修复 `m_hoverLeaveTimer` 误判（改用 `!underMouse()`）。
+- **右上角常驻可点击锁图标**：锁定且歌词窗口可见时，在右上角保留独立非穿透顶层圆形锁图标（`LockHandleWindow`，`28×28` px，Wayland `LayerOverlay` / Windows `HWND_TOPMOST`），单击即可直接解锁（设置与托盘入口保留）。
+- **Windows 更新器与打包加固**：改进 `DesktopUpdater`（`QSaveFile` 原子落盘、直接拉起安装器与测试注入）、`UpdateDialog`、`installer.nsi` 与 Win7 兼容校验脚本。
+- **验证**：Linux 桌面 10/10、Apple 源码 11/11、Wine Win10 / Win7 各 10/10 `ctest` 及 100%/150% HiDPI 3 轮锁图标解锁拖动持久化通过；Win7 35 个二进制 15,483 项导入检查通过。
+- **校验和**：
+  - `Arris-Setup-x64.exe`：`7e72db58bac5157447e168e41bc4b432e879f40fe6aea44d8c024d7172c1b8b5`
+  - `Arris-Windows-x64.zip`：`ed5d8ce827c8ab42c617b486e9077ee42e064d1ff4328c696600aaedaef67518`
+  - `Arris-Legacy-Win7-Setup-x64.exe`：`491768fc1184a6a4c958d09a9e3a2e2d4db8861d17a963bee9b71a5c6b6523a6`
+  - `Arris-Legacy-Win7-x64.zip`：`9f769ad16721f94950f147d7fa20f4c6351095f1791a6fb92d083b69ec873628`
+  - `arris-desktop_1.0.1-1_amd64.deb`：`0f4fded3ae3210896fbfe1b302baa6b8a3f1abcac17ebe6107e55bbbdafc6d54`
+  - `arris-desktop-1.0.1-1.x86_64.rpm`：`75f2244e96bdbc310973f1e08c6df9a60d7f9a7567dd70660f9a881cb188dae3`
+
+## apple-v1.0.1-preview.2 — macOS 桌面歌词锁定修复与右上角解锁图标（2027-01-02）
+
+Apple 预览版 · macOS 14.4+（Apple 芯片 / Intel）· 预发布测试包（iOS IPA 无改动，仍沿用 `apple-v1.0.1-preview.1`）
+
+- **同步桌面歌词锁定 / 解锁修复与右上角锁图标**：与 `desktop-v1.0.1-preview.1` 同源修复，归档内仅主程序变化。
+- **校验和**：
+  - `Arris-1.0.1-macOS-arm64-lyrics-preview.zip`：`b217e677eff2237dc44de892a1cc0a064541edce106e92ee95dbca242f65e5c1`
+  - `Arris-1.0.1-macOS-x86_64-lyrics-preview.zip`：`76603f04fb74c08a86533251b098cec3669b100e790b1dd7bac2c97c6a84f2a7`
+  - `Arris-1.0.1-macOS-lyrics-source.zip`：`425e845b73300ddf0968f27f1750f0c0057562496a1ba828ffcea34be7536a05`
+
 ## v4.2.2-gpl — 一起听丝滑同步与非 CF 多源更新器（2026-12-31）
 
 主线 · Android 10 及以上 · versionCode 252

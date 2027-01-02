@@ -2,6 +2,9 @@
 
 import argparse
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 
 import pefile
 
@@ -93,9 +96,28 @@ def verify(payload, roots):
     print(f"Legacy check passed for {len(files)} binaries, {count} {scope} imports")
 
 
+def verify_installer(installer, roots):
+    verify(installer, roots)
+    # The NSIS stub loads these only at runtime. A Win7-compatible stub can
+    # still contain a System.dll built against the Universal CRT.
+    sevenzip = shutil.which("7z") or shutil.which("7zz")
+    if not sevenzip:
+        raise FileNotFoundError("Install 7z or 7zz to check the Legacy installer plug-ins")
+    with tempfile.TemporaryDirectory() as work:
+        subprocess.run([sevenzip, "x", "-bso0", "-bsp0", "-y", f"-o{work}",
+                        str(installer.resolve()), "$PLUGINSDIR/*.dll"], check=True)
+        plugins = Path(work) / "$PLUGINSDIR"
+        for name in ("System.dll", "nsDialogs.dll"):
+            if not (plugins / name).is_file():
+                raise ValueError(f"Missing NSIS plug-in {name} in {installer}")
+        verify(plugins, roots)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("payload", type=Path)
+    parser.add_argument("--installer", action="store_true", help="Also check embedded NSIS plug-ins")
     parser.add_argument("--win7-system", type=Path, action="append", default=[])
     args = parser.parse_args()
-    verify(args.payload, args.win7_system)
+    check = verify_installer if args.installer else verify
+    check(args.payload, args.win7_system)

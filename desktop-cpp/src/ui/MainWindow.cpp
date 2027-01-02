@@ -722,7 +722,7 @@ void MainWindow::wireSignals() {
                 m_ctx.settings->setSettings(s);
             }
             if (locked) {
-                showToast(QStringLiteral("桌面歌词已锁定穿透（可在系统托盘或设置中解锁）"));
+                showToast(QStringLiteral("桌面歌词已锁定穿透（点击歌词右上角锁图标可随时解锁）"));
             }
         });
         connect(m_desktopLyrics, &DesktopLyricsWindow::fontSizeChanged, this, [this](int px) {

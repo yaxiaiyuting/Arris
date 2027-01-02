@@ -8,7 +8,7 @@ Windows 7 SP1 x64 请使用独立的 [Legacy 版](legacy/README.md)。
 
 两种方式选一种即可，都自带运行库和 FFmpeg。
 
-- **安装版** 运行 `Arris-Setup-x64.exe`，之后从开始菜单打开 Arris Desktop。安装到当前用户的 `%LOCALAPPDATA%\Programs\Arris Desktop`。更新前先在托盘退出。可从 Windows 的“已安装的应用”卸载。
+- **安装版** 运行 `Arris-Setup-x64.exe`，之后从开始菜单打开 Arris Desktop。安装到当前用户的 `%LOCALAPPDATA%\Programs\Arris Desktop`。手动覆盖安装前先在托盘退出。可从 Windows 的“已安装的应用”卸载。
 - **免安装版** 将 `Arris-Windows-x64.zip` 完整解压到可写目录，打开其中的 `arris-desktop.exe`。请保留旁边的 DLL、`ffmpeg.exe`、`qt.conf`、`plugins` 和 `translations`。
 
 拖入本地歌曲或目录即可播放。空格控制播放和暂停，`Ctrl+L` 打开播放页，`Ctrl+Shift+Q` 退出。托盘可用时，关闭主窗口默认会将它隐藏到托盘。
@@ -22,6 +22,24 @@ Windows 7 SP1 x64 请使用独立的 [Legacy 版](legacy/README.md)。
 | `cache` | 封面和歌词缓存 |
 
 换电脑或从 Linux 切换过来时请重新登录、重新扫描本地音乐。Windows 盘符路径与 Linux 路径不同。复制程序目录不会带走个人数据。
+
+## 应用内更新
+
+从 1.0.0 升级需手动安装或解压一次。1.0.1 起可在「设置 → 关于 → 版本与更新」检查更新或切换启动时自动检查。
+普通版和 Legacy 各自匹配安装版或便携版，下载前检查包名、平台、大小和 SHA-256，下载失败或校验不符时自动切换节点。
+
+- 安装版校验成功后退出播放器并打开安装向导，安装程序等待原进程退出。按向导完成覆盖安装。
+- 便携版校验成功后打开 ZIP 所在目录。先退出播放器，再解压覆盖原程序目录。
+
+发布时使用 `desktop-vX.Y.Z` 标签，保留下面的文件名。客户端优先查询
+[`/api/desktop/latest`](https://arris.de5.net/api/desktop/latest)，查询失败时回退到 GitHub Releases。
+接口需提供字节数和 SHA-256。GitHub 结果优先读取附件的 `digest`，也支持从发布正文的校验表或 `sha256sum` 清单提取。
+缺少有效校验信息时只提供官网下载入口。
+
+| 版本 | 安装版 | 便携版 |
+|---|---|---|
+| 普通版 | `Arris-Setup-x64.exe` | `Arris-Windows-x64.zip` |
+| Win7 Legacy | `Arris-Legacy-Win7-Setup-x64.exe` | `Arris-Legacy-Win7-x64.zip` |
 
 ## 在 Windows 构建
 
@@ -41,7 +59,7 @@ pacman -S --needed \
 bash packaging/windows/build.sh --installer
 ```
 
-脚本配置 Release、编译程序并运行 9 组离线测试。通过后在 `build/windows/` 生成 ZIP 和安装版 EXE。只需 ZIP 时可省略 `--installer` 和 NSIS 依赖。开发时可以在 CLANG64 终端直接运行 `./build/windows/arris-desktop.exe --no-tray`。
+脚本配置 Release、编译程序并运行 10 组离线测试。通过后在 `build/windows/` 生成 ZIP 和安装版 EXE。只需 ZIP 时可省略 `--installer` 和 NSIS 依赖。开发时可以在 CLANG64 终端直接运行 `./build/windows/arris-desktop.exe --no-tray`。
 
 `package.py` 从干净的临时目录开始，检查 x64 PE 导入和延迟导入，加入 Qt 平台、图像、网络和 TLS 插件、中文翻译与 FFmpeg，核对 MSYS2 包归属并检验 ZIP 的 CRC。详细清单在 `licenses/MSYS2.txt`。单独执行 `cmake --install` 只暂存程序和项目许可证，完整部署请用上面的构建脚本。
 

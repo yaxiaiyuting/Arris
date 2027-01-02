@@ -3,17 +3,19 @@
 #include "core/SettingsStore.hpp"
 
 #include <QByteArray>
-#include <QFile>
+#include <QCryptographicHash>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QObject>
 #include <QPointer>
+#include <QSaveFile>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
 #include <QUrl>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -83,7 +85,8 @@ public:
     DesktopUpdater(SettingsStore* settings,
                    QString currentVersion,
                    QString downloadDir,
-                   QObject* parent = nullptr);
+                   QObject* parent = nullptr,
+                   QNetworkAccessManager* network = nullptr);
     ~DesktopUpdater() override;
 
     // Pure testable helpers
@@ -106,11 +109,10 @@ public:
                                                const QStringList& mirrors);
     static bool isTrustedHttpsUrl(const QUrl& url);
     static QString sha256File(const QString& filePath);
-    static QString buildWindowsHandoffScript(const QString& installerPath, qint64 currentPid);
-    static bool launchWindowsInstallerAfterExit(const QString& installerPath,
-                                                qint64 currentPid,
-                                                const QString& scriptDir,
-                                                QString* errorOut = nullptr);
+    static bool isValidWindowsAsset(const DesktopUpdateAsset& asset);
+    static bool launchWindowsInstaller(const QString& installerPath,
+                                       const DesktopUpdateAsset& asset,
+                                       QString* errorOut = nullptr);
 
     const QString& currentVersion() const noexcept { return m_currentVersion; }
     const QString& downloadDir() const noexcept { return m_downloadDir; }
@@ -134,21 +136,22 @@ signals:
     void downloadFailed(const QString& errorMessage);
 
 private:
-    void startCheckRequest(const QUrl& url, int timeoutMs, bool isRelay, bool manual, uint64_t gen);
+    void startCheckRequest(const QUrl& url, int timeoutMs, bool isRelay, uint64_t gen);
     void handleCheckSuccess(const DesktopUpdateInfo& info, bool manual);
     void finishCheckWithError(const QString& error, bool manual);
 
     void tryNextDownloadCandidate();
     void abortActiveDownloadReply();
-    void cleanupPartFile();
+    bool writeDownloadChunk(const QByteArray& data);
 
     SettingsStore* m_settings = nullptr;
     QString m_currentVersion;
     QString m_downloadDir;
-    QNetworkAccessManager m_nam;
+    QNetworkAccessManager* m_nam;
 
     std::optional<DesktopUpdateInfo> m_latestInfo;
     bool m_checking = false;
+    bool m_manualCheck = false;
     bool m_downloading = false;
     uint64_t m_checkGen = 0;
     uint64_t m_dlGen = 0;
@@ -158,8 +161,8 @@ private:
 
     QPointer<QNetworkReply> m_dlReply;
     QTimer m_dlStallTimer;
-    QFile m_dlFile;
-    QString m_dlPartPath;
+    std::unique_ptr<QSaveFile> m_dlFile;
+    QCryptographicHash m_dlHash{QCryptographicHash::Sha256};
     QString m_dlFinalPath;
     DesktopUpdateAsset m_dlAsset;
     QStringList m_dlCandidates;

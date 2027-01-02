@@ -156,7 +156,7 @@ def main():
             "[Paths]\nPrefix=.\nPlugins=plugins\nTranslations=translations\n", encoding="ascii")
         packaging = Path(__file__).resolve().parent
         if legacy:
-            from legacy.verify import verify
+            from legacy.verify import verify, verify_installer
             notices = prefix / "share/licenses/arris-legacy"
             if not (notices / "Components.txt").is_file():
                 raise FileNotFoundError(f"Missing Legacy component notices in {notices}")
@@ -181,7 +181,7 @@ def main():
         if args.installer:
             installer = make_installer(stage, build)
             if legacy:
-                verify(installer, args.win7_system)
+                verify_installer(installer, args.win7_system)
                 installer = installer.rename(installer.with_name("Arris-Legacy-Win7-Setup-x64.exe"))
             installer.replace(build / installer.name)
             print(f"Created {build / installer.name}")

@@ -1,11 +1,13 @@
 #include "ui/player/DesktopLyricsWindow.hpp"
 #include "ui/widgets/ArrisIcons.hpp"
 
+#include <QCloseEvent>
 #include <QFontMetrics>
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLinearGradient>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QMoveEvent>
 #include <QPainter>
@@ -18,6 +20,16 @@
 
 #ifdef ARRIS_HAS_LAYER_SHELL_QT
 #include <LayerShellQt/Window>
+#endif
+
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 #include <algorithm>
@@ -37,6 +49,7 @@ constexpr int kMinFontPx = 18;
 constexpr int kMaxFontPx = 48;
 constexpr int kFontStepPx = 2;
 constexpr int kToolbarHeightPx = 34;
+constexpr int kLockHandleSizePx = 28;
 constexpr int kResizeMarginPx = 10;
 constexpr int kAnimIntervalMs = 16;
 constexpr int kPosAdvanceStaleMs = 260;
@@ -263,6 +276,132 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// LockHandleWindow — independent non-pass-through unlock badge kept at the
+// top-right corner of the lyrics window while locked.
+// ---------------------------------------------------------------------------
+class DesktopLyricsWindow::LockHandleWindow : public QWidget {
+public:
+    LockHandleWindow(DesktopLyricsWindow* owner, ThemeManager* theme)
+        : QWidget(nullptr), m_owner(owner), m_theme(theme) {
+        setObjectName(QStringLiteral("lyricsLockHandle"));
+        setFixedSize(kLockHandleSizePx, kLockHandleSizePx);
+        setWindowFlags(Qt::FramelessWindowHint |
+                       Qt::WindowStaysOnTopHint |
+                       Qt::Tool |
+                       Qt::WindowDoesNotAcceptFocus);
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setAttribute(Qt::WA_ShowWithoutActivating, true);
+        setAttribute(Qt::WA_QuitOnClose, false);
+        setAttribute(Qt::WA_TransparentForMouseEvents, false);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+        setToolTip(QStringLiteral("桌面歌词已锁定穿透 — 点击解锁"));
+        if (m_theme) {
+            connect(m_theme, &ThemeManager::themeChanged, this, QOverload<>::of(&QWidget::update));
+        }
+    }
+
+    void configureLayerShell(QScreen* scr, int leftMargin, int topMargin) {
+#ifdef ARRIS_HAS_LAYER_SHELL_QT
+        if (!windowHandle()) {
+            winId();
+        }
+        QWindow* wh = windowHandle();
+        if (!wh) return;
+        auto* layer = LayerShellQt::Window::get(wh);
+        if (!layer) return;
+        if (scr) {
+            layer->setScreen(scr);
+        }
+        layer->setLayer(LayerShellQt::Window::LayerOverlay);
+        layer->setScope(QStringLiteral("arris-lyrics-lock"));
+        layer->setExclusiveZone(0);
+        layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+        layer->setActivateOnShow(false);
+        layer->setCloseOnDismissed(false);
+        layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop) |
+                          LayerShellQt::Window::AnchorLeft);
+        layer->setMargins(QMargins(leftMargin, topMargin, 0, 0));
+        layer->setDesiredSize(size());
+#else
+        Q_UNUSED(scr);
+        Q_UNUSED(leftMargin);
+        Q_UNUSED(topMargin);
+#endif
+    }
+
+    void ensureTopmostInteractive() {
+#ifdef Q_OS_WIN
+        if (!testAttribute(Qt::WA_WState_Created) && !windowHandle()) return;
+        HWND hwnd = reinterpret_cast<HWND>(winId());
+        if (!hwnd) return;
+        LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        ex &= ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
+        ex |= static_cast<LONG_PTR>(WS_EX_LAYERED);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+#endif
+    }
+
+protected:
+    void enterEvent(QEnterEvent*) override { m_hovered = true; update(); }
+    void leaveEvent(QEvent*) override { m_hovered = false; m_pressed = false; update(); }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            m_pressed = true;
+            update();
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            const bool trigger = m_pressed && rect().contains(event->position().toPoint());
+            m_pressed = false;
+            update();
+            if (trigger && m_owner) {
+                m_owner->requestUnlockFromHandle();
+            }
+            event->accept();
+            return;
+        }
+        QWidget::mouseReleaseEvent(event);
+    }
+
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+
+        const QColor accent = m_theme ? vibrantOverlayAccent(m_theme->palette().primary)
+                                      : QColor(0x5E, 0xD4, 0xA8);
+        const QRectF circle = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
+        if (m_hovered) {
+            p.setPen(QPen(ThemeManager::withAlpha(accent, 0.72), 1.2));
+            p.setBrush(QColor(15, 22, 26, 225));
+        } else {
+            p.setPen(QPen(QColor(255, 255, 255, 42), 1.0));
+            p.setBrush(QColor(15, 22, 26, 130));
+        }
+        p.drawEllipse(circle);
+
+        const QColor fg = m_hovered ? accent : ThemeManager::withAlpha(accent, 0.90);
+        const double edge = kLockHandleSizePx * 0.52;
+        const QRectF iconRect((width() - edge) * 0.5, (height() - edge) * 0.5, edge, edge);
+        ArrisIcons::draw(p, m_hovered ? ArrisIcon::Unlock : ArrisIcon::Lock, iconRect, fg, 1.85);
+    }
+
+private:
+    DesktopLyricsWindow* m_owner = nullptr;
+    ThemeManager* m_theme = nullptr;
+    bool m_hovered = false;
+    bool m_pressed = false;
+};
+
+// ---------------------------------------------------------------------------
 // DesktopLyricsWindow
 // ---------------------------------------------------------------------------
 DesktopLyricsWindow::DesktopLyricsWindow(ThemeManager* theme, QWidget* parent)
@@ -272,7 +411,7 @@ DesktopLyricsWindow::DesktopLyricsWindow(ThemeManager* theme, QWidget* parent)
     setMaximumWidth(kMaxWidthPx);
     setMouseTracking(true);
 
-    applyWindowFlags(false);
+    applyInitialWindowFlags();
 
     m_animTimer = new QTimer(this);
     m_animTimer->setInterval(kAnimIntervalMs);
@@ -289,7 +428,10 @@ DesktopLyricsWindow::DesktopLyricsWindow(ThemeManager* theme, QWidget* parent)
     m_hoverLeaveTimer->setSingleShot(true);
     m_hoverLeaveTimer->setInterval(180);
     connect(m_hoverLeaveTimer, &QTimer::timeout, this, [this]() {
-        if (!rect().contains(mapFromGlobal(QCursor::pos()))) {
+        const bool outside = isWaylandLayerShell()
+                                 ? !underMouse()
+                                 : !rect().contains(mapFromGlobal(QCursor::pos()));
+        if (outside) {
             m_hovered = false;
             updateToolbarVisibility();
             update();
@@ -311,6 +453,7 @@ DesktopLyricsWindow::DesktopLyricsWindow(ThemeManager* theme, QWidget* parent)
     });
 
     buildToolbar();
+    m_lockHandle = new LockHandleWindow(this, m_theme);
     resize(kDefaultWidthPx, 128);
     updateWindowHeight();
     updateToolbarStyles();
@@ -335,6 +478,10 @@ DesktopLyricsWindow::DesktopLyricsWindow(ThemeManager* theme, QWidget* parent)
 DesktopLyricsWindow::~DesktopLyricsWindow() {
     if (m_screenGeomConn) {
         QObject::disconnect(m_screenGeomConn);
+    }
+    if (m_lockHandle) {
+        m_lockHandle->hide();
+        delete m_lockHandle;
     }
 }
 
@@ -419,38 +566,103 @@ void DesktopLyricsWindow::updateWaylandMargins(QScreen* scr) {
     }
     layer->setMargins(QMargins(m_layerMarginLeft, m_layerMarginTop, 0, 0));
     layer->setDesiredSize(size());
+    syncLockHandle();
 #else
     Q_UNUSED(scr);
 #endif
 }
 
-void DesktopLyricsWindow::applyWindowFlags(bool locked) {
-    const bool wasVisible = isVisible();
-    const QPoint savedPos = pos();
-
-    Qt::WindowFlags flags = Qt::FramelessWindowHint |
-                            Qt::WindowStaysOnTopHint |
-                            Qt::Tool |
-                            Qt::WindowDoesNotAcceptFocus;
-    if (locked) {
-        flags |= Qt::WindowTransparentForInput;
-    }
-
+void DesktopLyricsWindow::applyInitialWindowFlags() {
+    const Qt::WindowFlags flags = Qt::FramelessWindowHint |
+                                  Qt::WindowStaysOnTopHint |
+                                  Qt::Tool |
+                                  Qt::WindowDoesNotAcceptFocus;
     m_suppressPersist = true;
     setWindowFlags(flags);
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
-    setAttribute(Qt::WA_TransparentForMouseEvents, locked);
+    setAttribute(Qt::WA_QuitOnClose, false);
+    setAttribute(Qt::WA_TransparentForMouseEvents, false);
     if (isWaylandLayerShell()) {
         configureWaylandLayerShell(resolveTargetScreen(m_screenName));
     }
-    if (wasVisible) {
-        if (!isWaylandLayerShell()) {
-            move(savedPos);
-        }
-        show();
-    }
     m_suppressPersist = false;
+}
+
+void DesktopLyricsWindow::applyInputPassThrough(bool locked) {
+    setAttribute(Qt::WA_TransparentForMouseEvents, locked);
+    if (QWindow* wh = windowHandle()) {
+        wh->setFlag(Qt::WindowTransparentForInput, locked);
+    }
+#ifdef Q_OS_WIN
+    if (testAttribute(Qt::WA_WState_Created) || windowHandle() != nullptr) {
+        HWND hwnd = reinterpret_cast<HWND>(winId());
+        if (hwnd) {
+            LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if (locked) {
+                ex |= static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_LAYERED);
+            } else {
+                ex &= ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
+                ex |= static_cast<LONG_PTR>(WS_EX_LAYERED);
+            }
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+#endif
+}
+
+QWidget* DesktopLyricsWindow::lockHandleWidget() const noexcept {
+    return m_lockHandle.data();
+}
+
+QPoint DesktopLyricsWindow::lockHandleOffset() const noexcept {
+    const int barW = std::max(280, width() - 32);
+    const int barRight = (width() - barW) / 2 + barW;
+    const int centerX = barRight - 26 - 4 - 13; // exact center of m_lockBtn
+    const int centerY = 4 + kToolbarHeightPx / 2;
+    return QPoint(std::max(0, centerX - kLockHandleSizePx / 2),
+                  std::max(0, centerY - kLockHandleSizePx / 2));
+}
+
+void DesktopLyricsWindow::syncLockHandle() {
+    if (!m_lockHandle) return;
+    if (!m_locked || !isVisible()) {
+        if (m_lockHandle->isVisible()) {
+            m_lockHandle->hide();
+        }
+        return;
+    }
+
+    const QPoint offset = lockHandleOffset();
+    if (isWaylandLayerShell()) {
+        m_lockHandle->configureLayerShell(resolveTargetScreen(m_screenName),
+                                          m_layerMarginLeft + offset.x(),
+                                          m_layerMarginTop + offset.y());
+        m_lockHandle->show();
+        m_lockHandle->raise();
+        m_lockHandle->update();
+    } else {
+        m_lockHandle->move(x() + offset.x(), y() + offset.y());
+        m_lockHandle->show();
+        m_lockHandle->raise();
+        m_lockHandle->ensureTopmostInteractive();
+        m_lockHandle->update();
+    }
+}
+
+void DesktopLyricsWindow::requestUnlockFromHandle() {
+    QMetaObject::invokeMethod(this, [this]() {
+        if (!m_locked) return;
+        setLocked(false);
+        emit lockToggled(false);
+        if (!isWaylandLayerShell() && rect().contains(mapFromGlobal(QCursor::pos()))) {
+            m_hovered = true;
+            updateToolbarVisibility();
+            update();
+        }
+    }, Qt::QueuedConnection);
 }
 
 void DesktopLyricsWindow::buildToolbar() {
@@ -526,7 +738,7 @@ void DesktopLyricsWindow::buildToolbar() {
 
     m_lockBtn = new OverlayIconButton(ArrisIcon::Lock, m_theme, 26, m_toolbar);
     m_lockBtn->setObjectName(QStringLiteral("lyricsLockBtn"));
-    m_lockBtn->setToolTip(QStringLiteral("锁定桌面歌词（鼠标穿透）"));
+    m_lockBtn->setToolTip(QStringLiteral("锁定桌面歌词（保留右上角解锁图标）"));
     connect(m_lockBtn, &QPushButton::clicked, this, [this]() {
         setLocked(!m_locked);
         emit lockToggled(m_locked);
@@ -684,21 +896,30 @@ void DesktopLyricsWindow::setPlaybackState(PlaybackState state) {
 }
 
 void DesktopLyricsWindow::setLocked(bool locked) {
-    if (m_locked == locked) return;
+    m_dragging = false;
+    m_resizingLeft = false;
+    m_resizingRight = false;
+    m_layerDragCommitPending = false;
+    if (m_dragCommitTimer) m_dragCommitTimer->stop();
+
+    const bool changed = (m_locked != locked);
     m_locked = locked;
     if (m_locked) {
         m_hovered = false;
-        m_dragging = false;
-        m_resizingLeft = false;
-        m_resizingRight = false;
+        if (m_hoverLeaveTimer) m_hoverLeaveTimer->stop();
+    } else {
+        setCursor(Qt::OpenHandCursor);
     }
     if (m_lockBtn) {
         m_lockBtn->setIconGlyph(m_locked ? ArrisIcon::Unlock : ArrisIcon::Lock);
         m_lockBtn->setActive(m_locked);
     }
-    applyWindowFlags(m_locked);
+    applyInputPassThrough(m_locked);
     updateToolbarVisibility();
-    update();
+    syncLockHandle();
+    if (changed) {
+        update();
+    }
 }
 
 void DesktopLyricsWindow::setFontSizePx(int px) {
@@ -802,6 +1023,7 @@ void DesktopLyricsWindow::applyPlacementFromRatios() {
 
     m_hasExplicitGeometry = true;
     m_suppressPersist = false;
+    syncLockHandle();
 }
 
 void DesktopLyricsWindow::syncRatiosFromCurrentPosition() {
@@ -863,6 +1085,7 @@ void DesktopLyricsWindow::resetPosition() {
     if (wasVisible) {
         show();
         raise();
+        syncLockHandle();
         update();
     }
     persistGeometryNow();
@@ -968,12 +1191,14 @@ void DesktopLyricsWindow::mousePressEvent(QMouseEvent* event) {
         return;
     }
 
+#ifndef Q_OS_WIN
     if (QWindow* wh = windowHandle()) {
         if (wh->startSystemMove()) {
             event->accept();
             return;
         }
     }
+#endif
 
     m_dragging = true;
     m_dragOffset = event->globalPosition().toPoint() - frameGeometry().topLeft();
@@ -1113,6 +1338,7 @@ void DesktopLyricsWindow::moveEvent(QMoveEvent* event) {
     if (!m_suppressPersist && !isWaylandLayerShell()) {
         m_hasExplicitGeometry = true;
     }
+    syncLockHandle();
     schedulePersistGeometry();
 }
 
@@ -1127,6 +1353,7 @@ void DesktopLyricsWindow::resizeEvent(QResizeEvent* event) {
             updateWaylandMargins(scr);
         }
     }
+    syncLockHandle();
     schedulePersistGeometry();
 }
 
@@ -1139,6 +1366,11 @@ void DesktopLyricsWindow::showEvent(QShowEvent* event) {
             configureWaylandLayerShell(resolveTargetScreen(m_screenName));
         }
     }
+    applyInputPassThrough(m_locked);
+    syncLockHandle();
+    if (m_locked) {
+        QTimer::singleShot(0, this, &DesktopLyricsWindow::syncLockHandle);
+    }
     updateAnimTimerState();
 }
 
@@ -1146,10 +1378,21 @@ void DesktopLyricsWindow::hideEvent(QHideEvent* event) {
     if (m_persistTimer && m_persistTimer->isActive()) {
         persistGeometryNow();
     }
+    if (m_lockHandle && m_lockHandle->isVisible()) {
+        m_lockHandle->hide();
+    }
     QWidget::hideEvent(event);
     m_animTimer->stop();
     m_hovered = false;
     updateToolbarVisibility();
+}
+
+void DesktopLyricsWindow::closeEvent(QCloseEvent* event) {
+    if (m_lockHandle) {
+        m_lockHandle->hide();
+        m_lockHandle->close();
+    }
+    QWidget::closeEvent(event);
 }
 
 void DesktopLyricsWindow::paintEvent(QPaintEvent*) {
@@ -1161,13 +1404,22 @@ void DesktopLyricsWindow::paintEvent(QPaintEvent*) {
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
 
-    // Translucent pill backdrop ONLY when hovered & unlocked; 100% transparent otherwise
+    // Translucent pill backdrop when hovered & unlocked; on Windows keep alpha=1
+    // inside the unlocked box so DWM layered-window hit-testing stays active.
     if (m_hovered && !m_locked) {
         const QRectF pillRect = QRectF(rect()).adjusted(2.0, 2.0, -2.0, -2.0);
         p.setPen(QPen(QColor(255, 255, 255, 24), 1.0));
         p.setBrush(QColor(15, 22, 26, 184));
         p.drawRoundedRect(pillRect, 18.0, 18.0);
     }
+#ifdef Q_OS_WIN
+    else if (!m_locked) {
+        const QRectF hitRect = QRectF(rect()).adjusted(2.0, 2.0, -2.0, -2.0);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0, 0, 0, 1));
+        p.drawRoundedRect(hitRect, 18.0, 18.0);
+    }
+#endif
 
     const QColor accent = m_theme ? vibrantOverlayAccent(m_theme->palette().primary)
                                   : QColor(0x5E, 0xD4, 0xA8);

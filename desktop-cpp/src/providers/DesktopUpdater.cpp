@@ -4,6 +4,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -21,6 +22,7 @@ namespace arris {
 namespace {
 
 constexpr const char* kDefaultPageUrl = "https://arris.de5.net/#download";
+constexpr const char* kDesktopLatestApi = "https://arris.de5.net/api/desktop/latest";
 constexpr const char* kGitHubReleasesApi = "https://api.github.com/repos/yaxiaiyuting/Arris/releases?per_page=20";
 constexpr const char* kUserAgent = "Arris-Desktop";
 constexpr qint64 kHashChunkBytes = 256 * 1024;
@@ -125,7 +127,8 @@ bool DesktopUpdateInfo::isValid() const noexcept {
 std::optional<DesktopUpdateAsset> DesktopUpdateInfo::findAsset(const QString& platform) const {
     if (platform.isEmpty()) return std::nullopt;
     for (const auto& a : assets) {
-        if (a.platform.compare(platform, Qt::CaseInsensitive) == 0) {
+        if (a.platform.compare(platform, Qt::CaseInsensitive) == 0 &&
+            (!platform.startsWith(QStringLiteral("win")) || DesktopUpdater::isValidWindowsAsset(a))) {
             return a;
         }
     }
@@ -218,8 +221,8 @@ QString DesktopUpdater::linuxUpdateCommand(LinuxDistroFamily family,
 WindowsInstallMode DesktopUpdater::detectWindowsInstallMode(const QString& appDir) {
     if (appDir.trimmed().isEmpty()) return WindowsInstallMode::Portable;
     const QString uninstaller = QDir(appDir).filePath(QStringLiteral("Uninstall.exe"));
-    return QFileInfo::exists(uninstaller) ? WindowsInstallMode::Installer
-                                          : WindowsInstallMode::Portable;
+    return QFileInfo(uninstaller).isFile() ? WindowsInstallMode::Installer
+                                           : WindowsInstallMode::Portable;
 }
 
 QString DesktopUpdater::preferredAssetPlatform(bool isWindows,
@@ -381,9 +384,11 @@ std::optional<DesktopUpdateInfo> DesktopUpdater::parseGitHubReleases(const QByte
                             .arg(QString::fromLatin1(QUrl::toPercentEncoding(fileName)),
                                  QString::fromLatin1(QUrl::toPercentEncoding(tag)));
             asset.size = static_cast<int64_t>(a.value(QStringLiteral("size")).toInteger(0));
-            const auto sit = shaMap.find(fileName);
-            if (sit != shaMap.end()) {
-                asset.sha256 = sit->second;
+            const QString digest = a.value(QStringLiteral("digest")).toString().trimmed().toLower();
+            if (digest.startsWith(QStringLiteral("sha256:"))) {
+                asset.sha256 = digest.mid(7);
+            } else if (const auto it = shaMap.find(fileName); it != shaMap.end()) {
+                asset.sha256 = it->second;
             }
             info.assets.push_back(std::move(asset));
         }
@@ -398,7 +403,17 @@ std::optional<DesktopUpdateInfo> DesktopUpdater::parseGitHubReleases(const QByte
 bool DesktopUpdater::isTrustedHttpsUrl(const QUrl& url) {
     return url.isValid() &&
            url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0 &&
-           !url.host().trimmed().isEmpty();
+           !url.host().trimmed().isEmpty() && url.userInfo().isEmpty();
+}
+
+bool DesktopUpdater::isValidWindowsAsset(const DesktopUpdateAsset& asset) {
+    // A remote name is also a local file name. Accept only our four Windows
+    // artifacts, including the versioned names used in local release folders.
+    static const QRegularExpression names(QStringLiteral(
+        R"(\AArris-(?:[0-9]+\.[0-9]+\.[0-9]+-)?(?:Setup-x64\.exe|Windows-x64\.zip|Legacy-Win7-(?:Setup-x64\.exe|x64\.zip))\z)"));
+    static const QRegularExpression digest(QStringLiteral(R"(\A[0-9a-fA-F]{64}\z)"));
+    return asset.size > 0 && names.match(asset.name).hasMatch() &&
+           classifyAssetPlatform(asset.name) == asset.platform && digest.match(asset.sha256).hasMatch();
 }
 
 QStringList DesktopUpdater::buildDownloadCandidates(const DesktopUpdateAsset& asset,
@@ -449,64 +464,34 @@ QString DesktopUpdater::sha256File(const QString& filePath) {
     return QString::fromLatin1(hash.result().toHex());
 }
 
-QString DesktopUpdater::buildWindowsHandoffScript(const QString& installerPath, qint64 currentPid) {
-    QString nativePath = installerPath;
-    nativePath.replace('/', '\\');
-    // Escape % in batch paths to avoid unintended environment variable expansion.
-    nativePath.replace('%', QStringLiteral("%%"));
-    return QStringLiteral(
-               "@echo off\r\n"
-               "setlocal\r\n"
-               "set /a retries=0\r\n"
-               ":wait_exit\r\n"
-               "tasklist /FI \"PID eq %1\" 2>NUL | find /I \"%1\" >NUL\r\n"
-               "if errorlevel 1 goto run_installer\r\n"
-               "set /a retries+=1\r\n"
-               "if %retries% GEQ 30 goto run_installer\r\n"
-               "ping -n 2 127.0.0.1 >NUL\r\n"
-               "goto wait_exit\r\n"
-               ":run_installer\r\n"
-               "start \"\" \"%2\"\r\n"
-               "del \"%%~f0\" >NUL 2>&1\r\n")
-        .arg(currentPid)
-        .arg(nativePath);
-}
-
-bool DesktopUpdater::launchWindowsInstallerAfterExit(const QString& installerPath,
-                                                     qint64 currentPid,
-                                                     const QString& scriptDir,
-                                                     QString* errorOut) {
+bool DesktopUpdater::launchWindowsInstaller(const QString& installerPath,
+                                             const DesktopUpdateAsset& asset,
+                                             QString* errorOut) {
 #ifdef Q_OS_WIN
-    if (!QFileInfo::exists(installerPath)) {
-        if (errorOut) *errorOut = QStringLiteral("找不到下载的安装包：%1").arg(installerPath);
+#ifdef ARRIS_LEGACY_WIN7
+    const QString platform = QStringLiteral("win7-setup");
+#else
+    const QString platform = QStringLiteral("win-setup");
+#endif
+    const QFileInfo file(installerPath);
+    if (!isValidWindowsAsset(asset) || asset.platform != platform || !file.isFile() ||
+        file.fileName() != asset.name || file.size() != asset.size ||
+        sha256File(installerPath).compare(asset.sha256, Qt::CaseInsensitive) != 0) {
+        if (errorOut) *errorOut = QStringLiteral("安装包版本或校验信息不符，已停止更新。");
         return false;
     }
-    QDir().mkpath(scriptDir);
-    const QString scriptPath = QDir(scriptDir).filePath(QStringLiteral("arris-apply-update.cmd"));
-    QFile script(scriptPath);
-    if (!script.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        if (errorOut) *errorOut = QStringLiteral("无法写入更新启动脚本");
-        return false;
-    }
-    const QByteArray content = buildWindowsHandoffScript(installerPath, currentPid).toUtf8();
-    if (script.write(content) != content.size()) {
-        script.close();
-        script.remove();
-        if (errorOut) *errorOut = QStringLiteral("写入更新启动脚本失败");
-        return false;
-    }
-    script.close();
-    const bool started = QProcess::startDetached(
-        QStringLiteral("cmd.exe"),
-        {QStringLiteral("/C"), QDir::toNativeSeparators(scriptPath)});
+
+    // Pass a Unicode path directly to Windows. NSIS waits for our process
+    // handle before extracting anything, even when tray shutdown takes time.
+    const QString waitArg = QStringLiteral("/ARRISPID=%1").arg(QCoreApplication::applicationPid());
+    const bool started = QProcess::startDetached(file.absoluteFilePath(), {waitArg}, file.absolutePath());
     if (!started && errorOut) {
         *errorOut = QStringLiteral("未能启动安装程序，请手动运行：%1").arg(QDir::toNativeSeparators(installerPath));
     }
     return started;
 #else
     Q_UNUSED(installerPath);
-    Q_UNUSED(currentPid);
-    Q_UNUSED(scriptDir);
+    Q_UNUSED(asset);
     if (errorOut) *errorOut = QStringLiteral("当前系统不支持自动运行 Windows 安装包");
     return false;
 #endif
@@ -518,11 +503,13 @@ bool DesktopUpdater::launchWindowsInstallerAfterExit(const QString& installerPat
 DesktopUpdater::DesktopUpdater(SettingsStore* settings,
                                QString currentVersion,
                                QString downloadDir,
-                               QObject* parent)
+                               QObject* parent,
+                               QNetworkAccessManager* network)
     : QObject(parent),
       m_settings(settings),
       m_currentVersion(std::move(currentVersion)),
-      m_downloadDir(std::move(downloadDir)) {
+      m_downloadDir(std::move(downloadDir)),
+      m_nam(network ? network : new QNetworkAccessManager(this)) {
     m_checkTimer.setSingleShot(true);
     connect(&m_checkTimer, &QTimer::timeout, this, [this] {
         if (m_checkReply) m_checkReply->abort();
@@ -548,7 +535,11 @@ DesktopUpdater::~DesktopUpdater() {
 }
 
 void DesktopUpdater::checkForUpdates(bool manual) {
-    if (m_checking) return;
+    if (m_checking) {
+        // A manual click joining the startup check must still receive its result.
+        m_manualCheck |= manual;
+        return;
+    }
 
     const int64_t now = QDateTime::currentSecsSinceEpoch();
     if (!manual && m_settings) {
@@ -560,39 +551,30 @@ void DesktopUpdater::checkForUpdates(bool manual) {
         }
     }
 
+    m_manualCheck = manual;
     m_checking = true;
     const uint64_t gen = ++m_checkGen;
     emit updateStateChanged();
 
-    QString relayBase = m_settings ? m_settings->settings().relayBaseUrl.trimmed()
-                                   : QStringLiteral("https://arris.de5.net");
-    while (relayBase.endsWith('/')) relayBase.chop(1);
-    if (relayBase.isEmpty()) relayBase = QStringLiteral("https://arris.de5.net");
-
-    const QUrl relayUrl(relayBase + QStringLiteral("/api/desktop/latest"));
-    if (isTrustedHttpsUrl(relayUrl)) {
-        startCheckRequest(relayUrl, kCheckTimeoutRelayMs, true, manual, gen);
-    } else {
-        startCheckRequest(QUrl(QString::fromLatin1(kGitHubReleasesApi)), kCheckTimeoutGitHubMs, false, manual, gen);
-    }
+    // A custom Together server must not control executable update metadata.
+    startCheckRequest(QUrl(QString::fromLatin1(kDesktopLatestApi)), kCheckTimeoutRelayMs, true, gen);
 }
 
 void DesktopUpdater::startCheckRequest(const QUrl& url,
                                        int timeoutMs,
                                        bool isRelay,
-                                       bool manual,
                                        uint64_t gen) {
     QNetworkRequest req(url);
     req.setRawHeader("User-Agent", kUserAgent);
     req.setRawHeader("Accept", isRelay ? "application/json" : "application/vnd.github+json");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                     QNetworkRequest::NoLessSafeRedirectPolicy);
+                     QNetworkRequest::SameOriginRedirectPolicy);
 
-    QNetworkReply* reply = m_nam.get(req);
+    QNetworkReply* reply = m_nam->get(req);
     m_checkReply = reply;
     m_checkTimer.start(timeoutMs);
 
-    connect(reply, &QNetworkReply::finished, this, [this, reply, isRelay, manual, gen] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, isRelay, gen] {
         if (gen != m_checkGen) {
             reply->deleteLater();
             return;
@@ -609,7 +591,7 @@ void DesktopUpdater::startCheckRequest(const QUrl& url,
         if (netErr == QNetworkReply::NoError && httpStatus >= 200 && httpStatus < 300) {
             const auto info = isRelay ? parseApiDesktopLatest(body) : parseGitHubReleases(body);
             if (info.has_value()) {
-                handleCheckSuccess(*info, manual);
+                handleCheckSuccess(*info, m_manualCheck);
                 return;
             }
         }
@@ -619,7 +601,6 @@ void DesktopUpdater::startCheckRequest(const QUrl& url,
             startCheckRequest(QUrl(QString::fromLatin1(kGitHubReleasesApi)),
                               kCheckTimeoutGitHubMs,
                               false,
-                              manual,
                               gen);
             return;
         }
@@ -627,7 +608,7 @@ void DesktopUpdater::startCheckRequest(const QUrl& url,
         const QString msg = (netErr != QNetworkReply::NoError)
             ? errStr
             : QStringLiteral("未找到桌面端发布信息 (HTTP %1)").arg(httpStatus);
-        finishCheckWithError(msg, manual);
+        finishCheckWithError(msg, m_manualCheck);
     });
 }
 
@@ -679,6 +660,10 @@ void DesktopUpdater::startDownload(const DesktopUpdateInfo& info, const DesktopU
     if (m_downloading) {
         cancelDownload();
     }
+    if (!isValidWindowsAsset(asset)) {
+        emit downloadFailed(QStringLiteral("更新包的文件名、平台、大小或 SHA-256 信息无效"));
+        return;
+    }
     const QStringList candidates = buildDownloadCandidates(asset, info.mirrors);
     if (candidates.isEmpty()) {
         emit downloadFailed(QStringLiteral("没有可用的下载地址"));
@@ -693,7 +678,6 @@ void DesktopUpdater::startDownload(const DesktopUpdateInfo& info, const DesktopU
     m_dlCandidates = candidates;
     m_dlCandidateIndex = 0;
     m_dlFinalPath = QDir(m_downloadDir).filePath(asset.name);
-    m_dlPartPath = m_dlFinalPath + QStringLiteral(".part");
     m_dlLastError.clear();
     m_downloading = true;
     ++m_dlGen;
@@ -708,7 +692,7 @@ void DesktopUpdater::tryNextDownloadCandidate() {
         const QString reason = m_dlLastError.isEmpty()
             ? QStringLiteral("所有下载线路均失败")
             : m_dlLastError;
-        cleanupPartFile();
+        m_dlFile.reset();
         m_downloading = false;
         emit updateStateChanged();
         emit downloadFailed(reason);
@@ -719,14 +703,19 @@ void DesktopUpdater::tryNextDownloadCandidate() {
     const QString host = url.host();
     const uint64_t gen = m_dlGen;
 
-    cleanupPartFile();
-    m_dlFile.setFileName(m_dlPartPath);
-    if (!m_dlFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    // An unsuccessful mirror or cancellation must not replace an earlier
+    // verified download. QSaveFile also isolates concurrent temporary files.
+    m_dlFile = std::make_unique<QSaveFile>(m_dlFinalPath);
+    if (!m_dlFile->open(QIODevice::WriteOnly)) {
+        const QString reason = m_dlFile->errorString();
+        m_dlFile.reset();
         m_downloading = false;
         emit updateStateChanged();
-        emit downloadFailed(QStringLiteral("无法写入临时文件：%1").arg(m_dlPartPath));
+        emit downloadFailed(QStringLiteral("无法创建临时文件：%1").arg(reason));
         return;
     }
+    m_dlLastError.clear();
+    m_dlHash.reset();
     m_dlReceived = 0;
     m_dlTotal = m_dlAsset.size;
 
@@ -735,104 +724,79 @@ void DesktopUpdater::tryNextDownloadCandidate() {
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                      QNetworkRequest::NoLessSafeRedirectPolicy);
 
-    QNetworkReply* reply = m_nam.get(req);
+    QNetworkReply* reply = m_nam->get(req);
     m_dlReply = reply;
+    reply->setReadBufferSize(kHashChunkBytes);
     m_dlStallTimer.start(kDownloadStallTimeoutMs);
-    emit downloadProgress(0, m_dlTotal, host);
-
     connect(reply, &QNetworkReply::readyRead, this, [this, reply, host, gen] {
-        if (gen != m_dlGen || !m_downloading) return;
+        if (gen != m_dlGen || !m_downloading || m_dlReply != reply) return;
         const QByteArray chunk = reply->readAll();
         if (chunk.isEmpty()) return;
-        m_dlStallTimer.start(kDownloadStallTimeoutMs);
-        if (m_dlFile.isOpen()) {
-            const qint64 written = m_dlFile.write(chunk);
-            if (written != chunk.size()) {
-                m_dlLastError = QStringLiteral("磁盘写入失败");
-                reply->abort();
-                return;
-            }
+        if (!writeDownloadChunk(chunk)) {
+            reply->abort();
+            return;
         }
-        m_dlReceived += chunk.size();
-        const qint64 cl = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
-        if (cl > 0) m_dlTotal = cl;
+        m_dlStallTimer.start(kDownloadStallTimeoutMs);
         emit downloadProgress(m_dlReceived, m_dlTotal, host);
     });
 
     connect(reply, &QNetworkReply::finished, this, [this, reply, host, gen] {
-        if (gen != m_dlGen) {
-            reply->deleteLater();
-            return;
-        }
+        reply->deleteLater();
+        if (gen != m_dlGen || !m_downloading || m_dlReply != reply) return;
         m_dlStallTimer.stop();
         m_dlReply = nullptr;
-
-        if (m_dlFile.isOpen()) {
-            const QByteArray tail = reply->readAll();
-            if (!tail.isEmpty()) {
-                m_dlFile.write(tail);
-                m_dlReceived += tail.size();
-            }
-            m_dlFile.flush();
-            m_dlFile.close();
-        }
-
-        const auto netErr = reply->error();
-        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QString errStr = reply->errorString();
-        reply->deleteLater();
-
-        if (!m_downloading) {
-            cleanupPartFile();
-            return;
-        }
-
-        if (netErr != QNetworkReply::NoError || httpStatus < 200 || httpStatus >= 300) {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || status != 200) {
             if (m_dlLastError.isEmpty()) {
-                m_dlLastError = QStringLiteral("%1 失败：%2 (HTTP %3)").arg(host, errStr).arg(httpStatus);
+                m_dlLastError = QStringLiteral("%1 失败：%2 (HTTP %3)")
+                                    .arg(host, reply->errorString()).arg(status);
             }
-            cleanupPartFile();
+        } else if (writeDownloadChunk(reply->readAll())) {
+            const QString actual = QString::fromLatin1(m_dlHash.result().toHex());
+            if (m_dlReceived != m_dlAsset.size) {
+                m_dlLastError = QStringLiteral("%1 文件大小不匹配（收到 %2 / 期望 %3）")
+                                    .arg(host).arg(m_dlReceived).arg(m_dlAsset.size);
+            } else if (actual.compare(m_dlAsset.sha256, Qt::CaseInsensitive) != 0) {
+                m_dlLastError = QStringLiteral("%1 SHA-256 校验未通过").arg(host);
+            }
+        }
+        if (!m_dlLastError.isEmpty()) {
+            m_dlFile.reset();
             tryNextDownloadCandidate();
             return;
         }
 
-        if (m_dlAsset.size > 0 && m_dlReceived != m_dlAsset.size) {
-            m_dlLastError = QStringLiteral("%1 文件大小不匹配（收到 %2 / 期望 %3）")
-                                .arg(host)
-                                .arg(m_dlReceived)
-                                .arg(m_dlAsset.size);
-            cleanupPartFile();
-            tryNextDownloadCandidate();
-            return;
-        }
-
-        if (!m_dlAsset.sha256.isEmpty()) {
-            const QString actual = sha256File(m_dlPartPath);
-            if (actual.compare(m_dlAsset.sha256, Qt::CaseInsensitive) != 0) {
-                m_dlLastError = QStringLiteral("%1 SHA-256 校验未通过，已切换节点").arg(host);
-                cleanupPartFile();
-                tryNextDownloadCandidate();
-                return;
-            }
-        }
-
-        if (QFile::exists(m_dlFinalPath)) {
-            QFile::remove(m_dlFinalPath);
-        }
-        if (!QFile::rename(m_dlPartPath, m_dlFinalPath)) {
-            cleanupPartFile();
+        if (!m_dlFile->commit()) {
+            const QString reason = m_dlFile->errorString();
+            m_dlFile.reset();
             m_downloading = false;
             emit updateStateChanged();
-            emit downloadFailed(QStringLiteral("无法保存更新文件到：%1").arg(m_dlFinalPath));
+            emit downloadFailed(QStringLiteral("无法保存更新文件：%1").arg(reason));
             return;
         }
-
+        m_dlFile.reset();
         const QString finishedPath = m_dlFinalPath;
         const DesktopUpdateAsset finishedAsset = m_dlAsset;
         m_downloading = false;
         emit updateStateChanged();
         emit downloadFinished(finishedPath, finishedAsset);
     });
+    emit downloadProgress(0, m_dlTotal, host);
+}
+
+bool DesktopUpdater::writeDownloadChunk(const QByteArray& data) {
+    if (data.isEmpty()) return true;
+    if (data.size() > m_dlTotal - m_dlReceived) {
+        m_dlLastError = QStringLiteral("下载文件超出预期大小");
+        return false;
+    }
+    if (m_dlFile->write(data) != data.size()) {
+        m_dlLastError = QStringLiteral("磁盘写入失败");
+        return false;
+    }
+    m_dlHash.addData(data);
+    m_dlReceived += data.size();
+    return true;
 }
 
 void DesktopUpdater::abortActiveDownloadReply() {
@@ -843,18 +807,7 @@ void DesktopUpdater::abortActiveDownloadReply() {
         m_dlReply->deleteLater();
         m_dlReply = nullptr;
     }
-    if (m_dlFile.isOpen()) {
-        m_dlFile.close();
-    }
-}
-
-void DesktopUpdater::cleanupPartFile() {
-    if (m_dlFile.isOpen()) {
-        m_dlFile.close();
-    }
-    if (!m_dlPartPath.isEmpty() && QFile::exists(m_dlPartPath)) {
-        QFile::remove(m_dlPartPath);
-    }
+    m_dlFile.reset();
 }
 
 void DesktopUpdater::cancelDownload() {
@@ -862,7 +815,6 @@ void DesktopUpdater::cancelDownload() {
     ++m_dlGen;
     m_downloading = false;
     abortActiveDownloadReply();
-    cleanupPartFile();
     emit updateStateChanged();
 }
 

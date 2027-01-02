@@ -1026,7 +1026,7 @@ QWidget* SettingsPage::buildDesktopLyricsPage() {
 
     m_desktopLyricsLockedRow = new ArrisSwitchRow(
         QStringLiteral("锁定桌面歌词（鼠标穿透）"),
-        QStringLiteral("锁定后不拦截鼠标点击，可在系统托盘或此处随时解锁"),
+        QStringLiteral("锁定后歌词区域鼠标穿透，点击歌词右上角锁图标（或此处 / 托盘）可随时解锁"),
         m_theme, false, card);
     connect(m_desktopLyricsLockedRow, &ArrisSwitchRow::toggled, this, [this](bool v) {
         if (m_syncing) return;

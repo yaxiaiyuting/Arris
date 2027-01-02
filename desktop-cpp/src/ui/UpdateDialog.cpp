@@ -60,6 +60,13 @@ UpdateDialog::UpdateDialog(DesktopUpdater* updater,
         connect(m_updater, &DesktopUpdater::downloadProgress, this, &UpdateDialog::onDownloadProgress);
         connect(m_updater, &DesktopUpdater::downloadFinished, this, &UpdateDialog::onDownloadFinished);
         connect(m_updater, &DesktopUpdater::downloadFailed, this, &UpdateDialog::onDownloadFailed);
+        connect(this, &QDialog::finished, this, [this] {
+            // Includes Escape and the window close button.
+            if (m_downloading) {
+                m_downloading = false;
+                m_updater->cancelDownload();
+            }
+        });
     }
 }
 
@@ -83,6 +90,7 @@ void UpdateDialog::buildUi() {
     auto* titleCol = new QVBoxLayout();
     titleCol->setSpacing(4);
     m_titleLabel = new QLabel(QStringLiteral("发现新版本 v%1").arg(m_info.version), m_headerCard);
+    m_titleLabel->setTextFormat(Qt::PlainText);
     m_titleLabel->setStyleSheet(QStringLiteral("font-size: 20px; font-weight: 700; background: transparent;"));
     const QString curVer = m_updater ? m_updater->currentVersion() : QCoreApplication::applicationVersion();
     QString meta = QStringLiteral("当前版本 v%1").arg(curVer);
@@ -93,12 +101,14 @@ void UpdateDialog::buildUi() {
         meta += QStringLiteral(" · %1").arg(formatSize(m_targetAsset->size));
     }
     m_metaLabel = new QLabel(meta, m_headerCard);
+    m_metaLabel->setTextFormat(Qt::PlainText);
     m_metaLabel->setStyleSheet(QStringLiteral("font-size: 12px; background: transparent;"));
     titleCol->addWidget(m_titleLabel);
     titleCol->addWidget(m_metaLabel);
 
     const QString badgeText = m_isWindows
-        ? (m_isLegacyWin7 ? QStringLiteral("Win7 Legacy") : (m_winMode == WindowsInstallMode::Installer ? QStringLiteral("Windows 安装版") : QStringLiteral("Windows 便携版")))
+        ? (m_isLegacyWin7 ? QStringLiteral("Win7 Legacy") : QStringLiteral("Windows")) +
+              (m_winMode == WindowsInstallMode::Installer ? QStringLiteral(" 安装版") : QStringLiteral(" 便携版"))
         : DesktopUpdater::linuxDistroLabel(m_linuxDistro);
     m_badgeLabel = new QLabel(badgeText, m_headerCard);
     m_badgeLabel->setAlignment(Qt::AlignCenter);
@@ -137,9 +147,10 @@ void UpdateDialog::buildUi() {
         const QString defaultHint = m_targetAsset
             ? (m_winMode == WindowsInstallMode::Installer
                    ? QStringLiteral("将自动校验 SHA-256，校验通过后退出当前窗口并启动安装程序。")
-                   : QStringLiteral("将下载便携版 ZIP 并校验 SHA-256，完成后请退出托盘解压覆盖。"))
-            : QStringLiteral("当前发布暂未提供对应的 Windows 安装包，请前往官网下载页查看。");
+                   : QStringLiteral("校验完成后将打开 ZIP 所在目录。请先退出 Arris，再解压覆盖。"))
+            : QStringLiteral("当前发布没有可校验的对应版本，请前往官网下载页查看。");
         m_statusLabel = new QLabel(defaultHint, m_winSection);
+        m_statusLabel->setTextFormat(Qt::PlainText);
         m_statusLabel->setWordWrap(true);
         m_statusLabel->setStyleSheet(QStringLiteral("font-size: 12px; background: transparent;"));
 
@@ -214,12 +225,10 @@ void UpdateDialog::buildUi() {
     }
 
     connect(m_dismissBtn, &QPushButton::clicked, this, [this] {
-        if (m_updater && m_downloading) m_updater->cancelDownload();
         emit dismissRequested(m_info.version);
         reject();
     });
     connect(m_laterBtn, &QPushButton::clicked, this, [this] {
-        if (m_updater && m_downloading) m_updater->cancelDownload();
         reject();
     });
     connect(m_secondaryBtn, &QPushButton::clicked, this, [this] {
@@ -345,8 +354,8 @@ void UpdateDialog::onPrimaryClicked() {
 }
 
 void UpdateDialog::onDownloadProgress(qint64 received, qint64 total, const QString& host) {
-    if (!m_isWindows) return;
-    const int pct = (total > 0) ? std::clamp(static_cast<int>((received * 100) / total), 0, 100) : 0;
+    if (!m_isWindows || !m_downloading) return;
+    const int pct = (total > 0) ? std::clamp(static_cast<int>(100.0 * received / total), 0, 100) : 0;
     if (m_progressBar) {
         m_progressBar->setRange(0, total > 0 ? 100 : 0);
         if (total > 0) m_progressBar->setValue(pct);
@@ -362,8 +371,8 @@ void UpdateDialog::onDownloadProgress(qint64 received, qint64 total, const QStri
     }
 }
 
-void UpdateDialog::onDownloadFinished(const QString& filePath, const DesktopUpdateAsset&) {
-    if (!m_isWindows) return;
+void UpdateDialog::onDownloadFinished(const QString& filePath, const DesktopUpdateAsset& asset) {
+    if (!m_isWindows || !m_downloading || !m_targetAsset || asset.name != m_targetAsset->name) return;
     m_downloading = false;
     m_downloadedFilePath = filePath;
     if (m_progressBar) {
@@ -373,11 +382,7 @@ void UpdateDialog::onDownloadFinished(const QString& filePath, const DesktopUpda
 
     if (m_winMode == WindowsInstallMode::Installer) {
         QString err;
-        const bool launched = DesktopUpdater::launchWindowsInstallerAfterExit(
-            filePath,
-            QCoreApplication::applicationPid(),
-            QFileInfo(filePath).absolutePath(),
-            &err);
+        const bool launched = DesktopUpdater::launchWindowsInstaller(filePath, *m_targetAsset, &err);
         if (launched) {
             if (m_statusLabel) {
                 m_statusLabel->setText(QStringLiteral("校验通过，正在退出并启动安装程序…"));
@@ -391,15 +396,17 @@ void UpdateDialog::onDownloadFinished(const QString& filePath, const DesktopUpda
         }
         m_primaryBtn->setText(QStringLiteral("打开安装包目录"));
     } else {
-        if (m_statusLabel) {
-            m_statusLabel->setText(QStringLiteral("下载并校验完成。请先从系统托盘退出 Arris，再解压覆盖当前目录。"));
-        }
-        m_primaryBtn->setText(QStringLiteral("打开安装包目录"));
+        const QString dir = QFileInfo(filePath).absolutePath();
+        m_primaryBtn->setText(QStringLiteral("打开下载目录"));
+        const bool opened = QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+        m_statusLabel->setText(opened
+            ? QStringLiteral("ZIP 已通过校验，请先退出 Arris，再解压覆盖当前目录。")
+            : QStringLiteral("ZIP 已通过校验。请手动打开目录 %1").arg(QDir::toNativeSeparators(dir)));
     }
 }
 
 void UpdateDialog::onDownloadFailed(const QString& errorMessage) {
-    if (!m_isWindows) return;
+    if (!m_isWindows || !m_downloading) return;
     m_downloading = false;
     if (m_progressBar) m_progressBar->hide();
     if (m_statusLabel) {

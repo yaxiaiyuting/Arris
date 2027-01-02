@@ -14,6 +14,7 @@
 #include "ui/SingleInstanceGuard.hpp"
 #include "ui/ThemeManager.hpp"
 #include "ui/UpdateDialog.hpp"
+#include "UpdaterNetwork.hpp"
 #include "ui/pages/DetailPages.hpp"
 #include "ui/pages/HomePage.hpp"
 #include "ui/pages/SettingsPage.hpp"
@@ -27,9 +28,12 @@
 #include "ui/widgets/SongListView.hpp"
 
 #include <QContextMenuEvent>
+#include <QDesktopServices>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QMenu>
+#include <QMouseEvent>
+#include <QWindow>
 #include <QPixmap>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -43,6 +47,14 @@
 #include <thread>
 
 using namespace arris;
+
+class UpdateFolderRecorder final : public QObject {
+    Q_OBJECT
+public:
+    QList<QUrl> opened;
+public slots:
+    void open(const QUrl& url) { opened.append(url); }
+};
 
 class UiSmokeTest final : public QObject {
     Q_OBJECT
@@ -593,6 +605,173 @@ private slots:
         QVERIFY(xInWin(lockBtn) < xInWin(closeBtn));
         QVERIFY2(std::abs(playCenter - w.width() / 2) <= 6,
                  qPrintable(QStringLiteral("playCenter=%1 width/2=%2").arg(playCenter).arg(w.width() / 2)));
+    }
+
+    void desktopLyricsLockUnlockCycleAndCornerHandle() {
+        ThemeManager theme;
+        theme.setThemeMode(ThemeMode::Dark);
+        DesktopLyricsWindow w(&theme);
+        w.restorePlacementOrDefault(-1.0, -1.0, 100, 140, 620);
+        w.show();
+        QCoreApplication::processEvents();
+        QVERIFY(w.isVisible());
+        QVERIFY(w.windowHandle() != nullptr);
+
+        QWidget* handle = w.lockHandleWidget();
+        QVERIFY(handle != nullptr);
+        QVERIFY(!handle->isVisible());
+#ifdef Q_OS_MACOS
+        QVERIFY(w.testAttribute(Qt::WA_MacAlwaysShowToolWindow));
+        QVERIFY(handle->testAttribute(Qt::WA_MacAlwaysShowToolWindow));
+#endif
+        QWindow* const originalWindow = w.windowHandle();
+        const WId originalId = w.winId();
+
+        int unlockEmitCount = 0;
+        QObject::connect(&w, &DesktopLyricsWindow::lockToggled, this, [&](bool locked) {
+            if (!locked) ++unlockEmitCount;
+        });
+
+        for (int cycle = 0; cycle < 3; ++cycle) {
+            // Lock in-place: window stays visible and becomes click-through, handle appears at top-right
+            w.setLocked(true);
+            QCoreApplication::processEvents();
+            QVERIFY(w.isVisible());
+            QVERIFY(w.isLocked());
+            QCOMPARE(w.windowHandle(), originalWindow);
+            QCOMPARE(w.winId(), originalId);
+            QVERIFY(w.testAttribute(Qt::WA_TransparentForMouseEvents));
+            QVERIFY(w.windowHandle()->flags().testFlag(Qt::WindowTransparentForInput));
+            QVERIFY(handle->isVisible());
+            QVERIFY(!handle->testAttribute(Qt::WA_TransparentForMouseEvents));
+            QVERIFY(!handle->windowHandle() ||
+                    !handle->windowHandle()->flags().testFlag(Qt::WindowTransparentForInput));
+
+            const QPoint offset = w.lockHandleOffset();
+            QVERIFY(offset.x() > w.width() * 3 / 4);
+            QVERIFY(offset.y() < 40);
+            QCOMPARE(handle->pos(), w.pos() + offset);
+
+            // Unlock via clicking handle on cycles 0 and 2, via setLocked(false) on cycle 1
+            const int beforeUnlockEmit = unlockEmitCount;
+            if (cycle == 1) {
+                w.setLocked(false);
+            } else {
+                const QPointF localPt(handle->width() * 0.5, handle->height() * 0.5);
+                const QPointF globalPt = handle->mapToGlobal(localPt);
+                QMouseEvent press(QEvent::MouseButtonPress, localPt, globalPt,
+                                  Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(handle, &press);
+                QMouseEvent release(QEvent::MouseButtonRelease, localPt, globalPt,
+                                    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(handle, &release);
+            }
+            QCoreApplication::processEvents();
+
+            QCOMPARE(unlockEmitCount, beforeUnlockEmit + (cycle == 1 ? 0 : 1));
+            QVERIFY(!w.isLocked());
+            QCOMPARE(w.windowHandle(), originalWindow);
+            QCOMPARE(w.winId(), originalId);
+            QVERIFY(w.isVisible());
+            QVERIFY(!w.testAttribute(Qt::WA_TransparentForMouseEvents));
+            QVERIFY(!w.windowHandle()->flags().testFlag(Qt::WindowTransparentForInput));
+            QVERIFY(!handle->isVisible());
+
+            // Qt 6.8 shares mouse point data across events. Send each event before
+            // constructing the next one so the press keeps its original position.
+            const QPoint beforeDrag = w.pos();
+            const QPointF center(w.width() * 0.5, w.height() * 0.5);
+            const QPointF globalStart = w.mapToGlobal(center);
+            const QPointF globalEnd = globalStart + QPointF(45.0, -25.0);
+            QMouseEvent dragPress(QEvent::MouseButtonPress, center, globalStart,
+                                  Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&w, &dragPress);
+            QMouseEvent dragMove(QEvent::MouseMove, center + QPointF(45.0, -25.0), globalEnd,
+                                 Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&w, &dragMove);
+            QMouseEvent dragRelease(QEvent::MouseButtonRelease, center + QPointF(45.0, -25.0), globalEnd,
+                                    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&w, &dragRelease);
+            QCoreApplication::processEvents();
+            QCOMPARE(w.pos(), beforeDrag + QPoint(45, -25));
+        }
+
+        // Hiding while locked hides handle; showing again restores handle
+        w.setLocked(true);
+        QCoreApplication::processEvents();
+        QVERIFY(handle->isVisible());
+        w.move(85, 105);
+        w.resize(580, w.height());
+        QCoreApplication::processEvents();
+        QCOMPARE(handle->pos(), w.pos() + w.lockHandleOffset());
+        w.hide();
+        QCoreApplication::processEvents();
+        QVERIFY(!handle->isVisible());
+        w.show();
+        QCoreApplication::processEvents();
+        QVERIFY(handle->isVisible());
+        QCOMPARE(handle->pos(), w.pos() + w.lockHandleOffset());
+        w.close();
+        QCoreApplication::processEvents();
+        QVERIFY(!handle->isVisible());
+
+        // Settings may request click-through before the native window exists.
+        DesktopLyricsWindow restored(&theme);
+        restored.setLocked(true);
+        QVERIFY(!restored.lockHandleWidget()->isVisible());
+        restored.show();
+        QCoreApplication::processEvents();
+        QVERIFY(restored.lockHandleWidget()->isVisible());
+        QVERIFY(restored.windowHandle()->flags().testFlag(Qt::WindowTransparentForInput));
+        restored.setLocked(false);
+        QVERIFY(!restored.lockHandleWidget()->isVisible());
+        QVERIFY(!restored.windowHandle()->flags().testFlag(Qt::WindowTransparentForInput));
+    }
+
+    void portableUpdateOpensFolderAndClosingCancelsDownload() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        ThemeManager theme;
+        const QString dir = tmp.filePath(QStringLiteral("下载 100% #1"));
+        test::UpdaterNetwork network;
+        DesktopUpdater updater(nullptr, "1.0.0", dir, nullptr, &network);
+        DesktopUpdateInfo info;
+        info.version = "1.0.1";
+        info.assets = {test::updateAsset("Arris-Windows-x64.zip", "standard"),
+                       test::updateAsset("Arris-Legacy-Win7-x64.zip", "legacy")};
+        UpdateFolderRecorder recorder;
+        QDesktopServices::setUrlHandler("file", &recorder, "open");
+        const auto reset = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
+        for (bool legacy : {false, true}) {
+            UpdateDialog::PlatformOverride env;
+            env.isWindows = true;
+            env.isLegacyWin7 = legacy;
+            env.winMode = WindowsInstallMode::Portable;
+            const auto& asset = info.assets[legacy ? 1 : 0];
+            network.responses.enqueue({legacy ? "legacy" : "standard"});
+            UpdateDialog dialog(&updater, info, &theme, env);
+            QSignalSpy quitting(&dialog, &UpdateDialog::quitForUpdateRequested);
+            auto* button = dialog.findChild<QPushButton*>("updateDialogPrimaryBtn");
+            QVERIFY(button);
+            const auto before = recorder.opened.size();
+            button->click();
+            QTRY_COMPARE(recorder.opened.size(), before + 1);
+            QCOMPARE(recorder.opened.last(), QUrl::fromLocalFile(dir));
+            QCOMPARE(DesktopUpdater::sha256File(QDir(dir).filePath(asset.name)), asset.sha256);
+            QCOMPARE(quitting.size(), 0);
+            dialog.close();
+
+            network.responses.enqueue({"a", 200, true});
+            UpdateDialog cancelled(&updater, info, &theme, env);
+            cancelled.show();
+            auto* start = cancelled.findChild<QPushButton*>("updateDialogPrimaryBtn");
+            QVERIFY(start);
+            start->click();
+            QVERIFY(updater.isDownloading());
+            QTest::keyClick(&cancelled, Qt::Key_Escape);
+            QVERIFY(!updater.isDownloading());
+            QCOMPARE(recorder.opened.size(), before + 1);
+        }
     }
 
     void updateDialogRendersOffscreen() {

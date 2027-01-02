@@ -3,6 +3,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetCompressorDictSize 32
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\@ARRIS_UNINSTALL_KEY@"
 Name "@ARRIS_PRODUCT@"
@@ -50,6 +51,23 @@ VIAddVersionKey "LegalCopyright" "Arris Desktop contributors"
 Function .onInit
     SetShellVarContext current
     SetRegView 64
+    ; During an in-app update the player launches us before it quits. A process
+    ; handle also covers playback shutdown and tray cleanup on Windows 7.
+    ${GetParameters} $R0
+    ${GetOptions} $R0 "/ARRISPID=" $1
+    ${IfNot} ${Errors}
+    ${AndIf} $1 != ""
+        System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i r1) p .r2'
+        ${If} $2 != 0
+            System::Call 'kernel32::WaitForSingleObject(p r2, i 30000) i .r3'
+            System::Call 'kernel32::CloseHandle(p r2)'
+            ${If} $3 != 0
+                MessageBox MB_ICONSTOP|MB_OK "Arris 仍在退出，请稍后重新打开安装包。" /SD IDOK
+                Abort
+            ${EndIf}
+        ${EndIf}
+    ${EndIf}
+    ClearErrors
     StrCpy $INSTDIR "$LOCALAPPDATA\Programs\@ARRIS_PRODUCT@"
     ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
     ${If} ${FileExists} "$INSTDIR\*.*"

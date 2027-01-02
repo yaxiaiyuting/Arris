@@ -2,6 +2,7 @@
 
 #include "core/SettingsStore.hpp"
 #include "providers/DesktopUpdater.hpp"
+#include "UpdaterNetwork.hpp"
 
 #include <QCryptographicHash>
 #include <QFile>
@@ -159,7 +160,7 @@ private slots:
         QVERIFY(DesktopUpdater::preferredAssetPlatform(false, false, WindowsInstallMode::Portable, LinuxDistroFamily::Arch).isEmpty());
     }
 
-    void downloadCandidatesSha256AndHandoffScript() {
+    void downloadCandidatesAndSha256() {
         DesktopUpdateAsset asset;
         asset.name = QStringLiteral("Arris-Setup-x64.exe");
         asset.url = QStringLiteral("https://arris.de5.net/get/Arris-Setup-x64.exe?tag=desktop-v1.0.1");
@@ -183,12 +184,116 @@ private slots:
         const QString expected = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
         QCOMPARE(DesktopUpdater::sha256File(fp), expected);
 
-        const QString script = DesktopUpdater::buildWindowsHandoffScript(
-            QStringLiteral("C:/Users/a/AppData/Local/Arris/Arris-Setup-x64.exe"), 12345);
-        QVERIFY(script.contains(QStringLiteral("tasklist")));
-        QVERIFY(script.contains(QStringLiteral("12345")));
-        QVERIFY(script.contains(QStringLiteral("C:\\Users\\a\\AppData\\Local\\Arris\\Arris-Setup-x64.exe")));
-        QVERIFY(script.contains(QStringLiteral("start \"\"")));
+        asset.platform = QStringLiteral("win-setup");
+        asset.size = data.size();
+        asset.sha256 = expected;
+        QVERIFY(DesktopUpdater::isValidWindowsAsset(asset));
+        QString error;
+        QVERIFY(!DesktopUpdater::launchWindowsInstaller(fp, asset, &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void windowsAssetValidationAndGithubDigest() {
+        for (const auto& name : {"Arris-Setup-x64.exe", "Arris-Windows-x64.zip",
+                                 "Arris-Legacy-Win7-Setup-x64.exe", "Arris-Legacy-Win7-x64.zip"}) {
+            const auto asset = test::updateAsset(QString::fromLatin1(name), "content");
+            QVERIFY(DesktopUpdater::isValidWindowsAsset(asset));
+            auto invalid = asset;
+            invalid.name.prepend(QStringLiteral("../"));
+            QVERIFY(!DesktopUpdater::isValidWindowsAsset(invalid));
+            invalid = asset;
+            invalid.size = 0;
+            QVERIFY(!DesktopUpdater::isValidWindowsAsset(invalid));
+            invalid = asset;
+            invalid.platform = asset.platform == "win-zip" ? "win7-zip" : "win-zip";
+            QVERIFY(!DesktopUpdater::isValidWindowsAsset(invalid));
+            invalid = asset;
+            invalid.sha256.clear();
+            QVERIFY(!DesktopUpdater::isValidWindowsAsset(invalid));
+            invalid.sha256 = QString(64, u'z');
+            QVERIFY(!DesktopUpdater::isValidWindowsAsset(invalid));
+        }
+        const auto asset = test::updateAsset(QStringLiteral("Arris-Legacy-Win7-Setup-x64.exe"), "content");
+        const QJsonObject file{{"name", asset.name}, {"size", 7}, {"digest", "sha256:" + asset.sha256}};
+        const QJsonObject release{{"tag_name", "desktop-v1.0.1"}, {"assets", QJsonArray{file}}};
+        const auto info = DesktopUpdater::parseGitHubReleases(QJsonDocument(QJsonArray{release}).toJson());
+        QVERIFY(info && info->findAsset(asset.platform));
+        QCOMPARE(info->findAsset(asset.platform)->sha256, asset.sha256);
+    }
+
+    void manualClickDuringStartupCheckSurvivesFallback() {
+        QTemporaryDir tmp;
+        SettingsStore settings(tmp.filePath("prefs.json"));
+        settings.update([](AppSettings& s) { s.relayBaseUrl = "https://together.example"; });
+        test::UpdaterNetwork network;
+        network.responses.enqueue({"not available", 503});
+        network.responses.enqueue({R"([{"tag_name":"desktop-v1.0.1"}])"});
+        DesktopUpdater updater(&settings, "1.0.1", tmp.path(), nullptr, &network);
+        QSignalSpy done(&updater, &DesktopUpdater::upToDate);
+        updater.checkForUpdates(false);
+        updater.checkForUpdates(true);
+        QTRY_COMPARE(done.size(), 1);
+        QCOMPARE(network.requests.size(), 2);
+        QCOMPARE(network.requests.first(), QUrl("https://arris.de5.net/api/desktop/latest"));
+        QCOMPARE(network.requests.last().host(), "api.github.com");
+        updater.checkForUpdates(false);
+        QVERIFY(!updater.isChecking());
+    }
+
+    void downloadRetriesCorruptMirrorsAndCommitsOnlyVerifiedBytes() {
+        QTemporaryDir tmp;
+        test::UpdaterNetwork network;
+        DesktopUpdater updater(nullptr, "1.0.0", tmp.path(), nullptr, &network);
+        const auto asset = test::updateAsset("Arris-Windows-x64.zip", "valid");
+        DesktopUpdateInfo info;
+        info.mirrors = {"https://first.example", "https://second.example"};
+        network.responses.enqueue({"too large"});
+        network.responses.enqueue({"sh"});
+        network.responses.enqueue({"wrong"});
+        network.responses.enqueue({"valid"});
+        QSignalSpy done(&updater, &DesktopUpdater::downloadFinished);
+        QSignalSpy failed(&updater, &DesktopUpdater::downloadFailed);
+        updater.startDownload(info, asset);
+        QTRY_COMPARE(done.size(), 1);
+        QCOMPARE(failed.size(), 0);
+        QCOMPARE(network.requests.size(), 4);
+        QCOMPARE(network.requests.last().host(), "github.com");
+        QCOMPARE(DesktopUpdater::sha256File(tmp.filePath(asset.name)), asset.sha256);
+        QVERIFY(!updater.isDownloading());
+    }
+
+    void downloadRejectsMissingDigestAndPreservesOldFileOnFailureOrCancel() {
+        QTemporaryDir tmp;
+        test::UpdaterNetwork network;
+        DesktopUpdater updater(nullptr, "1.0.0", tmp.path(), nullptr, &network);
+        auto asset = test::updateAsset("Arris-Setup-x64.exe", "valid");
+        asset.githubUrl.clear();
+        QFile old(tmp.filePath(asset.name));
+        QVERIFY(old.open(QIODevice::WriteOnly));
+        QCOMPARE(old.write("old"), 3);
+        old.close();
+        QSignalSpy done(&updater, &DesktopUpdater::downloadFinished);
+        QSignalSpy failed(&updater, &DesktopUpdater::downloadFailed);
+        auto missing = asset;
+        missing.sha256.clear();
+        updater.startDownload({}, missing);
+        QCOMPARE(failed.size(), 1);
+        QVERIFY(network.requests.isEmpty());
+        network.responses.enqueue({"wrong"});
+        updater.startDownload({}, asset);
+        QTRY_COMPARE(failed.size(), 2);
+        QVERIFY(failed.last().first().toString().contains("SHA-256"));
+        QSignalSpy chunks(&updater, &DesktopUpdater::downloadProgress);
+        network.responses.enqueue({"va", 200, true});
+        updater.startDownload({}, asset);
+        QTRY_COMPARE(chunks.size(), 2);
+        updater.cancelDownload();
+        QVERIFY(!updater.isDownloading());
+        QCOMPARE(done.size(), 0);
+        QCOMPARE(failed.size(), 2);
+        QCOMPARE(QDir(tmp.path()).entryList(QDir::Files | QDir::Hidden), QStringList{asset.name});
+        QVERIFY(old.open(QIODevice::ReadOnly));
+        QCOMPARE(old.readAll(), QByteArray("old"));
     }
 
     void settingsStorePersistsUpdateFields() {

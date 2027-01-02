@@ -8,6 +8,7 @@
 #include <QElapsedTimer>
 #include <QMetaObject>
 #include <QPoint>
+#include <QPointer>
 #include <QString>
 #include <QTimer>
 #include <QWidget>
@@ -46,6 +47,8 @@ public:
     double ratioX() const noexcept { return m_ratioX; }
     double ratioY() const noexcept { return m_ratioY; }
     QString targetScreenName() const { return m_screenName; }
+    QWidget* lockHandleWidget() const noexcept;
+    QPoint lockHandleOffset() const noexcept;
     void persistGeometryNow();
     void resetPosition();
 
@@ -71,15 +74,20 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
 
 private:
     class OverlayIconButton;
+    class LockHandleWindow;
 
     void buildToolbar();
     void updateToolbarVisibility();
     void updateToolbarStyles();
     void updateWindowHeight();
-    void applyWindowFlags(bool locked);
+    void applyInitialWindowFlags();
+    void applyInputPassThrough(bool locked);
+    void syncLockHandle();
+    void requestUnlockFromHandle();
     void updateAnimTimerState();
     void schedulePersistGeometry();
     bool isWaylandLayerShell() const noexcept;
@@ -146,6 +154,7 @@ private:
     QPushButton* m_transBtn = nullptr;
     OverlayIconButton* m_lockBtn = nullptr;
     OverlayIconButton* m_closeBtn = nullptr;
+    QPointer<LockHandleWindow> m_lockHandle;
 };
 
 } // namespace arris
